@@ -11,6 +11,7 @@
  */
 import { now, type Env } from './shared.ts';
 import { ADMIN_LEASE_SECONDS } from './queue.ts';
+import { consecutiveFailedRunsSinceHuman, LOOP_BREAKER_LIMIT } from './factory.ts';
 import { withFiles, type FileMeta } from './files.ts';
 
 /** Bounds on what a run may report. A bad report must not be able to bill nonsense. */
@@ -364,7 +365,7 @@ export async function finishRun(
   ticketId: number,
   report: RunReport,
   owner?: { runId: number; nodeId: string },
-): Promise<{ ok: true; costMicroUsd: number; title: string; late: boolean; runId: number } | { ok: false; error: string }> {
+): Promise<{ ok: true; costMicroUsd: number; title: string; late: boolean; runId: number; loopBroken: boolean } | { ok: false; error: string }> {
   const ticket = await env.DB.prepare(`SELECT id, title, status FROM tickets WHERE id = ?`)
     .bind(ticketId)
     .first<{ id: number; title: string; status: string }>();
@@ -487,7 +488,7 @@ export async function finishRun(
     );
     await env.DB.batch(statements);
     const runId = open?.id ?? (await newestRunId(env, ticketId));
-    return { ok: true, costMicroUsd: billable ? costMicroUsd : 0, title: ticket.title, late: true, runId };
+    return { ok: true, costMicroUsd: billable ? costMicroUsd : 0, title: ticket.title, late: true, runId, loopBroken: false };
   }
   statements.push(
     // Re-runs add up: the client pays for every run it took.
@@ -504,7 +505,23 @@ export async function finishRun(
   );
 
   await env.DB.batch(statements);
-  return { ok: true, costMicroUsd, title: ticket.title, late: false, runId: open?.id ?? (await newestRunId(env, ticketId)) };
+  const runId = open?.id ?? (await newestRunId(env, ticketId));
+
+  // Loop breaker: enough consecutive failures with no new human input pauses
+  // the work for a senior look instead of burning the budget on another round.
+  let loopBroken = false;
+  if (!report.ok) {
+    const failedStreak = await consecutiveFailedRunsSinceHuman(env, ticketId);
+    if (failedStreak >= LOOP_BREAKER_LIMIT) {
+      loopBroken = true;
+      await env.DB.prepare(
+        `INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, 'system', ?, 1, ?)`,
+      )
+        .bind(ticketId, `Loop breaker: ${failedStreak} consecutive runs failed without new input. Paused for senior engineer review.`, t)
+        .run();
+    }
+  }
+  return { ok: true, costMicroUsd, title: ticket.title, late: false, runId, loopBroken };
 }
 
 /** The run a report without an open row just created. */

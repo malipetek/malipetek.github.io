@@ -2409,6 +2409,7 @@ export function apply(ctx) {
           'Work the PTech client portal (ptechsolutions.net): list tickets, read one with its thread, reply to the client, change its status, or fetch an attachment (action "file" with a fileId from get).',
           'Approve, decline and every status change are visible to the client, and a public reply emails them — say what you did.',
           'Use action "note" for a private note the client never sees.',
+          'Action "set_work_packet" writes the ticket\'s work packet — { why, doneChecks, protectedAreas, outcome }, null clears it — the brief the next run reads; use it to add guidance when the loop breaker trips.',
         ].join(' '),
         parameters: {
           type: 'object',
@@ -2417,8 +2418,24 @@ export function apply(ctx) {
           properties: {
             action: {
               type: 'string',
-              enum: ['list', 'get', 'reply', 'note', 'set_status', 'file'],
-              description: 'list tickets, get one with its thread, reply to the client, write a private note, or set a status.',
+              enum: ['list', 'get', 'reply', 'note', 'set_status', 'file', 'set_work_packet'],
+              description: 'list tickets, get one with its thread, reply to the client, write a private note, set a status, or set its work packet.',
+            },
+            workPacket: {
+              oneOf: [
+                {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    why: { type: 'string' },
+                    doneChecks: { type: 'array', items: { type: 'string' } },
+                    protectedAreas: { type: 'array', items: { oneOf: [{ type: 'string' }, { type: 'object', properties: { path: { type: 'string' }, note: { type: 'string' } }, required: ['path'] }] } },
+                    outcome: { type: 'string' },
+                  },
+                },
+                { type: 'null' },
+              ],
+              description: 'For set_work_packet: the work packet { why, doneChecks, protectedAreas, outcome }, or null to clear it.',
             },
             ticketId: { type: 'number', description: 'Ticket id, for get, reply, note and set_status.' },
             status: {
@@ -2497,6 +2514,13 @@ export function apply(ctx) {
               return {
                 message: `${note ? `Private note saved on #${args.ticketId}. ` : ''}#${args.ticketId} is now ${STATUS_LABEL[args.status] ?? args.status}.`,
               };
+            }
+            case 'set_work_packet': {
+              if (typeof args.ticketId !== 'number') throw new Error('ticketId is required.');
+              if (!('workPacket' in args)) throw new Error('workPacket is required (null clears it).');
+              await request(config, `/admin/tickets/${encodeURIComponent(args.ticketId)}`, { method: 'PATCH', body: { workPacket: args.workPacket ?? null } });
+              await refresh(config);
+              return { message: args.workPacket ? `Work packet saved on #${args.ticketId}.` : `Work packet cleared on #${args.ticketId}.` };
             }
             default:
               throw new Error(`Unknown action "${args.action}".`);

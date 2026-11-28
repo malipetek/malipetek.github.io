@@ -16,6 +16,16 @@
 import { now, type Env } from './shared.ts';
 import { aiCents, billOf, HOURLY_USD, money } from '../../src/lib/pricing.js';
 import { priorRuns, type PriorRun } from './runs.ts';
+import {
+  consecutiveFailedRunsSinceHuman,
+  LOOP_BREAKER_LIMIT,
+  parseHouseRules,
+  parseProtectedAreas,
+  parseWorkPacket,
+  projectMonthlySpendCents,
+  type ProtectedArea,
+  type WorkPacket,
+} from './factory.ts';
 import { withFiles, type FileMeta } from './files.ts';
 import { portalLinks } from './links.ts';
 
@@ -543,6 +553,12 @@ export interface NodeClaim {
     budget_usd_left?: number | null;
     slug: string;
     project_name: string;
+    /** The project's standing rules the run must follow. */
+    houseRules?: string[];
+    /** The project's frozen corners: paths a run must not change casually. */
+    protectedAreas?: ProtectedArea[];
+    /** The structured brief for this ticket, when one was written. */
+    workPacket?: WorkPacket | null;
   };
   /** With `files`: fetch each from GET /node/tickets/:id/files/:fileId while the run holds the ticket. */
   messages: { id: number; author: string; body: string; internal: number; created_at: number; files?: FileMeta[] }[];
@@ -582,6 +598,56 @@ export async function claimForNode(env: Env, nodeId: string): Promise<{ claim: N
   if ((busy?.n ?? 0) >= node.slots) return { claim: null, reason: 'no_free_slot' };
 
   const t = now();
+
+  // Guardrails: a project past its monthly spend cap, or a ticket the loop
+  // breaker paused, is never picked — however eligible it otherwise is.
+  const { results: candidates } = await env.DB.prepare(
+    `SELECT t.id, t.project_id, p.monthly_budget_cents
+       FROM tickets t JOIN projects p ON p.id = t.project_id
+      WHERE t.status = 'approved'
+        AND p.slug IN (SELECT value FROM json_each(?1))
+        AND NOT EXISTS (SELECT 1 FROM json_each(t.requires) r
+                         WHERE r.value NOT IN (SELECT value FROM json_each(?2)))
+        AND (t.executor IS NULL OR t.executor IN (SELECT value FROM json_each(?3)))
+      ORDER BY t.priority DESC, t.updated_at LIMIT 20`,
+  )
+    .bind(node.slugs, node.capabilities, node.executors)
+    .all<{ id: number; project_id: string; monthly_budget_cents: number | null }>();
+  const excluded = new Set<number>();
+  let capBlocked = false;
+  const loopHit: number[] = [];
+  for (const cand of candidates ?? []) {
+    if (
+      cand.monthly_budget_cents !== null &&
+      cand.monthly_budget_cents > 0 &&
+      (await projectMonthlySpendCents(env, cand.project_id)) >= cand.monthly_budget_cents
+    ) {
+      excluded.add(cand.id);
+      capBlocked = true;
+      continue;
+    }
+    if ((await consecutiveFailedRunsSinceHuman(env, cand.id)) >= LOOP_BREAKER_LIMIT) {
+      excluded.add(cand.id);
+      loopHit.push(cand.id);
+    }
+  }
+  // A loop-broken ticket stops clogging the queue: it goes to review for a human.
+  if (loopHit.length) {
+    const moves = [];
+    for (const id of loopHit) {
+      moves.push(
+        env.DB.prepare(`UPDATE tickets SET status = 'review', updated_at = ? WHERE id = ? AND status = 'approved'`).bind(t, id),
+        env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, 'system', ?, 1, ?)`).bind(
+          id,
+          'Loop breaker: 2 consecutive runs failed without new input. Moved to review.',
+          t,
+        ),
+      );
+    }
+    await env.DB.batch(moves);
+  }
+  const exclusion = excluded.size ? `AND t.id NOT IN (${[...excluded].map((id) => Math.floor(id)).join(',')})` : '';
+
   const picked = await env.DB.prepare(
     `UPDATE tickets SET status = 'in_progress', updated_at = ?, stalled_alerted_at = NULL
       WHERE status = 'approved' AND id = (
@@ -592,6 +658,7 @@ export async function claimForNode(env: Env, nodeId: string): Promise<{ claim: N
                             WHERE r.value NOT IN (SELECT value FROM json_each(?3)))
            AND (t.executor IS NULL OR t.executor IN (SELECT value FROM json_each(?4)))
            AND (t.budget_cents IS NULL OR ${SPENT_CENTS_SQL} < t.budget_cents)
+           ${exclusion}
          ORDER BY t.priority DESC, t.updated_at LIMIT 1)
       RETURNING id, kind, executor, budget_cents, human_seconds, ai_micro_usd, first_preview`,
   )
@@ -606,7 +673,12 @@ export async function claimForNode(env: Env, nodeId: string): Promise<{ claim: N
       ai_micro_usd: number;
       first_preview: number;
     }>();
-  if (!picked) return { claim: null, reason: 'nothing_eligible' };
+  if (!picked) {
+    return {
+      claim: null,
+      reason: capBlocked ? 'monthly_budget_reached' : loopHit.length ? 'loop_broken' : 'nothing_eligible',
+    };
+  }
 
   const executors = parseList(node.executors);
   const order = picked.kind === 'client' ? CLIENT_ORDER : SYSTEM_ORDER;
@@ -629,13 +701,30 @@ export async function claimForNode(env: Env, nodeId: string): Promise<{ claim: N
   ]);
   const runId = (run.results?.[0] as { id?: number } | undefined)?.id ?? 0;
 
-  const ticket = await env.DB.prepare(
+  const ticketRow = await env.DB.prepare(
     `SELECT t.id, COALESCE(t.title_en, t.title) AS title, t.kind, t.source, t.priority, t.attention, t.budget_cents,
-            t.first_preview, p.slug, p.name AS project_name
+            t.first_preview, p.slug, p.name AS project_name, p.house_rules, p.protected_areas, t.work_packet
        FROM tickets t JOIN projects p ON p.id = t.project_id WHERE t.id = ?`,
   )
     .bind(picked.id)
-    .first<NodeClaim['ticket']>();
+    .first<NodeClaim['ticket'] & { house_rules: string; protected_areas: string; work_packet: string | null }>();
+  const ticket: NodeClaim['ticket'] | null = ticketRow
+    ? {
+        id: ticketRow.id,
+        title: ticketRow.title,
+        kind: ticketRow.kind,
+        source: ticketRow.source,
+        priority: ticketRow.priority,
+        attention: ticketRow.attention,
+        budget_cents: ticketRow.budget_cents,
+        first_preview: ticketRow.first_preview,
+        slug: ticketRow.slug,
+        project_name: ticketRow.project_name,
+        houseRules: parseHouseRules(ticketRow.house_rules),
+        protectedAreas: parseProtectedAreas(ticketRow.protected_areas),
+        workPacket: parseWorkPacket(ticketRow.work_packet),
+      }
+    : null;
   const { results: rows } = await env.DB.prepare(
     `SELECT id, author, COALESCE((SELECT x.body FROM message_translations x WHERE x.message_id = ticket_messages.id AND x.locale = 'en-US'), body) AS body,
             internal, created_at FROM ticket_messages
@@ -726,6 +815,8 @@ type QueueTicket = {
   requires: string;
   executor: string | null;
   updated_at: number;
+  project_id: string | null;
+  monthly_budget_cents: number | null;
   slug: string | null;
   repo: string | null;
   repo_error: string | null;
@@ -747,15 +838,56 @@ export async function queueView(env: Env) {
   const [nodes, { results }] = await Promise.all([
     nodesView(env),
     env.DB.prepare(
-      `SELECT t.id, t.title, t.kind, t.source, t.priority, t.requires, t.executor, t.updated_at, p.slug, p.repo, p.repo_error, p.github_installation_id, u.email AS client_email,
+      `SELECT t.id, t.title, t.kind, t.source, t.priority, t.requires, t.executor, t.updated_at, t.project_id, p.monthly_budget_cents, p.slug, p.repo, p.repo_error, p.github_installation_id, u.email AS client_email,
               t.budget_cents, t.human_seconds, t.ai_micro_usd, t.first_preview
          FROM tickets t LEFT JOIN projects p ON p.id = t.project_id JOIN users u ON u.id = t.user_id
         WHERE t.status = 'approved' ORDER BY t.priority DESC, t.updated_at`,
     ).all<QueueTicket>(),
   ]);
 
-  return (results ?? []).map((item) => {
+  return Promise.all(
+    (results ?? []).map(async (item) => {
     const requires = parseList(item.requires);
+    // Factory guardrails outrank node mechanics: say plainly what holds the item.
+    if (item.project_id && item.monthly_budget_cents !== null && item.monthly_budget_cents > 0) {
+      const spent = await projectMonthlySpendCents(env, item.project_id);
+      if (spent >= item.monthly_budget_cents) {
+        return {
+          id: item.id,
+          title: item.title,
+          kind: item.kind,
+          source: item.source,
+          priority: item.priority,
+          requires,
+          executor: item.executor,
+          slug: item.slug,
+          clientEmail: item.client_email,
+          budgetCents: item.budget_cents,
+          firstPreview: item.first_preview === 1,
+          waitingSeconds: t - item.updated_at,
+          eligible: [],
+          reason: `Project monthly spend cap reached (${money(spent)} of ${money(item.monthly_budget_cents)}). Raise the project's monthly cap or wait for next month.`,
+        };
+      }
+    }
+    if ((await consecutiveFailedRunsSinceHuman(env, item.id)) >= LOOP_BREAKER_LIMIT) {
+      return {
+        id: item.id,
+        title: item.title,
+        kind: item.kind,
+        source: item.source,
+        priority: item.priority,
+        requires,
+        executor: item.executor,
+        slug: item.slug,
+        clientEmail: item.client_email,
+        budgetCents: item.budget_cents,
+        firstPreview: item.first_preview === 1,
+        waitingSeconds: t - item.updated_at,
+        eligible: [],
+        reason: 'Loop breaker paused (2 failed runs). It needs senior engineer review or new input before it runs again.',
+      };
+    }
     const { eligible, reason } = explainEligibility(env, item, requires, nodes, t);
     return {
       id: item.id,
@@ -773,7 +905,8 @@ export async function queueView(env: Env) {
       eligible,
       reason,
     };
-  });
+  }),
+  );
 }
 
 type NodeView = Awaited<ReturnType<typeof nodesView>>[number];

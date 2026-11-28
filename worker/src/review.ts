@@ -11,6 +11,7 @@
  */
 import { now, type Env } from './shared.ts';
 import type { RunReport } from './runs.ts';
+import { isCrossFamily, parseHouseRules, parseProtectedAreas, parseWorkPacket, protectedAreasTouched } from './factory.ts';
 
 export type Verdict = 'pass' | 'attention' | 'fail' | 'skip';
 
@@ -132,9 +133,9 @@ export async function reviewRun(
   if (!env.DEEPSEEK_API_KEY || !args.runId) return null;
 
   const [ticket, messages] = await Promise.all([
-    env.DB.prepare('SELECT COALESCE(title_en, title) AS title, kind, attention FROM tickets WHERE id = ?')
+    env.DB.prepare('SELECT COALESCE(title_en, title) AS title, kind, attention, project_id, work_packet FROM tickets WHERE id = ?')
       .bind(args.ticketId)
-      .first<{ title: string; kind: string; attention: string }>(),
+      .first<{ title: string; kind: string; attention: string; project_id: string | null; work_packet: string | null }>(),
     env.DB.prepare(
       `SELECT author, body FROM ticket_messages
         WHERE ticket_id = ? AND author IN ('client', 'ali') ORDER BY id LIMIT 3`,
@@ -143,6 +144,16 @@ export async function reviewRun(
       .all<{ author: string; body: string }>(),
   ]);
   if (!ticket) return null;
+
+  const project = ticket.project_id
+    ? await env.DB.prepare('SELECT house_rules, protected_areas FROM projects WHERE id = ?')
+        .bind(ticket.project_id)
+        .first<{ house_rules: string; protected_areas: string }>()
+    : null;
+  const houseRules = parseHouseRules(project?.house_rules);
+  const packet = parseWorkPacket(ticket.work_packet);
+  const combinedAreas = [...parseProtectedAreas(project?.protected_areas), ...(packet?.protectedAreas ?? [])];
+  const touched = protectedAreasTouched(args.report.diffStat, combinedAreas);
 
   const request = (messages.results ?? [])
     .map((m) => `${m.author === 'ali' ? 'Ali' : 'Client'}: ${m.body.slice(0, 1500)}`)
@@ -154,6 +165,22 @@ export async function reviewRun(
     '',
     'What was asked:',
     request || '(no message recorded)',
+    ...(packet
+      ? [
+          '',
+          'Work packet:',
+          `Why: ${packet.why}`,
+          `What done looks like:\n${packet.doneChecks.map((c) => `- ${c}`).join('\n')}`,
+          packet.protectedAreas.length ? `Protected areas:\n${packet.protectedAreas.map((a) => `- ${a}`).join('\n')}` : '',
+          packet.outcome ? `Expected outcome: ${packet.outcome}` : '',
+        ]
+      : []),
+    ...(houseRules.length
+      ? ['', `Project house rules (the run must not violate these):\n${houseRules.map((r) => `- ${r}`).join('\n')}`]
+      : []),
+    ...(combinedAreas.length
+      ? ['', `Protected areas (frozen corners — changes here need senior sign-off):\n${combinedAreas.map((a) => `- ${typeof a === 'string' ? a : a.path}`).join('\n')}`]
+      : []),
     '',
     'What the run reported:',
     args.report.summary.slice(0, 4000),
@@ -194,6 +221,21 @@ export async function reviewRun(
     return null;
   }
   if (!parsed) return null;
+
+  // Guardrails the model cannot see: frozen corners and same-family review.
+  const reviewerModel = env.DEEPSEEK_MODEL || 'deepseek-chat';
+  const executorName = args.report.model || args.report.executor;
+  if (touched.length > 0) {
+    parsed.points.unshift(`Protected area touched: ${touched.join(', ')} — requires senior sign-off.`);
+    if (parsed.verdict === 'pass') {
+      parsed.verdict = 'attention';
+      parsed.headline = `Protected area touched (${touched.join(', ')}) — ${parsed.headline}`.slice(0, MAX_HEADLINE);
+    }
+  }
+  if (!isCrossFamily(executorName, reviewerModel)) {
+    parsed.points.push(`Note: reviewer (${reviewerModel}) and executor (${executorName}) share model family — double-check critical paths.`);
+  }
+  parsed.points = parsed.points.slice(0, MAX_POINTS);
 
   const t = now();
   await env.DB.prepare(

@@ -7,7 +7,7 @@ import { LOCALES } from '../../../src/lib/locales.js';
 import { ProjectSolutions, SolutionTags } from './project-solutions.jsx';
 import { SitePanel } from './ticket.jsx';
 import { AskSuperagentButton } from './superagent-ask.jsx';
-import { ago } from './format.js';
+import { ago, money } from './format.js';
 import { briefPayload, createProjectResource, projectTickets, projectWork, projectTopology, repoRef, resourceUrl, singleFlight } from './project-model.js';
 import { operatorTicketCounts, stationsFor, unshippedPreview } from './project-world-model.mjs';
 import { PipelineStrip, ProjectMap } from './project-world.jsx';
@@ -419,12 +419,80 @@ function Setup({ project, refresh, host }) {
   return (
     <>
       <section className="aw-project__section"><ProjectSolutions project={project} /></section>
+      <Guardrails project={project} refresh={refresh} />
       <People project={project} refresh={refresh} />
       <Code project={project} refresh={refresh} />
       <Hosting project={project} refresh={refresh} />
       <Resources project={project} refresh={refresh} host={host} />
       <Secrets project={project} />
     </>
+  );
+}
+
+/**
+ * Factory guardrails: the monthly spend cap, the house rules and the frozen
+ * corners every run on this project obeys. One save writes all three.
+ */
+function Guardrails({ project, refresh }) {
+  const { api } = useAdmin();
+  const [state, write] = useWrite();
+  const areaLine = area => typeof area === 'string' ? area : [area?.path, area?.note].filter(Boolean).join(' — ');
+  const [cap, setCap] = useState(project.monthlyBudgetCents == null ? '' : String(project.monthlyBudgetCents / 100));
+  const [rules, setRules] = useState((Array.isArray(project.houseRules) ? project.houseRules : []).join('\n'));
+  const [areas, setAreas] = useState((Array.isArray(project.protectedAreas) ? project.protectedAreas : []).map(areaLine).join('\n'));
+  const spent = project.monthlySpentCents ?? 0;
+  const capCents = cap.trim() === '' ? null : Math.round(Number(cap) * 100);
+  const capValid = capCents === null || (Number.isFinite(capCents) && capCents >= 100);
+  const pct = capValid && capCents ? Math.min(100, Math.round((spent / capCents) * 100)) : null;
+  const lines = text => text.split('\n').map(line => line.trim()).filter(Boolean);
+  const save = () => {
+    if (!capValid) return;
+    void write(async () => {
+      await api('PATCH', pathFor(project), {
+        houseRules: lines(rules),
+        protectedAreas: lines(areas).map(line => {
+          const [path, ...rest] = line.split(' — ');
+          const note = rest.join(' — ').trim();
+          return note ? { path: path.trim(), note } : path.trim();
+        }),
+        monthlyBudgetCents: capCents,
+      });
+      void refresh();
+    }, 'Guardrails saved.');
+  };
+  return (
+    <section className="aw-project__section" id="project-guardrails">
+      <h3>Factory guardrails</h3>
+      <div className="aw-project__form">
+        <Field
+          label="Monthly spend cap (USD)"
+          hint={`Spent this month: ${money(spent)}${capCents ? ` of ${money(capCents)}` : ''}. The fleet warns at 50% and 80% of the cap, and stops queueing new runs at 100%. Blank means no limit.`}
+          error={capValid ? null : 'Enter the cap in USD, 1.00 or more — or leave it blank.'}
+        >
+          <input inputMode="decimal" value={cap} placeholder="no limit" onChange={e => setCap(e.target.value)} />
+        </Field>
+        {pct != null ? (
+          <div className="aw-guardrails-meter" role="img" aria-label={`${pct}% of the monthly spend cap used`}>
+            <span
+              className={`aw-guardrails-meter__fill${pct >= 100 ? ' aw-guardrails-meter__fill--full' : pct >= 80 ? ' aw-guardrails-meter__fill--high' : pct >= 50 ? ' aw-guardrails-meter__fill--half' : ''}`}
+              style={{ width: `${pct}%` }}
+            />
+          </div>
+        ) : null}
+        <Field label="House rules" hint="One plain-English rule per line. Every run on this project reads them first.">
+          <textarea rows={4} value={rules} placeholder="Never change wholesale discount tiers without Owner approval" onChange={e => setRules(e.target.value)} />
+        </Field>
+        <Field label="Protected areas (“Frozen Corners”)" hint="One per line: a path, optionally followed by “ — note”. Runs never touch these without the noted review.">
+          <textarea rows={4} value={areas} placeholder="src/checkout — Requires senior review" onChange={e => setAreas(e.target.value)} />
+        </Field>
+      </div>
+      <div className="aw-project__actions">
+        <Button kind="primary" size="sm" busy={state.busy} disabled={!capValid} disabledReason="Enter the cap in USD, 1.00 or more — or leave it blank." onClick={save}>
+          Save guardrails
+        </Button>
+      </div>
+      <Feedback state={state} />
+    </section>
   );
 }
 

@@ -3787,6 +3787,7 @@ ${String(text)}` : String(text);
           " ",
           /* @__PURE__ */ jsx(Button, { size: "sm", onClick: reload, children: "Retry refresh" })
         ] }) : null,
+        ticket.loopBroken ? /* @__PURE__ */ jsx("div", { className: "aw-banner aw-banner--warn", role: "alert", children: /* @__PURE__ */ jsx("span", { className: "aw-banner__text", children: "Loop breaker tripped: 2 consecutive runs failed without new input. Add guidance before running again." }) }) : null,
         chrome || thread || clientWaiting(ticket) ? /* @__PURE__ */ jsxs("header", { className: "aw-ticket__head", children: [
           chrome ? /* @__PURE__ */ jsxs("div", { className: "aw-ticket__crumbs", children: [
             /* @__PURE__ */ jsxs("span", { className: "aw-mono", children: [
@@ -4521,6 +4522,65 @@ ${String(text)}` : String(text);
       ] })
     ] });
   }
+  function WorkPacketCard({ ticket, reload }) {
+    const { api, act } = useAdmin();
+    const packet = ticket.workPacket || null;
+    const [editing, setEditing] = useState(false);
+    const [why, setWhy] = useState("");
+    const [checks, setChecks] = useState("");
+    const [areas, setAreas] = useState("");
+    const [outcome, setOutcome] = useState("");
+    const areaLine = (a) => typeof a === "string" ? a : [a?.path, a?.note].filter(Boolean).join(" \u2014 ");
+    const textLines = (text) => text.split("\n").map((l) => l.trim()).filter(Boolean);
+    const startEdit = () => {
+      setWhy(packet?.why ?? "");
+      setChecks(listOf(packet?.doneChecks).join("\n"));
+      setAreas(listOf(packet?.protectedAreas).map(areaLine).join("\n"));
+      setOutcome(packet?.outcome ?? "");
+      setEditing(true);
+    };
+    const save = () => {
+      const doneChecks = textLines(checks);
+      const protectedAreas = textLines(areas).map((line) => {
+        const [path, ...rest] = line.split(" \u2014 ");
+        const note = rest.join(" \u2014 ").trim();
+        return note ? { path: path.trim(), note } : path.trim();
+      });
+      const whyText = why.trim();
+      const outcomeText = outcome.trim();
+      const workPacket = whyText || outcomeText || doneChecks.length || protectedAreas.length ? { why: whyText, doneChecks, protectedAreas, outcome: outcomeText } : null;
+      void act(() => api("PATCH", `/admin/tickets/${ticket.id}`, { workPacket }), workPacket ? "Work packet saved." : "Work packet cleared.").then(() => {
+        setEditing(false);
+        reload();
+      }, () => void 0);
+    };
+    return /* @__PURE__ */ jsxs("section", { className: "aw-workpacket", "aria-label": "Work packet", children: [
+      /* @__PURE__ */ jsxs("div", { className: "aw-row-h", children: [
+        /* @__PURE__ */ jsx("span", { className: "aw-field__label", children: "Work packet" }),
+        packet && !editing ? /* @__PURE__ */ jsx(Tag, { children: "set" }) : null,
+        /* @__PURE__ */ jsx("span", { className: "aw-toolbar__fill" }),
+        editing ? /* @__PURE__ */ jsxs(Fragment2, { children: [
+          /* @__PURE__ */ jsx(Button, { size: "sm", kind: "ghost", onClick: () => setEditing(false), children: "Cancel" }),
+          /* @__PURE__ */ jsx(Button, { size: "sm", kind: "primary", onClick: save, children: "Save" })
+        ] }) : /* @__PURE__ */ jsx(Button, { size: "sm", kind: "ghost", onClick: startEdit, children: packet ? "Edit" : "Add" })
+      ] }),
+      editing ? /* @__PURE__ */ jsxs(Fragment2, { children: [
+        /* @__PURE__ */ jsx(Field, { label: "Why", children: /* @__PURE__ */ jsx("textarea", { rows: 2, value: why, placeholder: "Why this work exists", onChange: (e) => setWhy(e.target.value) }) }),
+        /* @__PURE__ */ jsx(Field, { label: "What done looks like", hint: "One check per line.", children: /* @__PURE__ */ jsx("textarea", { rows: 3, value: checks, placeholder: "The checkout flow passes its tests", onChange: (e) => setChecks(e.target.value) }) }),
+        /* @__PURE__ */ jsx(Field, { label: "Protected areas", hint: "One per line: a path, optionally followed by \u201C \u2014 note\u201D.", children: /* @__PURE__ */ jsx("textarea", { rows: 3, value: areas, placeholder: "src/checkout \u2014 Requires senior review", onChange: (e) => setAreas(e.target.value) }) }),
+        /* @__PURE__ */ jsx(Field, { label: "Outcome", children: /* @__PURE__ */ jsx("textarea", { rows: 2, value: outcome, placeholder: "What the world looks like when this lands", onChange: (e) => setOutcome(e.target.value) }) })
+      ] }) : packet ? /* @__PURE__ */ jsxs("dl", { className: "aw-workpacket__parts", children: [
+        /* @__PURE__ */ jsx("dt", { children: "Why" }),
+        /* @__PURE__ */ jsx("dd", { children: packet.why || "\u2014" }),
+        /* @__PURE__ */ jsx("dt", { children: "What done looks like" }),
+        /* @__PURE__ */ jsx("dd", { children: listOf(packet.doneChecks).length ? /* @__PURE__ */ jsx("ul", { children: listOf(packet.doneChecks).map((check, i) => /* @__PURE__ */ jsx("li", { children: check }, i)) }) : "\u2014" }),
+        /* @__PURE__ */ jsx("dt", { children: "Protected areas" }),
+        /* @__PURE__ */ jsx("dd", { children: listOf(packet.protectedAreas).length ? /* @__PURE__ */ jsx("ul", { children: listOf(packet.protectedAreas).map((area, i) => /* @__PURE__ */ jsx("li", { children: areaLine(area) }, i)) }) : "\u2014" }),
+        /* @__PURE__ */ jsx("dt", { children: "Outcome" }),
+        /* @__PURE__ */ jsx("dd", { children: packet.outcome || "\u2014" })
+      ] }) : /* @__PURE__ */ jsx("p", { className: "aw-muted", children: "No work packet yet \u2014 why this exists, what done looks like, the protected areas, and the outcome the next run steers to." })
+    ] });
+  }
   function TicketDetails({ ticket, runs, land, meter, reload, messages = null, page = false }) {
     const { api, data, act, setStatus } = useAdmin();
     const isClient = ticket.kind !== "system";
@@ -4534,6 +4594,7 @@ ${String(text)}` : String(text);
     const price = billOf({ humanSeconds: meter.seconds, aiMicroUsd: ticket.ai_micro_usd ?? 0, firstPreview: Boolean(ticket.first_preview) });
     return /* @__PURE__ */ jsxs("aside", { className: cx2("aw-details", page && "aw-details--page"), "aria-label": "Details", children: [
       /* @__PURE__ */ jsx(TicketActions, { ticket, runs, land, reload, messages }),
+      /* @__PURE__ */ jsx(WorkPacketCard, { ticket, reload }),
       /* @__PURE__ */ jsxs("div", { className: "aw-details__pair", children: [
         /* @__PURE__ */ jsx(Field, { label: "Project", children: /* @__PURE__ */ jsx(
           ProjectPicker,
@@ -16423,6 +16484,13 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
 .aw-project__peopleact { display: inline-flex; align-items: center; gap: var(--aw-space-2, 8px); white-space: nowrap; }
 .aw-project__peopleact .aw-check { font-size: var(--aw-type-sm, 12px); color: var(--aw-ink-2); }
 
+/* Factory guardrails: spend-cap meter */
+.aw-guardrails-meter { height: 6px; border-radius: 3px; background: var(--aw-surface-sidebar); border: 1px solid var(--aw-hairline); overflow: hidden; margin: var(--aw-space-1, 4px) 0 var(--aw-space-2, 8px); }
+.aw-guardrails-meter__fill { display: block; height: 100%; background: var(--aw-ok); transition: width .2s ease; }
+.aw-guardrails-meter__fill--half { background: var(--aw-accent); }
+.aw-guardrails-meter__fill--high { background: var(--aw-warn); }
+.aw-guardrails-meter__fill--full { background: var(--aw-bad); }
+
 /* Narrow layout (\u2264760px & 390px): zero horizontal scroll, compact rows */
 @media (max-width: 760px) {
   .aw-project__section { padding: var(--aw-space-4, 16px) 0; }
@@ -16847,11 +16915,65 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
   function Setup({ project, refresh, host }) {
     return /* @__PURE__ */ jsxs(Fragment2, { children: [
       /* @__PURE__ */ jsx("section", { className: "aw-project__section", children: /* @__PURE__ */ jsx(ProjectSolutions, { project }) }),
+      /* @__PURE__ */ jsx(Guardrails, { project, refresh }),
       /* @__PURE__ */ jsx(People, { project, refresh }),
       /* @__PURE__ */ jsx(Code, { project, refresh }),
       /* @__PURE__ */ jsx(Hosting, { project, refresh }),
       /* @__PURE__ */ jsx(Resources, { project, refresh, host }),
       /* @__PURE__ */ jsx(Secrets, { project })
+    ] });
+  }
+  function Guardrails({ project, refresh }) {
+    const { api } = useAdmin();
+    const [state, write] = useWrite();
+    const areaLine = (area) => typeof area === "string" ? area : [area?.path, area?.note].filter(Boolean).join(" \u2014 ");
+    const [cap, setCap] = useState(project.monthlyBudgetCents == null ? "" : String(project.monthlyBudgetCents / 100));
+    const [rules, setRules] = useState((Array.isArray(project.houseRules) ? project.houseRules : []).join("\n"));
+    const [areas, setAreas] = useState((Array.isArray(project.protectedAreas) ? project.protectedAreas : []).map(areaLine).join("\n"));
+    const spent = project.monthlySpentCents ?? 0;
+    const capCents = cap.trim() === "" ? null : Math.round(Number(cap) * 100);
+    const capValid = capCents === null || Number.isFinite(capCents) && capCents >= 100;
+    const pct4 = capValid && capCents ? Math.min(100, Math.round(spent / capCents * 100)) : null;
+    const lines = (text) => text.split("\n").map((line) => line.trim()).filter(Boolean);
+    const save = () => {
+      if (!capValid) return;
+      void write(async () => {
+        await api("PATCH", pathFor2(project), {
+          houseRules: lines(rules),
+          protectedAreas: lines(areas).map((line) => {
+            const [path, ...rest] = line.split(" \u2014 ");
+            const note = rest.join(" \u2014 ").trim();
+            return note ? { path: path.trim(), note } : path.trim();
+          }),
+          monthlyBudgetCents: capCents
+        });
+        void refresh();
+      }, "Guardrails saved.");
+    };
+    return /* @__PURE__ */ jsxs("section", { className: "aw-project__section", id: "project-guardrails", children: [
+      /* @__PURE__ */ jsx("h3", { children: "Factory guardrails" }),
+      /* @__PURE__ */ jsxs("div", { className: "aw-project__form", children: [
+        /* @__PURE__ */ jsx(
+          Field,
+          {
+            label: "Monthly spend cap (USD)",
+            hint: `Spent this month: ${money(spent)}${capCents ? ` of ${money(capCents)}` : ""}. The fleet warns at 50% and 80% of the cap, and stops queueing new runs at 100%. Blank means no limit.`,
+            error: capValid ? null : "Enter the cap in USD, 1.00 or more \u2014 or leave it blank.",
+            children: /* @__PURE__ */ jsx("input", { inputMode: "decimal", value: cap, placeholder: "no limit", onChange: (e) => setCap(e.target.value) })
+          }
+        ),
+        pct4 != null ? /* @__PURE__ */ jsx("div", { className: "aw-guardrails-meter", role: "img", "aria-label": `${pct4}% of the monthly spend cap used`, children: /* @__PURE__ */ jsx(
+          "span",
+          {
+            className: `aw-guardrails-meter__fill${pct4 >= 100 ? " aw-guardrails-meter__fill--full" : pct4 >= 80 ? " aw-guardrails-meter__fill--high" : pct4 >= 50 ? " aw-guardrails-meter__fill--half" : ""}`,
+            style: { width: `${pct4}%` }
+          }
+        ) }) : null,
+        /* @__PURE__ */ jsx(Field, { label: "House rules", hint: "One plain-English rule per line. Every run on this project reads them first.", children: /* @__PURE__ */ jsx("textarea", { rows: 4, value: rules, placeholder: "Never change wholesale discount tiers without Owner approval", onChange: (e) => setRules(e.target.value) }) }),
+        /* @__PURE__ */ jsx(Field, { label: "Protected areas (\u201CFrozen Corners\u201D)", hint: "One per line: a path, optionally followed by \u201C \u2014 note\u201D. Runs never touch these without the noted review.", children: /* @__PURE__ */ jsx("textarea", { rows: 4, value: areas, placeholder: "src/checkout \u2014 Requires senior review", onChange: (e) => setAreas(e.target.value) }) })
+      ] }),
+      /* @__PURE__ */ jsx("div", { className: "aw-project__actions", children: /* @__PURE__ */ jsx(Button, { kind: "primary", size: "sm", busy: state.busy, disabled: !capValid, disabledReason: "Enter the cap in USD, 1.00 or more \u2014 or leave it blank.", onClick: save, children: "Save guardrails" }) }),
+      /* @__PURE__ */ jsx(Feedback, { state })
     ] });
   }
   function Code({ project, refresh }) {

@@ -167,6 +167,13 @@ export default `
 .aw-project__peopleact { display: inline-flex; align-items: center; gap: var(--aw-space-2, 8px); white-space: nowrap; }
 .aw-project__peopleact .aw-check { font-size: var(--aw-type-sm, 12px); color: var(--aw-ink-2); }
 
+/* Factory guardrails: spend-cap meter */
+.aw-guardrails-meter { height: 6px; border-radius: 3px; background: var(--aw-surface-sidebar); border: 1px solid var(--aw-hairline); overflow: hidden; margin: var(--aw-space-1, 4px) 0 var(--aw-space-2, 8px); }
+.aw-guardrails-meter__fill { display: block; height: 100%; background: var(--aw-ok); transition: width .2s ease; }
+.aw-guardrails-meter__fill--half { background: var(--aw-accent); }
+.aw-guardrails-meter__fill--high { background: var(--aw-warn); }
+.aw-guardrails-meter__fill--full { background: var(--aw-bad); }
+
 /* Narrow layout (≤760px & 390px): zero horizontal scroll, compact rows */
 @media (max-width: 760px) {
   .aw-project__section { padding: var(--aw-space-4, 16px) 0; }

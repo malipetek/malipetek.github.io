@@ -141,6 +141,20 @@ import { runIntake } from './intake.ts';
 import { detectProviderBuild, listDomains, listPages, listWorkers, normalizeRepo, parseDeployTarget, pickConnection, readDeployTarget, type ConnectionSummary } from './hosting.ts';
 import { isAudioType, transcribe } from './transcribe.ts';
 import { checkUploads, fileCount, fileResponse, FILE_LIMITS, sizeText, storeFiles, withFiles, type FileMeta, type Upload } from './files.ts';
+import {
+  LOOP_BREAKER_LIMIT,
+  buildDefaultWorkPacket,
+  checkMonthlyBudgetAlert,
+  cleanHouseRules,
+  cleanMonthlyBudget,
+  cleanProtectedAreas,
+  cleanWorkPacket,
+  consecutiveFailedRunsSinceHuman,
+  parseHouseRules,
+  parseProtectedAreas,
+  parseWorkPacket,
+  projectMonthlySpendCents,
+} from './factory.ts';
 
 // Kept exported from here for the modules that already import them from the
 // portal; the implementations live in shared.ts.
@@ -434,6 +448,18 @@ export async function notifyRunFinished(
   nodeId?: string,
 ): Promise<void> {
   const review = await reviewRun(env, { ticketId: id, runId: done.runId, report }).catch(() => null);
+  // A finished run spent money: when its project caps the month's AI spend,
+  // crossing a threshold (50/80/100%) mails Ali once per threshold.
+  const ticketProject = await env.DB.prepare('SELECT project_id FROM tickets WHERE id = ?').bind(id).first<{ project_id: string | null }>();
+  if (ticketProject?.project_id) {
+    const alert = await checkMonthlyBudgetAlert(env, ticketProject.project_id).catch(() => null);
+    if (alert) {
+      await mailAli(env, {
+        subject: `[${alert.projectName}] Monthly spend reached ${alert.threshold}% ($${(alert.spentCents / 100).toFixed(2)} / $${(alert.capCents / 100).toFixed(2)})`,
+        text: `The project's AI spend this month passed ${alert.threshold}% of its cap: $${(alert.spentCents / 100).toFixed(2)} of $${(alert.capCents / 100).toFixed(2)}.\nReview: ${siteUrl(env)}/portal/admin#projects`,
+      });
+    }
+  }
   if (!(await getSettings(env)).notifyRunFinished) return;
   await mailAli(env, {
     subject: `[#${id}] ${report.executor}${nodeId ? ` on ${nodeId}` : ''} ${done.late ? 'stopped' : report.ok ? 'finished' : 'failed'}: ${done.title}`,
@@ -622,12 +648,17 @@ type ProjectRow = {
   created_by: string | null;
   created_at: number;
   deploy_target: string | null;
+  house_rules: string | null;
+  protected_areas: string | null;
+  monthly_budget_cents: number | null;
+  owner_user_id: string | null;
 };
 
 async function userProjects(env: Env, userId: string) {
   const { results } = await env.DB.prepare(
     `SELECT p.id, p.slug, p.name, p.kind, p.brief, p.repo, p.repo_kind, p.repo_wanted, p.repo_error,
-            p.github_installation_id, p.created_by, p.created_at, p.solutions, p.deploy_target
+            p.github_installation_id, p.created_by, p.created_at, p.solutions, p.deploy_target,
+            p.house_rules, p.protected_areas, p.monthly_budget_cents, p.owner_user_id
        FROM projects p
       WHERE EXISTS (SELECT 1 FROM user_projects up WHERE up.project_id=p.id AND up.user_id=?)
          OR p.owner_user_id=? OR EXISTS (SELECT 1 FROM project_memberships pm WHERE pm.project_id=p.id AND pm.user_id=? AND pm.member_type='trusted_developer')
@@ -731,7 +762,7 @@ const TICKET_COLUMNS = `t.id, t.title, t.status, t.created_at, t.updated_at, t.c
   t.project_id, t.site_id, p.name AS project_name, p.slug AS project_slug,
   t.attention, t.human_seconds, t.ai_micro_usd, t.budget_cents, t.price_cents,
   t.kind, t.source, t.priority, t.requires, t.executor, t.worked_by, t.title_en,
-  t.first_preview, t.first_preview_done_at, t.assistant_app`;
+  t.first_preview, t.first_preview_done_at, t.assistant_app, t.work_packet`;
 
 /**
  * What a client may see of a ticket: their own requests, plus the client
@@ -1350,6 +1381,15 @@ portal.get('/portal/me', async (c) => {
     : { results: [] as { site_id: string; floors: number }[] };
   const floors = new Map((publishes.results ?? []).map((row) => [row.site_id, Math.max(0, row.floors)]));
 
+  // The month's AI spend per project that caps it, so the client sees the
+  // meter next to the cap they set.
+  const monthlySpend = new Map<string, number>();
+  await Promise.all(
+    (projects ?? [])
+      .filter((project) => project.monthly_budget_cents !== null)
+      .map(async (project) => monthlySpend.set(project.id, await projectMonthlySpendCents(env, project.id))),
+  );
+
   return reply(c, {
     user,
     access: await accessFor(env, user),
@@ -1388,6 +1428,11 @@ portal.get('/portal/me', async (c) => {
         repoError: project.repo_error,
         githubInstallationId: project.github_installation_id,
         deployTarget,
+        houseRules: parseHouseRules(project.house_rules),
+        protectedAreas: parseProtectedAreas(project.protected_areas),
+        monthlyBudgetCents: project.monthly_budget_cents ?? null,
+        monthlySpentCents: monthlySpend.get(project.id) ?? null,
+        isOwner: project.owner_user_id === user.id || user.role === 'admin',
         site,
         sites: rows.map((row) => siteView(row, settings.sitesDomain)),
         setup: setupFor({
@@ -1852,6 +1897,56 @@ portal.get('/portal/projects/:id/sites', async (c) => {
   if (!project) return reply(c, { error: 'not_found' }, 404);
   const { sitesDomain } = await getSettings(c.env);
   return reply(c, { sites: (await getSites(c.env, project.id)).map((row) => siteView(row, sitesDomain)) });
+});
+
+/**
+ * The project's guardrails: house rules the fleet must obey, frozen corners it
+ * must not touch, and the monthly AI spend cap. Only the project's owner (or
+ * an admin) may set them — everyone else attached to the project just reads
+ * them on `/portal/me`.
+ */
+portal.patch('/portal/projects/:id/guardrails', async (c) => {
+  const env = c.env;
+  const user = c.get('user');
+  const project = await env.DB.prepare('SELECT id, owner_user_id, monthly_budget_cents FROM projects WHERE id = ?')
+    .bind(c.req.param('id'))
+    .first<{ id: string; owner_user_id: string | null; monthly_budget_cents: number | null }>();
+  if (!project) return reply(c, { error: 'not_found' }, 404);
+  if (project.owner_user_id !== user.id && user.role !== 'admin') return reply(c, { error: 'forbidden' }, 403);
+  const body = await readJson<{ houseRules?: unknown; protectedAreas?: unknown; monthlyBudgetCents?: unknown }>(c);
+  const sets: [string, unknown][] = [];
+  if (body?.houseRules !== undefined) {
+    const rules = cleanHouseRules(body.houseRules);
+    if (rules === null) return reply(c, { error: 'bad_house_rules' }, 400);
+    sets.push(['house_rules', rules.length ? JSON.stringify(rules) : null]);
+  }
+  if (body?.protectedAreas !== undefined) {
+    const areas = cleanProtectedAreas(body.protectedAreas);
+    if (areas === null) return reply(c, { error: 'bad_protected_areas' }, 400);
+    sets.push(['protected_areas', areas.length ? JSON.stringify(areas) : null]);
+  }
+  if (body?.monthlyBudgetCents !== undefined) {
+    const budget = cleanMonthlyBudget(body.monthlyBudgetCents);
+    if (budget === false) return reply(c, { error: 'bad_monthly_budget' }, 400);
+    sets.push(['monthly_budget_cents', budget]);
+  }
+  if (sets.length) {
+    const res = await env.DB.prepare(`UPDATE projects SET ${sets.map(([k]) => `${k} = ?`).join(', ')} WHERE id = ?`)
+      .bind(...sets.map(([, v]) => v), project.id)
+      .run();
+    if (!res.meta.changes) return reply(c, { error: 'not_found' }, 404);
+  }
+  const row = await env.DB.prepare('SELECT house_rules, protected_areas, monthly_budget_cents FROM projects WHERE id = ?')
+    .bind(project.id)
+    .first<{ house_rules: string | null; protected_areas: string | null; monthly_budget_cents: number | null }>();
+  const monthlyBudgetCents = row?.monthly_budget_cents ?? null;
+  return reply(c, {
+    ok: true,
+    houseRules: parseHouseRules(row?.house_rules ?? null),
+    protectedAreas: parseProtectedAreas(row?.protected_areas ?? null),
+    monthlyBudgetCents,
+    monthlySpentCents: monthlyBudgetCents !== null ? await projectMonthlySpendCents(env, project.id) : null,
+  });
 });
 
 /** Move a site between our hosting and the client's Cloudflare account. */
@@ -2584,7 +2679,7 @@ portal.get('/portal/tickets/:id', async (c) => {
           .first<{ id: number; title: string; status: string; first_preview: number | null; project_id: string | null }>()) ?? null;
     }
   }
-  return reply(c, { ticket: { ...visible, mine }, spawnedTicket, messages: await withFiles(c.env, ticket.id, messages, false) });
+  return reply(c, { ticket: { ...visible, mine, workPacket: parseWorkPacket(ticket.work_packet as string | null) }, spawnedTicket, messages: await withFiles(c.env, ticket.id, messages, false) });
 });
 
 /* A file from the thread. Only files on messages the caller can see. */
@@ -2785,7 +2880,11 @@ portal.get('/admin/tickets/:id', async (c) => {
     .bind(ticket.id)
     .first<{ land_requested_at: number | null; landed_ref: string | null; landed_sha: string | null }>();
   return reply(c, {
-    ticket,
+    ticket: {
+      ...ticket,
+      workPacket: parseWorkPacket(ticket.work_packet as string | null),
+      loopBroken: (await consecutiveFailedRunsSinceHuman(c.env, ticket.id)) >= LOOP_BREAKER_LIMIT,
+    },
     messages: await withFiles(
       c.env,
       ticket.id,
@@ -2865,6 +2964,7 @@ portal.patch('/admin/tickets/:id', async (c) => {
     requires?: unknown;
     executor?: unknown;
     budgetCents?: unknown;
+    workPacket?: unknown;
   }>(c);
 
   const budget = cleanBudget(body?.budgetCents);
@@ -2948,6 +3048,29 @@ portal.patch('/admin/tickets/:id', async (c) => {
   }
   if (budget !== undefined && budget !== ticket.budget_cents) {
     statements.push(...budgetStatements(env, ticket.id, budget, 'Ali', t));
+  }
+  // The work packet: what the run is for, what done looks like, and which
+  // corners are frozen. Ali writes it by hand here; approving a brand-new
+  // client request without one builds a default from the request itself.
+  if (body?.workPacket !== undefined) {
+    const packet = cleanWorkPacket(body.workPacket);
+    if (packet === false) return reply(c, { error: 'bad_work_packet' }, 400);
+    statements.push(env.DB.prepare('UPDATE tickets SET work_packet = ? WHERE id = ?').bind(packet ? JSON.stringify(packet) : null, ticket.id));
+  } else if (status === 'approved' && ticket.status === 'new' && ticket.kind === 'client' && !ticket.work_packet) {
+    const firstClientMessage = await env.DB.prepare(
+      `SELECT body FROM ticket_messages WHERE ticket_id = ? AND author = 'client' ORDER BY created_at ASC, id ASC LIMIT 1`,
+    )
+      .bind(ticket.id)
+      .first<{ body: string }>();
+    const projectAreas = effectiveProject
+      ? await env.DB.prepare('SELECT protected_areas FROM projects WHERE id = ?').bind(effectiveProject).first<{ protected_areas: string | null }>()
+      : null;
+    const packet = buildDefaultWorkPacket({
+      title: ticket.title_en || ticket.title,
+      body: firstClientMessage?.body ?? '',
+      protectedAreas: parseProtectedAreas(projectAreas?.protected_areas ?? null),
+    });
+    statements.push(env.DB.prepare('UPDATE tickets SET work_packet = ? WHERE id = ?').bind(JSON.stringify(packet), ticket.id));
   }
   const statusChanged = status && status !== ticket.status;
   // A run still going on this ticket is stopped: whatever Ali moved it to, the
@@ -3564,6 +3687,7 @@ portal.get('/admin/projects', async (c) => {
     c.env.DB.prepare(
       `SELECT p.id, p.slug, p.name, p.kind, p.brief, p.repo, p.repo_kind, p.repo_wanted, p.repo_error, p.repo_claim_node, p.repo_claim_at,
               p.github_installation_id, p.created_by, p.owner_user_id, p.onboarded_at, p.created_at, p.solutions,
+              p.house_rules, p.protected_areas, p.monthly_budget_cents,
               u.email AS owner_email
          FROM projects p LEFT JOIN users u ON u.id = p.owner_user_id WHERE ${scope.sql} ORDER BY p.name`,
     ).bind(...scope.bindings).all<ProjectRow & { repo_wanted: number; repo_error: string | null; repo_claim_node: string | null; repo_claim_at: number | null; github_installation_id: number | null } & { owner_email: string | null }>(),
@@ -3604,6 +3728,14 @@ portal.get('/admin/projects', async (c) => {
     ]);
   }
 
+  // The month's AI spend per project that caps it, shown next to the cap.
+  const monthlySpend = new Map<string, number>();
+  await Promise.all(
+    (projects.results ?? [])
+      .filter((project) => project.monthly_budget_cents !== null)
+      .map(async (project) => monthlySpend.set(project.id, await projectMonthlySpendCents(c.env, project.id))),
+  );
+
   // The same setup the client sees, so the admin view is not guessing at it.
   return reply(c, {
     projects: (projects.results ?? []).map((project) => {
@@ -3624,6 +3756,10 @@ portal.get('/admin/projects', async (c) => {
         ...project,
         solutions: parseSolutions(project.solutions),
         brief,
+        houseRules: parseHouseRules(project.house_rules),
+        protectedAreas: parseProtectedAreas(project.protected_areas),
+        monthlyBudgetCents: project.monthly_budget_cents ?? null,
+        monthlySpentCents: monthlySpend.get(project.id) ?? null,
         kind,
         repoKind,
         site,
@@ -3799,8 +3935,16 @@ portal.post('/admin/projects', async (c) => {
  * The slug stays: nodes map it to a folder and the first site is named after it.
  */
 portal.get('/admin/projects/:id', async (c) => {
-  const project = await c.env.DB.prepare('SELECT p.id,p.slug,p.name,p.kind,p.brief,p.repo,p.owner_user_id,p.solutions,u.email AS owner_email FROM projects p LEFT JOIN users u ON u.id=p.owner_user_id WHERE p.id=?').bind(c.req.param('id')).first<{brief:string;solutions:string;owner_email:string|null}>();
-  return project ? reply(c,{project:{...project,brief:parseBrief(project.brief),solutions:parseSolutions(project.solutions)}}) : reply(c,{error:'not_found'},404);
+  const project = await c.env.DB.prepare('SELECT p.id,p.slug,p.name,p.kind,p.brief,p.repo,p.owner_user_id,p.solutions,p.house_rules,p.protected_areas,p.monthly_budget_cents,u.email AS owner_email FROM projects p LEFT JOIN users u ON u.id=p.owner_user_id WHERE p.id=?').bind(c.req.param('id')).first<{id:string;brief:string;solutions:string;owner_email:string|null;house_rules:string|null;protected_areas:string|null;monthly_budget_cents:number|null}>();
+  return project ? reply(c,{project:{
+    ...project,
+    brief:parseBrief(project.brief),
+    solutions:parseSolutions(project.solutions),
+    houseRules:parseHouseRules(project.house_rules),
+    protectedAreas:parseProtectedAreas(project.protected_areas),
+    monthlyBudgetCents:project.monthly_budget_cents ?? null,
+    monthlySpentCents:project.monthly_budget_cents !== null ? await projectMonthlySpendCents(c.env, project.id) : null,
+  }}) : reply(c,{error:'not_found'},404);
 });
 
 /**
@@ -3992,7 +4136,7 @@ portal.post('/admin/projects/:id/git-token', async (c) => {
  * ownership decides whose are used.
  */
 portal.patch('/admin/projects/:id', async (c) => {
-  const body = await readJson<{ name?: unknown; kind?: unknown; brief?: unknown; solutions?: unknown; ownerUserId?: unknown }>(c);
+  const body = await readJson<{ name?: unknown; kind?: unknown; brief?: unknown; solutions?: unknown; ownerUserId?: unknown; houseRules?: unknown; protectedAreas?: unknown; monthlyBudgetCents?: unknown }>(c);
   const current = await c.env.DB.prepare('SELECT kind FROM projects WHERE id = ?').bind(c.req.param('id')).first<{kind:string}>();
   if (!current) return reply(c, { error: 'not_found' }, 404);
   const sets: [string, unknown][] = [];
@@ -4034,15 +4178,36 @@ portal.patch('/admin/projects/:id', async (c) => {
       return reply(c, { error: 'bad_owner' }, 400);
     }
   }
+  if (body?.houseRules !== undefined) {
+    const rules = cleanHouseRules(body.houseRules);
+    if (rules === null) return reply(c, { error: 'bad_house_rules' }, 400);
+    sets.push(['house_rules', rules.length ? JSON.stringify(rules) : null]);
+  }
+  if (body?.protectedAreas !== undefined) {
+    const areas = cleanProtectedAreas(body.protectedAreas);
+    if (areas === null) return reply(c, { error: 'bad_protected_areas' }, 400);
+    sets.push(['protected_areas', areas.length ? JSON.stringify(areas) : null]);
+  }
+  if (body?.monthlyBudgetCents !== undefined) {
+    const budget = cleanMonthlyBudget(body.monthlyBudgetCents);
+    if (budget === false) return reply(c, { error: 'bad_monthly_budget' }, 400);
+    sets.push(['monthly_budget_cents', budget]);
+  }
   if (!sets.length) return reply(c, { error: 'nothing_to_change' }, 400);
   const res = await c.env.DB.prepare(`UPDATE projects SET ${sets.map(([k]) => `${k} = ?`).join(', ')} WHERE id = ?`)
     .bind(...sets.map(([, v]) => v), c.req.param('id'))
     .run();
   if (!res.meta.changes) return reply(c, { error: 'not_found' }, 404);
   const project = await c.env.DB.prepare(
-    'SELECT p.id, p.slug, p.name, p.kind, p.brief, p.owner_user_id AS ownerUserId, u.email AS ownerEmail FROM projects p LEFT JOIN users u ON u.id = p.owner_user_id WHERE p.id = ?',
-  ).bind(c.req.param('id')).first<{id:string;slug:string;name:string;kind:string;brief:string;ownerUserId:string|null;ownerEmail:string|null}>();
-  return reply(c, { ok: true, project: project ? {...project,brief:parseBrief(project.brief)} : null });
+    'SELECT p.id, p.slug, p.name, p.kind, p.brief, p.owner_user_id AS ownerUserId, p.house_rules, p.protected_areas, p.monthly_budget_cents, u.email AS ownerEmail FROM projects p LEFT JOIN users u ON u.id = p.owner_user_id WHERE p.id = ?',
+  ).bind(c.req.param('id')).first<{id:string;slug:string;name:string;kind:string;brief:string;ownerUserId:string|null;ownerEmail:string|null;house_rules:string|null;protected_areas:string|null;monthly_budget_cents:number|null}>();
+  return reply(c, { ok: true, project: project ? {
+    ...project,
+    brief:parseBrief(project.brief),
+    houseRules:parseHouseRules(project.house_rules),
+    protectedAreas:parseProtectedAreas(project.protected_areas),
+    monthlyBudgetCents:project.monthly_budget_cents ?? null,
+  } : null });
 });
 
 /** Name the project's repo. Replaces whatever was there, and stops any pending creation. */

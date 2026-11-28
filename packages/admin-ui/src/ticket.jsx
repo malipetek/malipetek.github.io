@@ -80,6 +80,11 @@ export function TicketView({ id, active, details = true, chrome = true, thread =
       ) : null}
       <div className="aw-ticket__main">
         {error ? <div className="aw-banner aw-banner--warn" role="alert"><span className="aw-banner__text">Refresh failed. Showing ticket evidence last fetched {fetchedAt ? new Date(fetchedAt).toLocaleString() : 'at an unknown time'}. {errorText(error)}</span> <Button size="sm" onClick={reload}>Retry refresh</Button></div> : null}
+        {ticket.loopBroken ? (
+          <div className="aw-banner aw-banner--warn" role="alert">
+            <span className="aw-banner__text">Loop breaker tripped: 2 consecutive runs failed without new input. Add guidance before running again.</span>
+          </div>
+        ) : null}
         {chrome || thread || clientWaiting(ticket) ? (
         <header className="aw-ticket__head">
           {chrome ? (
@@ -911,6 +916,103 @@ function AdminSite({ project, site }) {
   );
 }
 
+/**
+ * The work packet: why this ticket exists, what done looks like, the
+ * protected areas the run never touches, and the outcome it steers to.
+ * Editing writes all four parts at once; empty everywhere clears it.
+ */
+function WorkPacketCard({ ticket, reload }) {
+  const { api, act } = useAdmin();
+  const packet = ticket.workPacket || null;
+  const [editing, setEditing] = useState(false);
+  const [why, setWhy] = useState('');
+  const [checks, setChecks] = useState('');
+  const [areas, setAreas] = useState('');
+  const [outcome, setOutcome] = useState('');
+  const areaLine = (a) => (typeof a === 'string' ? a : [a?.path, a?.note].filter(Boolean).join(' — '));
+  const textLines = (text) => text.split('\n').map((l) => l.trim()).filter(Boolean);
+  const startEdit = () => {
+    setWhy(packet?.why ?? '');
+    setChecks(listOf(packet?.doneChecks).join('\n'));
+    setAreas(listOf(packet?.protectedAreas).map(areaLine).join('\n'));
+    setOutcome(packet?.outcome ?? '');
+    setEditing(true);
+  };
+  const save = () => {
+    const doneChecks = textLines(checks);
+    const protectedAreas = textLines(areas).map((line) => {
+      const [path, ...rest] = line.split(' — ');
+      const note = rest.join(' — ').trim();
+      return note ? { path: path.trim(), note } : path.trim();
+    });
+    const whyText = why.trim();
+    const outcomeText = outcome.trim();
+    const workPacket = whyText || outcomeText || doneChecks.length || protectedAreas.length
+      ? { why: whyText, doneChecks, protectedAreas, outcome: outcomeText }
+      : null;
+    void act(() => api('PATCH', `/admin/tickets/${ticket.id}`, { workPacket }), workPacket ? 'Work packet saved.' : 'Work packet cleared.')
+      .then(() => { setEditing(false); reload(); }, () => undefined);
+  };
+  return (
+    <section className="aw-workpacket" aria-label="Work packet">
+      <div className="aw-row-h">
+        <span className="aw-field__label">Work packet</span>
+        {packet && !editing ? <Tag>set</Tag> : null}
+        <span className="aw-toolbar__fill" />
+        {editing ? (
+          <>
+            <Button size="sm" kind="ghost" onClick={() => setEditing(false)}>Cancel</Button>
+            <Button size="sm" kind="primary" onClick={save}>Save</Button>
+          </>
+        ) : (
+          <Button size="sm" kind="ghost" onClick={startEdit}>{packet ? 'Edit' : 'Add'}</Button>
+        )}
+      </div>
+      {editing ? (
+        <>
+          <Field label="Why">
+            <textarea rows={2} value={why} placeholder="Why this work exists" onChange={(e) => setWhy(e.target.value)} />
+          </Field>
+          <Field label="What done looks like" hint="One check per line.">
+            <textarea rows={3} value={checks} placeholder="The checkout flow passes its tests" onChange={(e) => setChecks(e.target.value)} />
+          </Field>
+          <Field label="Protected areas" hint="One per line: a path, optionally followed by “ — note”.">
+            <textarea rows={3} value={areas} placeholder="src/checkout — Requires senior review" onChange={(e) => setAreas(e.target.value)} />
+          </Field>
+          <Field label="Outcome">
+            <textarea rows={2} value={outcome} placeholder="What the world looks like when this lands" onChange={(e) => setOutcome(e.target.value)} />
+          </Field>
+        </>
+      ) : packet ? (
+        <dl className="aw-workpacket__parts">
+          <dt>Why</dt>
+          <dd>{packet.why || '—'}</dd>
+          <dt>What done looks like</dt>
+          <dd>
+            {listOf(packet.doneChecks).length ? (
+              <ul>
+                {listOf(packet.doneChecks).map((check, i) => <li key={i}>{check}</li>)}
+              </ul>
+            ) : '—'}
+          </dd>
+          <dt>Protected areas</dt>
+          <dd>
+            {listOf(packet.protectedAreas).length ? (
+              <ul>
+                {listOf(packet.protectedAreas).map((area, i) => <li key={i}>{areaLine(area)}</li>)}
+              </ul>
+            ) : '—'}
+          </dd>
+          <dt>Outcome</dt>
+          <dd>{packet.outcome || '—'}</dd>
+        </dl>
+      ) : (
+        <p className="aw-muted">No work packet yet — why this exists, what done looks like, the protected areas, and the outcome the next run steers to.</p>
+      )}
+    </section>
+  );
+}
+
 export function TicketDetails({ ticket, runs, land, meter, reload, messages = null, page = false }) {
   const { api, data, act, setStatus } = useAdmin();
   const isClient = ticket.kind !== 'system';
@@ -925,6 +1027,7 @@ export function TicketDetails({ ticket, runs, land, meter, reload, messages = nu
   return (
     <aside className={cx('aw-details', page && 'aw-details--page')} aria-label="Details">
       <TicketActions ticket={ticket} runs={runs} land={land} reload={reload} messages={messages} />
+      <WorkPacketCard ticket={ticket} reload={reload} />
       <div className="aw-details__pair">
         <Field label="Project">
           <ProjectPicker

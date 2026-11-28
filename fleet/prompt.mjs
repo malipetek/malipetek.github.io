@@ -175,3 +175,54 @@ export function credentialSection(integrations = []) {
     '- App Store and Google Play: submit a build for review only when the ticket says to submit.',
   ].join('\n');
 }
+
+/**
+ * The Software Factory sections: a project's house rules, its frozen corners
+ * and the ticket's work packet. They arrive on the ticket as `houseRules`
+ * (array of plain-English strings), `protectedAreas` (array of `{ path, note? }`
+ * or bare strings) and `workPacket` (`{ why, doneChecks, protectedAreas, outcome }`).
+ * @param ticket - the ticket as the claim hands it to the node.
+ * @returns {string} a prompt section, or '' when there is nothing to say.
+ */
+export function factorySection(ticket = {}) {
+  const rules = Array.isArray(ticket.houseRules) ? ticket.houseRules.filter((r) => typeof r === 'string' && r.trim()) : [];
+  const cleanArea = (a) =>
+    typeof a === 'string' && a.trim()
+      ? { path: a.trim(), note: null }
+      : a && typeof a === 'object' && typeof a.path === 'string' && a.path.trim()
+        ? { path: a.path.trim(), note: typeof a.note === 'string' && a.note.trim() ? a.note.trim() : null }
+        : null;
+  const areas = (Array.isArray(ticket.protectedAreas) ? ticket.protectedAreas : []).map(cleanArea).filter(Boolean);
+  const rawPacket = ticket.workPacket && typeof ticket.workPacket === 'object' ? ticket.workPacket : null;
+  const packetAreas = rawPacket ? (Array.isArray(rawPacket.protectedAreas) ? rawPacket.protectedAreas : []).map(cleanArea).filter(Boolean) : [];
+  const packetChecks = rawPacket && Array.isArray(rawPacket.doneChecks) ? rawPacket.doneChecks.filter((chk) => typeof chk === 'string' && chk.trim()) : [];
+  // An empty packet (no why, no checks, no areas) says nothing.
+  const packet = rawPacket && ((typeof rawPacket.why === 'string' && rawPacket.why.trim()) || packetChecks.length || packetAreas.length) ? rawPacket : null;
+  if (!rules.length && !areas.length && !packet) return '';
+
+  const parts = [];
+  if (rules.length) {
+    parts.push(
+      `## Project House Rules\n\n${rules.map((r, i) => `${i + 1}. ${r.trim()}`).join('\n')}\n\nThese rules MUST be obeyed, even when a shortcut would be easier.`,
+    );
+  }
+  if (areas.length) {
+    parts.push(
+      `## Protected Areas (Frozen Corners)\n\n${areas.map((a) => `- \`${a.path}\`${a.note ? ` — ${a.note}` : ''}`).join('\n')}\n\nDo NOT modify files in these paths unless this ticket explicitly asks for it.`,
+    );
+  }
+  if (packet) {
+    const lines = ['## Work Packet'];
+    if (typeof packet.why === 'string' && packet.why.trim()) lines.push(`**Why**\n\n${packet.why.trim()}`);
+    if (packetChecks.length) lines.push(`**What done looks like**\n\n${packetChecks.map((chk) => `- [ ] ${chk.trim()}`).join('\n')}`);
+    if (packetAreas.length)
+      lines.push(
+        `**Protected areas**\n\n${packetAreas.map((a) => `- \`${a.path}\`${a.note ? ` — ${a.note}` : ''}`).join('\n')}\n\nDo NOT modify files in these paths unless this ticket explicitly asks for it.`,
+      );
+    lines.push(
+      'At the end of the run, summarize the outcome clearly: what was done, which done-checks pass, and any tradeoffs you made.',
+    );
+    parts.push(lines.join('\n\n'));
+  }
+  return parts.join('\n\n');
+}
