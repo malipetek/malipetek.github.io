@@ -1,7 +1,7 @@
 /** Only project-scoped, current-session portal operations. Never use cat_ or global admin tokens. */
-const operations = ['project.read','project.update','recipients.list','mentions.send','work.list','work.draft','work.queue'];
+const operations = ['project.read','project.update','recipients.list','mentions.send','work.list','work.draft','work.queue','transcript.extract','membership.role'];
 export const PROJECT_OPERATIONS = {
-  description: 'Read or update a project, list its people or work, notify saved-message recipients, or create a draft/queued system task. Uses current signed-in portal authority. project.update can also change the project owner (ownerUserId: a person already attached to the project, by account id or email; null clears it) — the owner\'s own Cloudflare and GitHub connections then carry the project\'s deploys and repo access, so the person must be attached first. project.update also sets the factory guardrails: houseRules (plain-English rules every run obeys), protectedAreas (frozen corners: a path, optionally with a note) and monthlyBudgetCents (the monthly AI spend cap in cents, null for no limit). work.queue creates a NEW approved task; it does not modify an existing ticket. Secrets, membership grants, global settings and raw runner execution require a super-admin decision and are unavailable here. To give a client (by email, account or not) access to a project, use admin_directory with action "invite".',
+  description: 'Read or update a project, list its people or work, notify saved-message recipients, or create a draft/queued system task. Uses current signed-in portal authority. project.update can also change the project owner (ownerUserId: a person already attached to the project, by account id or email; null clears it) — the owner\'s own Cloudflare and GitHub connections then carry the project\'s deploys and repo access, so the person must be attached first. project.update also sets the factory guardrails: houseRules (plain-English rules every run obeys), protectedAreas (frozen corners: a path, optionally with a note), monthlyBudgetCents (the monthly AI spend cap in cents, null for no limit) and slackChannelId (the Slack channel proposals and run notices post to, null clears it). transcript.extract turns a pasted meeting/call transcript (title optional) into proposed client requests on the project. membership.role sets a trusted member\'s role (userId, role approver|reporter). work.queue creates a NEW approved task; it does not modify an existing ticket. Secrets, membership grants, global settings and raw runner execution require a super-admin decision and are unavailable here. To give a client (by email, account or not) access to a project, use admin_directory with action "invite".',
   parameters: {
     type:'object', additionalProperties:false, required:['operation','projectId'],
     properties: {
@@ -11,6 +11,9 @@ export const PROJECT_OPERATIONS = {
       houseRules:{type:'array',items:{type:'string'}},
       protectedAreas:{type:'array',items:{oneOf:[{type:'string'},{type:'object',properties:{path:{type:'string'},note:{type:'string'}},required:['path']}]}},
       monthlyBudgetCents:{oneOf:[{type:'integer',minimum:100},{type:'null'}]},
+      slackChannelId:{oneOf:[{type:'string'},{type:'null'}]},
+      transcript:{type:'string'},
+      userId:{type:'string'}, role:{type:'string',enum:['approver','reporter']},
       title:{type:'string'}, priority:{type:'string'}, executor:{type:'string'}, requires:{type:'array',items:{type:'string'}},
       ticketId:{type:'integer'},messageId:{type:'integer'},recipientUserIds:{type:'array',items:{type:'string'},minItems:1,maxItems:25},requestId:{type:'string'},
     },
@@ -23,7 +26,14 @@ export function projectOperationRequest(operation,args={}) {
   const project=`/admin/projects/${encodeURIComponent(args.projectId)}`;
   switch(operation) {
     case 'project.read': return {method:'GET',path:project};
-    case 'project.update': return {method:'PATCH',path:project,body:pick(args,['name','kind','brief','ownerUserId','houseRules','protectedAreas','monthlyBudgetCents'])};
+    case 'project.update': return {method:'PATCH',path:project,body:pick(args,['name','kind','brief','ownerUserId','houseRules','protectedAreas','monthlyBudgetCents','slackChannelId'])};
+    case 'transcript.extract':
+      if(typeof args.transcript!=='string'||!args.transcript.trim()) throw new Error('transcript_required');
+      return {method:'POST',path:`${project}/transcript`,body:pick(args,['title','transcript'])};
+    case 'membership.role':
+      if(typeof args.userId!=='string'||!args.userId.trim()) throw new Error('userId_required');
+      if(args.role!=='approver'&&args.role!=='reporter') throw new Error('role_must_be_approver_or_reporter');
+      return {method:'PATCH',path:`${project}/memberships/${encodeURIComponent(args.userId)}`,body:{role:args.role}};
     case 'recipients.list': return {method:'GET',path:`${project}/recipients`};
     case 'mentions.send': return {method:'POST',path:`${project}/mentions`,body:pick(args,['ticketId','messageId','recipientUserIds','requestId'])};
     case 'work.list': return {method:'GET',path:`/admin/tickets?projectId=${encodeURIComponent(args.projectId)}`};

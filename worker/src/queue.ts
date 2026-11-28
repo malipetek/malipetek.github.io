@@ -605,6 +605,7 @@ export async function claimForNode(env: Env, nodeId: string): Promise<{ claim: N
     `SELECT t.id, t.project_id, p.monthly_budget_cents
        FROM tickets t JOIN projects p ON p.id = t.project_id
       WHERE t.status = 'approved'
+        AND t.proposed = 0
         AND p.slug IN (SELECT value FROM json_each(?1))
         AND NOT EXISTS (SELECT 1 FROM json_each(t.requires) r
                          WHERE r.value NOT IN (SELECT value FROM json_each(?2)))
@@ -653,6 +654,7 @@ export async function claimForNode(env: Env, nodeId: string): Promise<{ claim: N
       WHERE status = 'approved' AND id = (
         SELECT t.id FROM tickets t JOIN projects p ON p.id = t.project_id
          WHERE t.status = 'approved'
+           AND t.proposed = 0
            AND p.slug IN (SELECT value FROM json_each(?2))
            AND NOT EXISTS (SELECT 1 FROM json_each(t.requires) r
                             WHERE r.value NOT IN (SELECT value FROM json_each(?3)))

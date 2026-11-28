@@ -1117,8 +1117,8 @@ function publishEvents(config, snapshot) {
 
 /* ——————————————————————— mutations, shared by both callers ——————————————————————— */
 
-const setStatus = (config, ticketId, status) =>
-  request(config, `/admin/tickets/${encodeURIComponent(ticketId)}`, { method: 'PATCH', body: { status } });
+const setStatus = (config, ticketId, status, extra) =>
+  request(config, `/admin/tickets/${encodeURIComponent(ticketId)}`, { method: 'PATCH', body: { status, ...(extra ?? {}) } });
 
 /**
  * Note bodies posted from this Host recently. A run's session can echo a note
@@ -2418,8 +2418,12 @@ export function apply(ctx) {
           properties: {
             action: {
               type: 'string',
-              enum: ['list', 'get', 'reply', 'note', 'set_status', 'file', 'set_work_packet'],
-              description: 'list tickets, get one with its thread, reply to the client, write a private note, set a status, or set its work packet.',
+              enum: ['list', 'get', 'reply', 'note', 'set_status', 'approve_proposal', 'file', 'set_work_packet'],
+              description: 'list tickets, get one with its thread, reply to the client, write a private note, set a status, approve a proposal extracted from a transcript (clears its proposed flag so it becomes real work), or set its work packet.',
+            },
+            proposed: {
+              type: 'boolean',
+              description: 'For set_status: pass false to clear the ticket\'s proposal flag in the same write (the UI\'s Approve proposal sends exactly this).',
             },
             workPacket: {
               oneOf: [
@@ -2509,11 +2513,17 @@ export function apply(ctx) {
               // agent resumes its last run and reads only what was added since.
               const note = args.status === 'approved' && typeof args.text === 'string' ? args.text.trim() : '';
               if (note) await postMessage(config, args.ticketId, note, true);
-              await setStatus(config, args.ticketId, args.status);
+              await setStatus(config, args.ticketId, args.status, args.proposed === false ? { proposed: false } : undefined);
               await refresh(config);
               return {
                 message: `${note ? `Private note saved on #${args.ticketId}. ` : ''}#${args.ticketId} is now ${STATUS_LABEL[args.status] ?? args.status}.`,
               };
+            }
+            case 'approve_proposal': {
+              if (typeof args.ticketId !== 'number') throw new Error('ticketId is required.');
+              await request(config, `/admin/tickets/${encodeURIComponent(args.ticketId)}`, { method: 'PATCH', body: { proposed: false } });
+              await refresh(config);
+              return { message: `#${args.ticketId} is approved as work: its proposal flag is cleared.` };
             }
             case 'set_work_packet': {
               if (typeof args.ticketId !== 'number') throw new Error('ticketId is required.');
@@ -2579,6 +2589,11 @@ export function apply(ctx) {
             copy: {
               type: 'boolean',
               description: 'For invite: copy the person on every client request email on those projects. The UI\'s Add people defaults this on, so the default here is true too; pass false to invite without copies.',
+            },
+            projectRole: {
+              type: 'string',
+              enum: ['approver', 'reporter'],
+              description: 'For invite: the role the person gets on those projects — an approver signs off extracted proposals before they become work, a reporter files and follows. Omit for the default member.',
             },
             name: { type: 'string', description: 'Project display name, for create_project.' },
             slug: { type: 'string', description: 'Project slug (lowercase, dashes), for create_project and set_folder.' },
@@ -2722,7 +2737,9 @@ export function apply(ctx) {
                 if (project === undefined) throw new Error(`No project "${key}". List them with action "projects".`);
                 return project.id;
               });
-              const result = await inviteClient(config, inviteRequestBody(args, projectIds));
+              const body = inviteRequestBody(args, projectIds);
+              if (args.projectRole === 'approver' || args.projectRole === 'reporter') body.projectRole = args.projectRole;
+              const result = await inviteClient(config, body);
               await refresh(config);
               return { message: inviteMessage(result) };
             }

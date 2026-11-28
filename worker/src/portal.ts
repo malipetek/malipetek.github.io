@@ -155,6 +155,15 @@ import {
   parseWorkPacket,
   projectMonthlySpendCents,
 } from './factory.ts';
+import {
+  cleanProjectRole,
+  extractMeetingProposals,
+  handleSlackMessage,
+  isReporterOnly,
+  projectRoleFor,
+  verifySlackSignature,
+  type ProjectRole,
+} from './frontline.ts';
 
 // Kept exported from here for the modules that already import them from the
 // portal; the implementations live in shared.ts.
@@ -652,19 +661,23 @@ type ProjectRow = {
   protected_areas: string | null;
   monthly_budget_cents: number | null;
   owner_user_id: string | null;
+  slack_channel_id: string | null;
+  project_role: string | null;
 };
 
 async function userProjects(env: Env, userId: string) {
   const { results } = await env.DB.prepare(
     `SELECT p.id, p.slug, p.name, p.kind, p.brief, p.repo, p.repo_kind, p.repo_wanted, p.repo_error,
             p.github_installation_id, p.created_by, p.created_at, p.solutions, p.deploy_target,
-            p.house_rules, p.protected_areas, p.monthly_budget_cents, p.owner_user_id
+            p.house_rules, p.protected_areas, p.monthly_budget_cents, p.owner_user_id, p.slack_channel_id,
+            up.project_role
        FROM projects p
-      WHERE EXISTS (SELECT 1 FROM user_projects up WHERE up.project_id=p.id AND up.user_id=?)
+       LEFT JOIN user_projects up ON up.project_id = p.id AND up.user_id = ?
+      WHERE EXISTS (SELECT 1 FROM user_projects up2 WHERE up2.project_id=p.id AND up2.user_id=?)
          OR p.owner_user_id=? OR EXISTS (SELECT 1 FROM project_memberships pm WHERE pm.project_id=p.id AND pm.user_id=? AND pm.member_type='trusted_developer')
       ORDER BY p.name`,
   )
-    .bind(userId, userId, userId)
+    .bind(userId, userId, userId, userId)
     .all<ProjectRow>();
   return results;
 }
@@ -740,13 +753,13 @@ async function sitesByProject(env: Env, user?: User): Promise<Map<string, SiteRo
 
 async function ticketMessages(env: Env, ticketId: number, includeInternal: boolean) {
   const { results } = await env.DB.prepare(
-    `SELECT id, author, body, internal, created_at, lang
+    `SELECT id, author, body, internal, created_at, lang, feedback, judge_held, judge_note
        FROM ticket_messages
-      WHERE ticket_id = ? ${includeInternal ? '' : 'AND internal = 0'}
+      WHERE ticket_id = ? ${includeInternal ? '' : 'AND internal = 0 AND COALESCE(judge_held, 0) = 0'}
       ORDER BY id`,
   )
     .bind(ticketId)
-    .all<{ id: number; author: string; body: string; internal: number; created_at: number; lang: string | null }>();
+    .all<{ id: number; author: string; body: string; internal: number; created_at: number; lang: string | null; feedback: number | null; judge_held: number | null; judge_note: string | null }>();
   return results ?? [];
 }
 
@@ -762,7 +775,8 @@ const TICKET_COLUMNS = `t.id, t.title, t.status, t.created_at, t.updated_at, t.c
   t.project_id, t.site_id, p.name AS project_name, p.slug AS project_slug,
   t.attention, t.human_seconds, t.ai_micro_usd, t.budget_cents, t.price_cents,
   t.kind, t.source, t.priority, t.requires, t.executor, t.worked_by, t.title_en,
-  t.first_preview, t.first_preview_done_at, t.assistant_app, t.work_packet`;
+  t.first_preview, t.first_preview_done_at, t.assistant_app, t.work_packet,
+  t.proposed, t.proposal_source, t.reporter_name`;
 
 /**
  * What a client may see of a ticket: their own requests, plus the client
@@ -780,6 +794,16 @@ const VISIBLE_TICKETS = `(t.user_id = ?
  */
 function sharedTicket<T extends Record<string, unknown>>(row: T): T {
   return { ...row, price_cents: null, human_seconds: 0, ai_micro_usd: 0, budget_cents: null };
+}
+
+/** The proposal bookkeeping every ticket serializer carries. */
+function proposalFields<T extends Record<string, unknown>>(row: T): T & { proposed: boolean; proposalSource: string | null; reporterName: string | null } {
+  return {
+    ...row,
+    proposed: Boolean(row.proposed),
+    proposalSource: (row.proposal_source as string | null) ?? null,
+    reporterName: (row.reporter_name as string | null) ?? null,
+  };
 }
 
 /* —— pricing (src/lib/pricing.js): measured time × rate + AI at cost —— */
@@ -1361,6 +1385,9 @@ portal.get('/portal/me', async (c) => {
       .first<{ verified_at: number | null; first_preview_at: number | null; first_preview_limit_usd: number | null }>(),
   ]);
   const account = accountRow ?? null;
+  // A reporter-only account files proposals and follows the work; it never
+  // sees a meter, a budget or a publish button.
+  const reporterOnly = user.role !== 'admin' && (await isReporterOnly(env, user.id));
   // The one free first preview: whether this account still has it, and its cap.
   const firstPreviewLimit = limitCentsFor(account?.first_preview_limit_usd ?? null, settings.first_preview_limit_usd);
   const filed = new Map((counts.results ?? []).map((row) => [row.project_id, row.n]));
@@ -1393,9 +1420,10 @@ portal.get('/portal/me', async (c) => {
   return reply(c, {
     user,
     access: await accessFor(env, user),
-    canPublish: settings.clientPublish,
+    reporterOnly,
+    canPublish: reporterOnly ? false : settings.clientPublish,
     canConnectAssistant: canUseAssistant(env, user),
-    usage: usage.get(user.id) ?? NO_USAGE,
+    usage: reporterOnly ? NO_USAGE : (usage.get(user.id) ?? NO_USAGE),
     firstPreview: {
       available: firstPreviewLimit > 0 && account?.verified_at != null && account?.first_preview_at == null,
       limitUsd: firstPreviewLimit / 100,
@@ -1416,6 +1444,12 @@ portal.get('/portal/me', async (c) => {
             builds: target.builds ?? 'fleet',
           }
         : null;
+      const projectRole: ProjectRole =
+        project.owner_user_id === user.id || user.role === 'admin'
+          ? 'owner'
+          : project.project_role === 'reporter'
+            ? 'reporter'
+            : 'approver';
       return {
         id: project.id,
         slug: project.slug,
@@ -1430,8 +1464,9 @@ portal.get('/portal/me', async (c) => {
         deployTarget,
         houseRules: parseHouseRules(project.house_rules),
         protectedAreas: parseProtectedAreas(project.protected_areas),
-        monthlyBudgetCents: project.monthly_budget_cents ?? null,
-        monthlySpentCents: monthlySpend.get(project.id) ?? null,
+        monthlyBudgetCents: projectRole === 'reporter' ? null : (project.monthly_budget_cents ?? null),
+        monthlySpentCents: projectRole === 'reporter' ? null : (monthlySpend.get(project.id) ?? null),
+        projectRole,
         isOwner: project.owner_user_id === user.id || user.role === 'admin',
         site,
         sites: rows.map((row) => siteView(row, settings.sitesDomain)),
@@ -2365,9 +2400,25 @@ portal.get('/portal/tickets', async (c) => {
       WHERE ${VISIBLE_TICKETS} ORDER BY t.updated_at DESC`,
   )
     .bind(user.id, user.id, user.id, user.id)
-    .all<Record<string, unknown> & { mine: number }>();
+    .all<Record<string, unknown> & { mine: number; project_id: string | null }>();
+  // A reporter never sees a price, a meter or a budget — not even on their
+  // own proposals. Resolve the caller's role on each project once.
+  const projectIds = [...new Set((results ?? []).map((row) => row.project_id).filter((id): id is string => Boolean(id)))];
+  const roles = new Map<string, ProjectRole>();
+  await Promise.all(
+    projectIds.map(async (id) => {
+      const role = await projectRoleFor(c.env, user.id, id);
+      if (role) roles.set(id, role);
+    }),
+  );
+  const strip = (row: Record<string, unknown> & { project_id: string | null }) =>
+    row.project_id && roles.get(row.project_id) === 'reporter'
+      ? { ...row, human_seconds: 0, ai_micro_usd: 0, budget_cents: null, price_cents: null }
+      : row;
   return reply(c, {
-    tickets: (results ?? []).map((row) => (row.mine ? { ...row, mine: true } : { ...sharedTicket(row), mine: false })),
+    tickets: (results ?? []).map((row) =>
+      row.mine ? { ...proposalFields(strip(row)), mine: true } : { ...proposalFields(sharedTicket(strip(row))), mine: false },
+    ),
   });
 });
 
@@ -2418,32 +2469,67 @@ portal.post('/portal/tickets', async (c) => {
   // still needs Ali's approval).
   const intake = !projectId || body?.intake === true;
   const filedBy = c.get('viaAgent') ? await agentApp(c) : null;
+  // A reporter files a proposal, never work: no budget, no auto-approval, it
+  // waits for an owner or approver to promote it.
+  const reporter = !intake && projectId ? (await projectRoleFor(env, user.id, projectId)) === 'reporter' : false;
   const t = now();
-  const ticket = await env.DB.prepare(
-    `INSERT INTO tickets (user_id, project_id, title, status, attention, budget_cents, kind, worked_by, assistant_app, requires, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-  )
-    .bind(
-      user.id,
-      intake ? null : projectId,
-      title,
-      intake ? 'in_progress' : 'new',
-      attention,
-      budget ?? null,
-      intake ? 'intake' : 'client',
-      intake ? 'client_agent' : 'fleet',
-      // Which assistant filed it (MCP key or ChatGPT), for the client's start
-      // page. Only a label: source stays 'portal', so review is never skipped.
-      filedBy,
-      JSON.stringify(!intake && projectId ? await projectRequires(env, projectId) : []),
-      t,
-      t,
-    )
-    .first<{ id: number }>();
+  let reporterPacket: string | null = null;
+  if (reporter && projectId) {
+    const areas = await env.DB.prepare('SELECT protected_areas FROM projects WHERE id = ?')
+      .bind(projectId)
+      .first<{ protected_areas: string | null }>();
+    reporterPacket = JSON.stringify(
+      buildDefaultWorkPacket({ title, body: text, protectedAreas: parseProtectedAreas(areas?.protected_areas ?? null) }),
+    );
+  }
+  const ticket = reporter
+    ? await env.DB.prepare(
+        `INSERT INTO tickets (user_id, project_id, title, status, attention, budget_cents, kind, worked_by, assistant_app, requires, created_at, updated_at, proposed, proposal_source, reporter_name, work_packet)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'team', ?, ?) RETURNING id`,
+      )
+        .bind(
+          user.id,
+          projectId,
+          title,
+          'new',
+          attention,
+          null,
+          'client',
+          'fleet',
+          filedBy,
+          JSON.stringify(await projectRequires(env, projectId!)),
+          t,
+          t,
+          user.name || user.email.split('@')[0],
+          reporterPacket,
+        )
+        .first<{ id: number }>()
+    : await env.DB.prepare(
+        `INSERT INTO tickets (user_id, project_id, title, status, attention, budget_cents, kind, worked_by, assistant_app, requires, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+      )
+        .bind(
+          user.id,
+          intake ? null : projectId,
+          title,
+          intake ? 'in_progress' : 'new',
+          attention,
+          budget ?? null,
+          intake ? 'intake' : 'client',
+          intake ? 'client_agent' : 'fleet',
+          // Which assistant filed it (MCP key or ChatGPT), for the client's start
+          // page. Only a label: source stays 'portal', so review is never skipped.
+          filedBy,
+          JSON.stringify(!intake && projectId ? await projectRequires(env, projectId) : []),
+          t,
+          t,
+        )
+        .first<{ id: number }>();
   if (!ticket) return reply(c, { error: 'insert_failed' }, 500);
   const stored = await postMessage(env, ticket.id, 'client', text, false, files.uploads, t);
-  // Autopilot + a budget under the cap: start without waiting for Ali.
-  const autoApproved = intake ? false : await maybeAutoApprove(env, ticket.id);
+  // Autopilot + a budget under the cap: start without waiting for Ali. A
+  // proposal spends nothing until an owner or approver promotes it.
+  const autoApproved = intake || reporter ? false : await maybeAutoApprove(env, ticket.id);
 
   const ref = { id: ticket.id, title, client_email: user.email, client_locale: user.locale };
   c.executionCtx.waitUntil(
@@ -2649,8 +2735,10 @@ portal.get('/portal/tickets/:id', async (c) => {
   if (!ticket) return reply(c, { error: 'not_found' }, 404);
   const { user_id, client_email: __, client_locale: ___, ...rest } = ticket;
   const mine = user_id === c.get('user').id;
-  // Another client's request: the thread is visible, its bill is not.
-  const visible = mine ? rest : sharedTicket(rest);
+  // Another client's request: the thread is visible, its bill is not. A
+  // reporter never sees a bill at all, even on their own proposal.
+  const callerRole = ticket.project_id ? await projectRoleFor(c.env, c.get('user').id, ticket.project_id) : null;
+  const visible = proposalFields((mine && callerRole !== 'reporter' ? rest : sharedTicket(rest)) as Record<string, unknown>);
   const messages = await threadFor(c.env, ticket.id, await ticketMessages(c.env, ticket.id, false), 'client', (p) =>
     c.executionCtx.waitUntil(p),
   );
@@ -2679,7 +2767,11 @@ portal.get('/portal/tickets/:id', async (c) => {
           .first<{ id: number; title: string; status: string; first_preview: number | null; project_id: string | null }>()) ?? null;
     }
   }
-  return reply(c, { ticket: { ...visible, mine, workPacket: parseWorkPacket(ticket.work_packet as string | null) }, spawnedTicket, messages: await withFiles(c.env, ticket.id, messages, false) });
+  const clientMessages = (await withFiles(c.env, ticket.id, messages, false)).map(({ judge_held: _jh, judge_note: _jn, ...m }) => ({
+    ...m,
+    feedback: m.feedback ?? null,
+  }));
+  return reply(c, { ticket: { ...visible, mine, workPacket: parseWorkPacket(ticket.work_packet as string | null) }, spawnedTicket, messages: clientMessages });
 });
 
 /* A file from the thread. Only files on messages the caller can see. */
@@ -2742,6 +2834,164 @@ portal.post('/portal/tickets/:id/withdraw', async (c) => {
     .run();
   c.executionCtx.waitUntil(notifyAliOfClientMessage(env, ticket, 'I withdrew this request. No need to act on it.', false));
   return reply(c, { ok: true });
+});
+
+/**
+ * A proposal becomes real work (approve) or is declined (dismiss). Only the
+ * project's owner or an approver decides — never the reporter who filed it.
+ * Approving runs the normal approval path, so autopilot budgets still apply.
+ */
+portal.post('/portal/tickets/:id/promote', async (c) => {
+  const env = c.env;
+  const ticket = await loadTicket(c, false);
+  if (!ticket) return reply(c, { error: 'not_found' }, 404);
+  const user = c.get('user');
+  const role = ticket.project_id ? await projectRoleFor(env, user.id, ticket.project_id) : null;
+  if (user.role !== 'admin' && role !== 'owner' && role !== 'approver') return reply(c, { error: 'forbidden' }, 403);
+  if (ticket.proposed !== 1) return reply(c, { error: 'not_proposed' }, 409);
+  const body = await readJson<{ action?: unknown }>(c);
+  const action = body?.action === 'dismiss' ? 'dismiss' : 'approve';
+  const t = now();
+  if (action === 'dismiss') {
+    await env.DB.prepare(`UPDATE tickets SET proposed = 0, status = 'declined', updated_at = ? WHERE id = ?`).bind(t, ticket.id).run();
+    await env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, created_at) VALUES (?, 'system', ?, ?)`)
+      .bind(ticket.id, 'Proposal dismissed.', t)
+      .run();
+    return reply(c, { ok: true, proposed: false });
+  }
+  await env.DB.prepare(`UPDATE tickets SET proposed = 0, updated_at = ? WHERE id = ?`).bind(t, ticket.id).run();
+  await env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, created_at) VALUES (?, 'system', ?, ?)`)
+    .bind(ticket.id, 'Proposal approved and added to the request queue.', t)
+    .run();
+  await maybeAutoApprove(env, ticket.id);
+  return reply(c, { ok: true, proposed: false });
+});
+
+/** A reader's vote on a message in the thread; 0 takes the vote back. */
+portal.post('/portal/tickets/:id/messages/:messageId/feedback', async (c) => {
+  const ticket = await loadTicket(c, false);
+  if (!ticket) return reply(c, { error: 'not_found' }, 404);
+  const messageId = Number(c.req.param('messageId'));
+  if (!Number.isInteger(messageId) || messageId <= 0) return reply(c, { error: 'not_found' }, 404);
+  const body = await readJson<{ vote?: unknown }>(c);
+  const vote = body?.vote;
+  if (vote !== 1 && vote !== -1 && vote !== 0) return reply(c, { error: 'bad_vote' }, 400);
+  const message = await c.env.DB.prepare('SELECT id FROM ticket_messages WHERE id = ? AND ticket_id = ? AND internal = 0')
+    .bind(messageId, ticket.id)
+    .first();
+  if (!message) return reply(c, { error: 'not_found' }, 404);
+  await c.env.DB.prepare('UPDATE ticket_messages SET feedback = ? WHERE id = ?').bind(vote === 0 ? null : vote, messageId).run();
+  return reply(c, { ok: true, feedback: vote || null });
+});
+
+/**
+ * Meeting notes in, proposals out. Each extracted proposal becomes a proposed
+ * ticket (no spend until promoted) whose first message quotes the lines in
+ * the transcript it came from.
+ */
+async function fileMeetingProposals(c: Ctx, projectId: string) {
+  const env = c.env;
+  const user = c.get('user');
+  const body = await readJson<{ title?: unknown; transcript?: unknown }>(c);
+  const title = typeof body?.title === 'string' ? body.title.trim().slice(0, MAX_TITLE_CHARS) : '';
+  const transcript = typeof body?.transcript === 'string' ? body.transcript.trim() : '';
+  if (transcript.length < 20 || transcript.length > 40000) return reply(c, { error: 'bad_transcript' }, 400);
+  const project = await env.DB.prepare('SELECT name, owner_user_id, created_by, protected_areas FROM projects WHERE id = ?')
+    .bind(projectId)
+    .first<{ name: string; owner_user_id: string | null; created_by: string | null; protected_areas: string | null }>();
+  if (!project) return reply(c, { error: 'not_found' }, 404);
+  const protectedAreas = parseProtectedAreas(project.protected_areas);
+  const proposals = await extractMeetingProposals(env, {
+    projectName: project.name,
+    transcript,
+    meetingTitle: title || undefined,
+    protectedAreas,
+  });
+  const created: { id: number; title: string; summary: string }[] = [];
+  const t = now();
+  const requires = JSON.stringify(await projectRequires(env, projectId));
+  const workPacketBase = protectedAreas.map((a) => a.path);
+  for (const p of (proposals ?? []).slice(0, 8)) {
+    const ticketTitle = cleanText(p.title, MAX_TITLE_CHARS) ?? cleanText(p.summary, MAX_TITLE_CHARS) ?? 'Meeting proposal';
+    const inserted = await env.DB.prepare(
+      `INSERT INTO tickets (user_id, project_id, title, status, attention, budget_cents, kind, worked_by, requires, created_at, updated_at, proposed, proposal_source, reporter_name, work_packet)
+       VALUES (?, ?, ?, 'new', ?, NULL, 'client', 'fleet', ?, ?, ?, 1, 'meeting', ?, ?) RETURNING id`,
+    )
+      .bind(
+        project.owner_user_id || user.id,
+        projectId,
+        ticketTitle,
+        DEFAULT_ATTENTION,
+        requires,
+        t,
+        t,
+        title || 'Meeting notes',
+        JSON.stringify({ why: p.quote, doneChecks: p.doneChecks, protectedAreas: workPacketBase }),
+      )
+      .first<{ id: number }>();
+    if (!inserted) continue;
+    await postMessage(env, inserted.id, 'client', `“${p.quote}”\n\n${p.summary}`, false, [], t);
+    created.push({ id: inserted.id, title: ticketTitle, summary: p.summary });
+  }
+  return reply(c, { ok: true, count: created.length, tickets: created }, 201);
+}
+
+portal.post('/portal/projects/:id/transcript', async (c) => {
+  const user = c.get('user');
+  const role = await projectRoleFor(c.env, user.id, c.req.param('id'));
+  if (user.role !== 'admin' && role !== 'owner' && role !== 'approver') return reply(c, { error: 'forbidden' }, 403);
+  return fileMeetingProposals(c, c.req.param('id'));
+});
+
+portal.post('/admin/projects/:id/transcript', async (c) => fileMeetingProposals(c, c.req.param('id')));
+
+/**
+ * The project owner adds someone to their own team: an approver (can promote
+ * proposals and file real work) or a reporter (files proposals, never sees a
+ * price). A new or unverified account gets the usual invite mail.
+ */
+portal.post('/portal/projects/:id/team', async (c) => {
+  const env = c.env;
+  const user = c.get('user');
+  const id = c.req.param('id');
+  const project = await env.DB.prepare('SELECT name, owner_user_id FROM projects WHERE id = ?')
+    .bind(id)
+    .first<{ name: string; owner_user_id: string | null }>();
+  if (!project) return reply(c, { error: 'not_found' }, 404);
+  if (project.owner_user_id !== user.id && user.role !== 'admin') return reply(c, { error: 'forbidden' }, 403);
+  const body = await readJson<{ email?: unknown; name?: unknown; role?: unknown }>(c);
+  const email = cleanEmail(body?.email);
+  if (!email) return reply(c, { error: 'bad_email' }, 400);
+  if (isAdminEmail(env, email)) return reply(c, { error: 'admin_email' }, 400);
+  const role = body?.role === undefined ? 'approver' : cleanProjectRole(body.role);
+  if (!role) return reply(c, { error: 'bad_role' }, 400);
+  const name = body?.name === undefined || body.name === '' ? null : cleanText(body.name, MAX_NAME_CHARS);
+  if (name === null && body?.name !== undefined && body.name !== '') return reply(c, { error: 'bad_name' }, 400);
+  const t = now();
+  const inserted = await env.DB.prepare(
+    `INSERT INTO users (id, email, name, role, locale, created_at, invited_at, invited_by)
+     VALUES (?, ?, ?, 'client', 'en-US', ?, ?, ?)
+     ON CONFLICT(email) DO NOTHING`,
+  )
+    .bind(crypto.randomUUID(), email, name, t, t, user.id)
+    .run();
+  const member = await env.DB.prepare('SELECT id, email, locale, verified_at FROM users WHERE email = ?')
+    .bind(email)
+    .first<{ id: string; email: string; locale: string | null; verified_at: number | null }>();
+  if (!member) return reply(c, { error: 'user_missing' }, 500);
+  if (member.id === project.owner_user_id && role === 'reporter') {
+    return reply(c, { error: 'owner_cannot_be_reporter' }, 400);
+  }
+  await env.DB.prepare(
+    `INSERT INTO user_projects (user_id, project_id, project_role) VALUES (?, ?, ?)
+       ON CONFLICT(user_id, project_id) DO UPDATE SET project_role = excluded.project_role`,
+  )
+    .bind(member.id, id, role)
+    .run();
+  if (member.verified_at === null) {
+    await sendInvite(env, { email: member.email, locale: member.locale, added: false, projectNames: [project.name] }, user.id);
+  }
+  return reply(c, { ok: true, userId: member.id, email: member.email, role }, (inserted.meta.changes ?? 0) > 0 ? 201 : 200);
 });
 
 /**
@@ -2839,8 +3089,8 @@ portal.get('/admin/tickets', async (c) => {
       LIMIT 200`,
   )
     .bind(...scope.bindings, ...(filter ? [filter] : []), ...(projectId ? [projectId] : []))
-    .all();
-  return reply(c, { tickets: results });
+    .all<Record<string, unknown>>();
+  return reply(c, { tickets: (results ?? []).map((row) => proposalFields(row)) });
 });
 
 /**
@@ -2879,18 +3129,21 @@ portal.get('/admin/tickets/:id', async (c) => {
   )
     .bind(ticket.id)
     .first<{ land_requested_at: number | null; landed_ref: string | null; landed_sha: string | null }>();
-  return reply(c, {
-    ticket: {
-      ...ticket,
-      workPacket: parseWorkPacket(ticket.work_packet as string | null),
-      loopBroken: (await consecutiveFailedRunsSinceHuman(c.env, ticket.id)) >= LOOP_BREAKER_LIMIT,
-    },
-    messages: await withFiles(
+  const adminMessages = (
+    await withFiles(
       c.env,
       ticket.id,
       await threadFor(c.env, ticket.id, await ticketMessages(c.env, ticket.id, true), 'ali', (p) => c.executionCtx.waitUntil(p)),
       true,
-    ),
+    )
+  ).map((m) => ({ ...m, feedback: m.feedback ?? null, judgeHeld: Boolean(m.judge_held), judgeNote: m.judge_note ?? null }));
+  return reply(c, {
+    ticket: {
+      ...proposalFields(ticket),
+      workPacket: parseWorkPacket(ticket.work_packet as string | null),
+      loopBroken: (await consecutiveFailedRunsSinceHuman(c.env, ticket.id)) >= LOOP_BREAKER_LIMIT,
+    },
+    messages: adminMessages,
     runs: await ticketRuns(c.env, ticket.id),
     review: await latestReview(c.env, ticket.id),
     screenshots: await screenshotsFor(c.env, ticket.id, siteUrl(c.env)),
@@ -2965,6 +3218,7 @@ portal.patch('/admin/tickets/:id', async (c) => {
     executor?: unknown;
     budgetCents?: unknown;
     workPacket?: unknown;
+    proposed?: unknown;
   }>(c);
 
   const budget = cleanBudget(body?.budgetCents);
@@ -3048,6 +3302,13 @@ portal.patch('/admin/tickets/:id', async (c) => {
   }
   if (budget !== undefined && budget !== ticket.budget_cents) {
     statements.push(...budgetStatements(env, ticket.id, budget, 'Ali', t));
+  }
+  // Approving a proposal ends the proposal; it can also be flipped by hand.
+  if (status === 'approved') {
+    statements.push(env.DB.prepare('UPDATE tickets SET proposed = 0 WHERE id = ?').bind(ticket.id));
+  } else if (body?.proposed !== undefined) {
+    if (typeof body.proposed !== 'boolean') return reply(c, { error: 'bad_proposed' }, 400);
+    statements.push(env.DB.prepare('UPDATE tickets SET proposed = ? WHERE id = ?').bind(body.proposed ? 1 : 0, ticket.id));
   }
   // The work packet: what the run is for, what done looks like, and which
   // corners are frozen. Ali writes it by hand here; approving a brand-new
@@ -3539,9 +3800,11 @@ function inviteView(env: Env, invite: { expiresAt: number; sent: boolean; link: 
  */
 portal.post('/admin/clients', async (c) => {
   const env = c.env;
-  const body = await readJson<{ email?: unknown; name?: unknown; locale?: unknown; projectIds?: unknown; note?: unknown; copy?: unknown }>(c);
+  const body = await readJson<{ email?: unknown; name?: unknown; locale?: unknown; projectIds?: unknown; note?: unknown; copy?: unknown; projectRole?: unknown }>(c);
   const email = cleanEmail(body?.email);
   if (!email) return reply(c, { error: 'bad_email' }, 400);
+  const projectRole = body?.projectRole === undefined ? 'approver' : cleanProjectRole(body.projectRole);
+  if (!projectRole) return reply(c, { error: 'bad_role' }, 400);
   // Any admin address is refused, not only the primary one: an invite must
   // never be the way a second admin account gets made or renamed.
   if (isAdminEmail(env, email)) return reply(c, { error: 'admin_email' }, 400);
@@ -3588,7 +3851,7 @@ portal.post('/admin/clients', async (c) => {
     env.DB.prepare('UPDATE users SET invited_at = COALESCE(invited_at, ?), invited_by = COALESCE(invited_by, ?) WHERE id = ?')
       .bind(t, c.get('user').id, user.id),
     ...ids.map((projectId) =>
-      env.DB.prepare('INSERT OR IGNORE INTO user_projects (user_id, project_id) VALUES (?, ?)').bind(user.id, projectId),
+      env.DB.prepare('INSERT OR IGNORE INTO user_projects (user_id, project_id, project_role) VALUES (?, ?, ?)').bind(user.id, projectId, projectRole),
     ),
     // Copies only ever turn on here; turning them off is the link's own switch.
     ...(body?.copy === true
@@ -3687,7 +3950,7 @@ portal.get('/admin/projects', async (c) => {
     c.env.DB.prepare(
       `SELECT p.id, p.slug, p.name, p.kind, p.brief, p.repo, p.repo_kind, p.repo_wanted, p.repo_error, p.repo_claim_node, p.repo_claim_at,
               p.github_installation_id, p.created_by, p.owner_user_id, p.onboarded_at, p.created_at, p.solutions,
-              p.house_rules, p.protected_areas, p.monthly_budget_cents,
+              p.house_rules, p.protected_areas, p.monthly_budget_cents, p.slack_channel_id,
               u.email AS owner_email
          FROM projects p LEFT JOIN users u ON u.id = p.owner_user_id WHERE ${scope.sql} ORDER BY p.name`,
     ).bind(...scope.bindings).all<ProjectRow & { repo_wanted: number; repo_error: string | null; repo_claim_node: string | null; repo_claim_at: number | null; github_installation_id: number | null } & { owner_email: string | null }>(),
@@ -3760,6 +4023,7 @@ portal.get('/admin/projects', async (c) => {
         protectedAreas: parseProtectedAreas(project.protected_areas),
         monthlyBudgetCents: project.monthly_budget_cents ?? null,
         monthlySpentCents: monthlySpend.get(project.id) ?? null,
+        slackChannelId: project.slack_channel_id ?? null,
         kind,
         repoKind,
         site,
@@ -3935,7 +4199,7 @@ portal.post('/admin/projects', async (c) => {
  * The slug stays: nodes map it to a folder and the first site is named after it.
  */
 portal.get('/admin/projects/:id', async (c) => {
-  const project = await c.env.DB.prepare('SELECT p.id,p.slug,p.name,p.kind,p.brief,p.repo,p.owner_user_id,p.solutions,p.house_rules,p.protected_areas,p.monthly_budget_cents,u.email AS owner_email FROM projects p LEFT JOIN users u ON u.id=p.owner_user_id WHERE p.id=?').bind(c.req.param('id')).first<{id:string;brief:string;solutions:string;owner_email:string|null;house_rules:string|null;protected_areas:string|null;monthly_budget_cents:number|null}>();
+  const project = await c.env.DB.prepare('SELECT p.id,p.slug,p.name,p.kind,p.brief,p.repo,p.owner_user_id,p.solutions,p.house_rules,p.protected_areas,p.monthly_budget_cents,p.slack_channel_id,u.email AS owner_email FROM projects p LEFT JOIN users u ON u.id=p.owner_user_id WHERE p.id=?').bind(c.req.param('id')).first<{id:string;brief:string;solutions:string;owner_email:string|null;house_rules:string|null;protected_areas:string|null;monthly_budget_cents:number|null;slack_channel_id:string|null}>();
   return project ? reply(c,{project:{
     ...project,
     brief:parseBrief(project.brief),
@@ -3944,6 +4208,7 @@ portal.get('/admin/projects/:id', async (c) => {
     protectedAreas:parseProtectedAreas(project.protected_areas),
     monthlyBudgetCents:project.monthly_budget_cents ?? null,
     monthlySpentCents:project.monthly_budget_cents !== null ? await projectMonthlySpendCents(c.env, project.id) : null,
+    slackChannelId:project.slack_channel_id ?? null,
   }}) : reply(c,{error:'not_found'},404);
 });
 
@@ -4041,21 +4306,37 @@ portal.get('/admin/projects/:id/memberships', async (c) => {
   const id=c.req.param('id');
   const project=await c.env.DB.prepare('SELECT owner_user_id FROM projects WHERE id=?').bind(id).first<{owner_user_id:string|null}>();
   if (!project) return reply(c,{error:'not_found'},404);
-  const members=await c.env.DB.prepare(`SELECT u.id AS userId,u.email,u.name,pm.member_type AS memberType,pm.created_at AS createdAt FROM project_memberships pm JOIN users u ON u.id=pm.user_id WHERE pm.project_id=? ORDER BY u.email`).bind(id).all();
+  const members=await c.env.DB.prepare(`SELECT u.id AS userId,u.email,u.name,pm.member_type AS memberType,pm.created_at AS createdAt,COALESCE(up.project_role,'approver') AS projectRole FROM project_memberships pm JOIN users u ON u.id=pm.user_id LEFT JOIN user_projects up ON up.project_id=pm.project_id AND up.user_id=pm.user_id WHERE pm.project_id=? ORDER BY u.email`).bind(id).all();
   const clients=await c.env.DB.prepare('SELECT u.id,u.email,u.name FROM user_projects up JOIN users u ON u.id=up.user_id WHERE up.project_id=? ORDER BY u.email').bind(id).all();
   return reply(c,{ownerUserId:project.owner_user_id,memberships:members.results??[],clients:clients.results??[]});
 });
 portal.post('/admin/projects/:id/memberships', async (c) => {
   if (!isSuperAdmin(c.get('user'))) return reply(c,{error:'forbidden'},403);
-  const body=await readJson<{userId?:unknown;email?:unknown}>(c);
+  const body=await readJson<{userId?:unknown;email?:unknown;projectRole?:unknown}>(c);
   const email=cleanEmail(body?.email);
+  const projectRole=body?.projectRole===undefined?'approver':cleanProjectRole(body.projectRole);
+  if (!projectRole) return reply(c,{error:'bad_role'},400);
   const user=typeof body?.userId==='string'
     ? await c.env.DB.prepare('SELECT id FROM users WHERE id=? AND verified_at IS NOT NULL').bind(body.userId).first<{id:string}>()
     : email ? await c.env.DB.prepare('SELECT id FROM users WHERE email=? AND verified_at IS NOT NULL').bind(email).first<{id:string}>() : null;
   if (!user) return reply(c,{error:'account_required'},400);
-  const exists=await c.env.DB.prepare('SELECT 1 FROM projects WHERE id=?').bind(c.req.param('id')).first();
-  if (!exists) return reply(c,{error:'not_found'},404);
+  const project=await c.env.DB.prepare('SELECT owner_user_id FROM projects WHERE id=?').bind(c.req.param('id')).first<{owner_user_id:string|null}>();
+  if (!project) return reply(c,{error:'not_found'},404);
+  if (project.owner_user_id===user.id && projectRole==='reporter') return reply(c,{error:'owner_cannot_be_reporter'},400);
   await c.env.DB.prepare(`INSERT INTO project_memberships(project_id,user_id,member_type,granted_by,created_at) VALUES (?,?,'trusted_developer',?,?) ON CONFLICT(project_id,user_id) DO NOTHING`).bind(c.req.param('id'),user.id,c.get('user').id,now()).run();
+  await c.env.DB.prepare(`INSERT INTO user_projects(user_id,project_id,project_role) VALUES (?,?,?) ON CONFLICT(user_id,project_id) DO UPDATE SET project_role=excluded.project_role`).bind(user.id,c.req.param('id'),projectRole).run();
+  return reply(c,{ok:true});
+});
+portal.patch('/admin/projects/:id/memberships/:userId', async (c) => {
+  const body=await readJson<{role?:unknown}>(c);
+  const role=cleanProjectRole(body?.role);
+  if (!role) return reply(c,{error:'bad_role'},400);
+  const project=await c.env.DB.prepare('SELECT owner_user_id FROM projects WHERE id=?').bind(c.req.param('id')).first<{owner_user_id:string|null}>();
+  if (!project) return reply(c,{error:'not_found'},404);
+  if (project.owner_user_id===c.req.param('userId') && role==='reporter') return reply(c,{error:'owner_cannot_be_reporter'},400);
+  const user=await c.env.DB.prepare('SELECT id FROM users WHERE id=?').bind(c.req.param('userId')).first<{id:string}>();
+  if (!user) return reply(c,{error:'account_required'},400);
+  await c.env.DB.prepare(`INSERT INTO user_projects(user_id,project_id,project_role) VALUES (?,?,?) ON CONFLICT(user_id,project_id) DO UPDATE SET project_role=excluded.project_role`).bind(user.id,c.req.param('id'),role).run();
   return reply(c,{ok:true});
 });
 portal.delete('/admin/projects/:id/memberships/:userId', async (c) => {
@@ -4136,7 +4417,7 @@ portal.post('/admin/projects/:id/git-token', async (c) => {
  * ownership decides whose are used.
  */
 portal.patch('/admin/projects/:id', async (c) => {
-  const body = await readJson<{ name?: unknown; kind?: unknown; brief?: unknown; solutions?: unknown; ownerUserId?: unknown; houseRules?: unknown; protectedAreas?: unknown; monthlyBudgetCents?: unknown }>(c);
+  const body = await readJson<{ name?: unknown; kind?: unknown; brief?: unknown; solutions?: unknown; ownerUserId?: unknown; houseRules?: unknown; protectedAreas?: unknown; monthlyBudgetCents?: unknown; slackChannelId?: unknown }>(c);
   const current = await c.env.DB.prepare('SELECT kind FROM projects WHERE id = ?').bind(c.req.param('id')).first<{kind:string}>();
   if (!current) return reply(c, { error: 'not_found' }, 404);
   const sets: [string, unknown][] = [];
@@ -4193,20 +4474,28 @@ portal.patch('/admin/projects/:id', async (c) => {
     if (budget === false) return reply(c, { error: 'bad_monthly_budget' }, 400);
     sets.push(['monthly_budget_cents', budget]);
   }
+  if (body?.slackChannelId !== undefined) {
+    // The Slack channel whose chatter becomes proposals on this project.
+    const raw = body.slackChannelId;
+    const channel = raw === null || raw === '' ? null : typeof raw === 'string' && /^[A-Z0-9_-]{2,40}$/.test(raw) ? raw : false;
+    if (channel === false) return reply(c, { error: 'bad_slack_channel' }, 400);
+    sets.push(['slack_channel_id', channel]);
+  }
   if (!sets.length) return reply(c, { error: 'nothing_to_change' }, 400);
   const res = await c.env.DB.prepare(`UPDATE projects SET ${sets.map(([k]) => `${k} = ?`).join(', ')} WHERE id = ?`)
     .bind(...sets.map(([, v]) => v), c.req.param('id'))
     .run();
   if (!res.meta.changes) return reply(c, { error: 'not_found' }, 404);
   const project = await c.env.DB.prepare(
-    'SELECT p.id, p.slug, p.name, p.kind, p.brief, p.owner_user_id AS ownerUserId, p.house_rules, p.protected_areas, p.monthly_budget_cents, u.email AS ownerEmail FROM projects p LEFT JOIN users u ON u.id = p.owner_user_id WHERE p.id = ?',
-  ).bind(c.req.param('id')).first<{id:string;slug:string;name:string;kind:string;brief:string;ownerUserId:string|null;ownerEmail:string|null;house_rules:string|null;protected_areas:string|null;monthly_budget_cents:number|null}>();
+    'SELECT p.id, p.slug, p.name, p.kind, p.brief, p.owner_user_id AS ownerUserId, p.house_rules, p.protected_areas, p.monthly_budget_cents, p.slack_channel_id, u.email AS ownerEmail FROM projects p LEFT JOIN users u ON u.id = p.owner_user_id WHERE p.id = ?',
+  ).bind(c.req.param('id')).first<{id:string;slug:string;name:string;kind:string;brief:string;ownerUserId:string|null;ownerEmail:string|null;house_rules:string|null;protected_areas:string|null;monthly_budget_cents:number|null;slack_channel_id:string|null}>();
   return reply(c, { ok: true, project: project ? {
     ...project,
     brief:parseBrief(project.brief),
     houseRules:parseHouseRules(project.house_rules),
     protectedAreas:parseProtectedAreas(project.protected_areas),
     monthlyBudgetCents:project.monthly_budget_cents ?? null,
+    slackChannelId:project.slack_channel_id ?? null,
   } : null });
 });
 
@@ -4646,4 +4935,46 @@ portal.get('/admin/health/deepseek', async (c) => {
     fallback,
     ms: Date.now() - started,
   });
+});
+
+/**
+ * Slack Events API webhook. Slack calls it from its own servers, so there is
+ * no portal session and no browser origin: the `X-Slack-Signature` header
+ * (HMAC of timestamp + raw body with the workspace's signing secret) is the
+ * credential. Channel chatter becomes proposals on the project that named the
+ * channel (`slack_channel_id`); the extraction itself lives in frontline.ts.
+ */
+portal.post('/integrations/slack/events', async (c) => {
+  const secret = (c.env as Env & { SLACK_SIGNING_SECRET?: string }).SLACK_SIGNING_SECRET;
+  if (!secret) return c.json({ error: 'slack_not_configured' }, 503);
+  const timestamp = c.req.header('X-Slack-Request-Timestamp') ?? '';
+  const signature = c.req.header('X-Slack-Signature') ?? '';
+  const rawBody = await c.req.text();
+  if (!(await verifySlackSignature(secret, timestamp, rawBody, signature))) {
+    return c.json({ error: 'bad_signature' }, 401);
+  }
+  let payload: {
+    type?: string;
+    challenge?: string;
+    event?: { type?: string; subtype?: string; bot_id?: string; channel?: string; user?: string; text?: string };
+  };
+  try {
+    payload = JSON.parse(rawBody);
+  } catch {
+    return c.json({ error: 'bad_payload' }, 400);
+  }
+  if (payload.type === 'url_verification') return c.json({ challenge: payload.challenge });
+  if (payload.type === 'event_callback') {
+    const event = payload.event ?? {};
+    // Bot messages (including our own) never become proposals.
+    if ((event.type === 'message' || event.type === 'app_mention') && !event.bot_id && event.subtype !== 'bot_message' && event.text) {
+      const result = await handleSlackMessage(c.env, {
+        channelId: event.channel ?? '',
+        userName: event.user ?? '',
+        text: event.text,
+      });
+      return c.json({ ok: true, ...(result && typeof result === 'object' ? result : {}) });
+    }
+  }
+  return c.json({ ok: true });
 });

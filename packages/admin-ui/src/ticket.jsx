@@ -194,6 +194,24 @@ function TicketActions({ ticket, runs, land, reload, messages = null }) {
   return (
     <div className="aw-ticket__actions">
       <StatusPill status={ticket.status} />
+      {ticket.proposed ? (
+        <Tag
+          tone="warn"
+          title={[ticket.proposalSource ? `Source: ${ticket.proposalSource}` : null, ticket.reporterName ? `Reported by ${ticket.reporterName}` : null].filter(Boolean).join(' · ') || 'Extracted from meeting notes; not real work until approved.'}
+        >
+          Proposed{ticket.proposalSource ? ` · ${ticket.proposalSource}` : ''}{ticket.reporterName ? ` · ${ticket.reporterName}` : ''}
+        </Tag>
+      ) : null}
+      {ticket.proposed ? (
+        <Button
+          kind="primary"
+          size="sm"
+          title="Turn this extracted proposal into real work: its proposal flag is cleared and it is approved."
+          onClick={() => void act(() => api('PATCH', `/admin/tickets/${ticket.id}`, { status: 'approved', proposed: false }), `Proposal #${ticket.id} approved as work.`).then(reload, () => undefined)}
+        >
+          Approve proposal
+        </Button>
+      ) : null}
       {(PRIMARY[ticket.status] ?? []).map(([s, label, kind]) => (
         <Button key={s} kind={kind} size="sm" onClick={() => void move(s)}
           title={label === RUN_AGAIN ? 'Send it back with a note on what should change. The agent resumes its last run and reads what was added since.' : undefined}>
@@ -405,6 +423,7 @@ function FoldMore({ fold, text }) {
 /** One message. Long ones fold; click the header to toggle. */
 function Message({ ticket, m, latest }) {
   const [original, setOriginal] = useState(false);
+  const [ruleOpen, setRuleOpen] = useState(false);
   const translated = m.original !== undefined;
   const body = translated && original ? m.original : m.body;
   const fold = useFold(body, latest);
@@ -414,6 +433,9 @@ function Message({ ticket, m, latest }) {
         <FoldChevron fold={fold} />
         <strong>{m.author === 'ali' ? 'You' : m.author === 'client' ? ticket.client_name ?? ticket.client_email ?? 'Client' : m.author}</strong>
         {m.internal === 1 ? <Tag tone="warn">private · agent reads it</Tag> : m.author === 'ali' ? <Tag tone="client">emailed</Tag> : null}
+        {m.feedback === 1 ? <Tag tone="ok" title="The client marked this helpful">👍</Tag> : null}
+        {m.feedback === -1 ? <Tag tone="bad" title="The client marked this unhelpful">👎</Tag> : null}
+        {m.judgeHeld ? <Tag tone="warn" title={m.judgeNote || 'The judge held this message back.'}>Held by Judge</Tag> : null}
         {translated ? (
           <button
             type="button"
@@ -430,9 +452,57 @@ function Message({ ticket, m, latest }) {
         <time>{when(m.created_at)}</time>
       </header>
       {body ? <div className={cx('aw-msg__body', fold.long && !fold.open && 'is-clipped')}>{body}</div> : null}
+      {m.judgeHeld && m.judgeNote ? <p className="aw-muted">Judge: {m.judgeNote}</p> : null}
       {fold.long ? <FoldMore fold={fold} text={body} /> : null}
       {m.files?.length ? <FileChips ticketId={ticket.id} files={m.files} /> : null}
+      {m.feedback === -1 && ticket.project_id ? (
+        <p><Button size="sm" kind="ghost" title="The client marked this unhelpful — turn it into a house rule every run on this project reads first." onClick={() => setRuleOpen(true)}>Add as House Rule</Button></p>
+      ) : null}
+      {ruleOpen ? <HouseRuleModal ticket={ticket} source={m.body ?? ''} onClose={() => setRuleOpen(false)} /> : null}
     </li>
+  );
+}
+
+/**
+ * Turn an unhelpful answer into a project house rule: the project's existing
+ * rules are read from the inventory, this one is appended, and one PATCH
+ * writes the full list back so nothing already there is lost.
+ */
+function HouseRuleModal({ ticket, source, onClose }) {
+  const { api, act, data } = useAdmin();
+  const firstLine = (source ?? '').split('\n').map(line => line.trim()).find(Boolean) ?? '';
+  const [rule, setRule] = useState(firstLine.slice(0, 240));
+  const [busy, setBusy] = useState(false);
+  const save = () => {
+    const text = rule.trim();
+    if (!text || busy) return;
+    setBusy(true);
+    const project = (data.projects ?? []).find(p => String(p.id) === String(ticket.project_id));
+    const existing = Array.isArray(project?.houseRules) ? project.houseRules : [];
+    void act(
+      () => api('PATCH', `/admin/projects/${encodeURIComponent(ticket.project_id)}`, { houseRules: [...existing, text] }),
+      'House rule added to the project.',
+    ).then(() => onClose(), () => setBusy(false));
+  };
+  return (
+    <Modal
+      kind="create"
+      title="Add as House Rule"
+      subtitle="Every run on this project reads its house rules first. The existing rules stay; this one is appended."
+      onClose={onClose}
+      actions={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button kind="primary" disabled={busy || !rule.trim()} title={!rule.trim() ? 'Write the rule first.' : undefined} onClick={save}>
+            {busy ? 'Saving…' : 'Save rule'}
+          </Button>
+        </>
+      }
+    >
+      <Field label="Rule" hint="One plain-English rule, e.g. “Never quote a delivery date without a run behind it”.">
+        <textarea rows={3} maxLength={500} value={rule} onChange={event => setRule(event.target.value)} />
+      </Field>
+    </Modal>
   );
 }
 

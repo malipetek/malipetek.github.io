@@ -3879,6 +3879,28 @@ ${String(text)}` : String(text);
     const canLand = Boolean(ticket.project_id) && ticket.status === "done" && runs.length > 0;
     return /* @__PURE__ */ jsxs("div", { className: "aw-ticket__actions", children: [
       /* @__PURE__ */ jsx(StatusPill, { status: ticket.status }),
+      ticket.proposed ? /* @__PURE__ */ jsxs(
+        Tag,
+        {
+          tone: "warn",
+          title: [ticket.proposalSource ? `Source: ${ticket.proposalSource}` : null, ticket.reporterName ? `Reported by ${ticket.reporterName}` : null].filter(Boolean).join(" \xB7 ") || "Extracted from meeting notes; not real work until approved.",
+          children: [
+            "Proposed",
+            ticket.proposalSource ? ` \xB7 ${ticket.proposalSource}` : "",
+            ticket.reporterName ? ` \xB7 ${ticket.reporterName}` : ""
+          ]
+        }
+      ) : null,
+      ticket.proposed ? /* @__PURE__ */ jsx(
+        Button,
+        {
+          kind: "primary",
+          size: "sm",
+          title: "Turn this extracted proposal into real work: its proposal flag is cleared and it is approved.",
+          onClick: () => void act(() => api("PATCH", `/admin/tickets/${ticket.id}`, { status: "approved", proposed: false }), `Proposal #${ticket.id} approved as work.`).then(reload, () => void 0),
+          children: "Approve proposal"
+        }
+      ) : null,
       (PRIMARY[ticket.status] ?? []).map(([s, label, kind]) => /* @__PURE__ */ jsx(
         Button,
         {
@@ -4036,6 +4058,7 @@ ${String(text)}` : String(text);
   }
   function Message({ ticket, m, latest }) {
     const [original, setOriginal] = useState(false);
+    const [ruleOpen, setRuleOpen] = useState(false);
     const translated = m.original !== void 0;
     const body = translated && original ? m.original : m.body;
     const fold = useFold(body, latest);
@@ -4044,6 +4067,9 @@ ${String(text)}` : String(text);
         /* @__PURE__ */ jsx(FoldChevron, { fold }),
         /* @__PURE__ */ jsx("strong", { children: m.author === "ali" ? "You" : m.author === "client" ? ticket.client_name ?? ticket.client_email ?? "Client" : m.author }),
         m.internal === 1 ? /* @__PURE__ */ jsx(Tag, { tone: "warn", children: "private \xB7 agent reads it" }) : m.author === "ali" ? /* @__PURE__ */ jsx(Tag, { tone: "client", children: "emailed" }) : null,
+        m.feedback === 1 ? /* @__PURE__ */ jsx(Tag, { tone: "ok", title: "The client marked this helpful", children: "\u{1F44D}" }) : null,
+        m.feedback === -1 ? /* @__PURE__ */ jsx(Tag, { tone: "bad", title: "The client marked this unhelpful", children: "\u{1F44E}" }) : null,
+        m.judgeHeld ? /* @__PURE__ */ jsx(Tag, { tone: "warn", title: m.judgeNote || "The judge held this message back.", children: "Held by Judge" }) : null,
         translated ? /* @__PURE__ */ jsx(
           "button",
           {
@@ -4060,9 +4086,46 @@ ${String(text)}` : String(text);
         /* @__PURE__ */ jsx("time", { children: when(m.created_at) })
       ] }),
       body ? /* @__PURE__ */ jsx("div", { className: cx2("aw-msg__body", fold.long && !fold.open && "is-clipped"), children: body }) : null,
+      m.judgeHeld && m.judgeNote ? /* @__PURE__ */ jsxs("p", { className: "aw-muted", children: [
+        "Judge: ",
+        m.judgeNote
+      ] }) : null,
       fold.long ? /* @__PURE__ */ jsx(FoldMore, { fold, text: body }) : null,
-      m.files?.length ? /* @__PURE__ */ jsx(FileChips, { ticketId: ticket.id, files: m.files }) : null
+      m.files?.length ? /* @__PURE__ */ jsx(FileChips, { ticketId: ticket.id, files: m.files }) : null,
+      m.feedback === -1 && ticket.project_id ? /* @__PURE__ */ jsx("p", { children: /* @__PURE__ */ jsx(Button, { size: "sm", kind: "ghost", title: "The client marked this unhelpful \u2014 turn it into a house rule every run on this project reads first.", onClick: () => setRuleOpen(true), children: "Add as House Rule" }) }) : null,
+      ruleOpen ? /* @__PURE__ */ jsx(HouseRuleModal, { ticket, source: m.body ?? "", onClose: () => setRuleOpen(false) }) : null
     ] });
+  }
+  function HouseRuleModal({ ticket, source, onClose }) {
+    const { api, act, data } = useAdmin();
+    const firstLine = (source ?? "").split("\n").map((line) => line.trim()).find(Boolean) ?? "";
+    const [rule, setRule] = useState(firstLine.slice(0, 240));
+    const [busy, setBusy] = useState(false);
+    const save = () => {
+      const text = rule.trim();
+      if (!text || busy) return;
+      setBusy(true);
+      const project = (data.projects ?? []).find((p) => String(p.id) === String(ticket.project_id));
+      const existing = Array.isArray(project?.houseRules) ? project.houseRules : [];
+      void act(
+        () => api("PATCH", `/admin/projects/${encodeURIComponent(ticket.project_id)}`, { houseRules: [...existing, text] }),
+        "House rule added to the project."
+      ).then(() => onClose(), () => setBusy(false));
+    };
+    return /* @__PURE__ */ jsx(
+      Modal,
+      {
+        kind: "create",
+        title: "Add as House Rule",
+        subtitle: "Every run on this project reads its house rules first. The existing rules stay; this one is appended.",
+        onClose,
+        actions: /* @__PURE__ */ jsxs(Fragment2, { children: [
+          /* @__PURE__ */ jsx(Button, { onClick: onClose, children: "Cancel" }),
+          /* @__PURE__ */ jsx(Button, { kind: "primary", disabled: busy || !rule.trim(), title: !rule.trim() ? "Write the rule first." : void 0, onClick: save, children: busy ? "Saving\u2026" : "Save rule" })
+        ] }),
+        children: /* @__PURE__ */ jsx(Field, { label: "Rule", hint: "One plain-English rule, e.g. \u201CNever quote a delivery date without a run behind it\u201D.", children: /* @__PURE__ */ jsx("textarea", { rows: 3, maxLength: 500, value: rule, onChange: (event) => setRule(event.target.value) }) })
+      }
+    );
   }
   function FileChips({ ticketId, files: list2 }) {
     const { files, notify } = useAdmin();
@@ -16930,6 +16993,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     const [cap, setCap] = useState(project.monthlyBudgetCents == null ? "" : String(project.monthlyBudgetCents / 100));
     const [rules, setRules] = useState((Array.isArray(project.houseRules) ? project.houseRules : []).join("\n"));
     const [areas, setAreas] = useState((Array.isArray(project.protectedAreas) ? project.protectedAreas : []).map(areaLine).join("\n"));
+    const [slack, setSlack] = useState(project.slackChannelId ?? "");
     const spent = project.monthlySpentCents ?? 0;
     const capCents = cap.trim() === "" ? null : Math.round(Number(cap) * 100);
     const capValid = capCents === null || Number.isFinite(capCents) && capCents >= 100;
@@ -16945,7 +17009,8 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
             const note = rest.join(" \u2014 ").trim();
             return note ? { path: path.trim(), note } : path.trim();
           }),
-          monthlyBudgetCents: capCents
+          monthlyBudgetCents: capCents,
+          slackChannelId: slack.trim() || null
         });
         void refresh();
       }, "Guardrails saved.");
@@ -16970,7 +17035,8 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
           }
         ) }) : null,
         /* @__PURE__ */ jsx(Field, { label: "House rules", hint: "One plain-English rule per line. Every run on this project reads them first.", children: /* @__PURE__ */ jsx("textarea", { rows: 4, value: rules, placeholder: "Never change wholesale discount tiers without Owner approval", onChange: (e) => setRules(e.target.value) }) }),
-        /* @__PURE__ */ jsx(Field, { label: "Protected areas (\u201CFrozen Corners\u201D)", hint: "One per line: a path, optionally followed by \u201C \u2014 note\u201D. Runs never touch these without the noted review.", children: /* @__PURE__ */ jsx("textarea", { rows: 4, value: areas, placeholder: "src/checkout \u2014 Requires senior review", onChange: (e) => setAreas(e.target.value) }) })
+        /* @__PURE__ */ jsx(Field, { label: "Protected areas (\u201CFrozen Corners\u201D)", hint: "One per line: a path, optionally followed by \u201C \u2014 note\u201D. Runs never touch these without the noted review.", children: /* @__PURE__ */ jsx("textarea", { rows: 4, value: areas, placeholder: "src/checkout \u2014 Requires senior review", onChange: (e) => setAreas(e.target.value) }) }),
+        /* @__PURE__ */ jsx(Field, { label: "Slack channel ID", hint: "Optional. Extracted proposals and run notices post to this channel (e.g. C01234567). Blank means no Slack posting.", children: /* @__PURE__ */ jsx("input", { value: slack, maxLength: 64, placeholder: "C01234567", onChange: (e) => setSlack(e.target.value) }) })
       ] }),
       /* @__PURE__ */ jsx("div", { className: "aw-project__actions", children: /* @__PURE__ */ jsx(Button, { kind: "primary", size: "sm", busy: state.busy, disabled: !capValid, disabledReason: "Enter the cap in USD, 1.00 or more \u2014 or leave it blank.", onClick: save, children: "Save guardrails" }) }),
       /* @__PURE__ */ jsx(Feedback, { state })
@@ -17342,18 +17408,57 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     const tickets = projectWork(data.tickets, project.id);
     const [filter, setFilter] = useState("open");
     const shown = useMemo(() => tickets.filter(WORK_FILTERS[filter] ?? WORK_FILTERS.open), [tickets, filter]);
+    const [dropNotes, setDropNotes] = useState(false);
     return /* @__PURE__ */ jsxs(Fragment2, { children: [
       /* @__PURE__ */ jsxs("section", { className: "aw-project__section", children: [
         /* @__PURE__ */ jsxs("div", { className: "aw-row-h", children: [
           /* @__PURE__ */ jsx("h3", { children: "Project work" }),
           /* @__PURE__ */ jsx("span", { className: "aw-toolbar__fill" }),
+          /* @__PURE__ */ jsx(Button, { size: "sm", kind: "ghost", onClick: () => setDropNotes(true), children: "Drop meeting notes" }),
           /* @__PURE__ */ jsx(Segmented, { value: filter, onChange: setFilter, label: "Work filter", options: [{ value: "open", label: "Open" }, { value: "review", label: "Review" }, { value: "done", label: "Done" }, { value: "all", label: "All" }] })
         ] }),
         /* @__PURE__ */ jsx("p", { className: "aw-muted", children: "Save a draft for later, queue an agent deliberately, or continue the same work locally. Open a request for its conversation and evidence." }),
         shown.length ? /* @__PURE__ */ jsx(WorkList, { tickets: shown }) : tickets.length ? /* @__PURE__ */ jsx(Empty, { title: WORK_FILTER_EMPTY[filter] ?? WORK_FILTER_EMPTY.open, hint: "Switch the filter to see the rest of this project's work.", action: filter !== "all" ? /* @__PURE__ */ jsx(Button, { size: "sm", onClick: () => setFilter("all"), children: "Show all work" }) : null }) : /* @__PURE__ */ jsx(Empty, { title: "No work yet", hint: "Add the first outcome you want to deliver.", action: /* @__PURE__ */ jsx(Button, { size: "sm", onClick: () => setModal2({ kind: "task", projectId: project.id }), children: "Add work" }) })
       ] }),
-      /* @__PURE__ */ jsx(Activity, { project })
+      /* @__PURE__ */ jsx(Activity, { project }),
+      dropNotes ? /* @__PURE__ */ jsx(TranscriptModal, { project, onClose: () => setDropNotes(false) }) : null
     ] });
+  }
+  function TranscriptModal({ project, onClose }) {
+    const { api, reload } = useAdmin();
+    const [title, setTitle] = useState("");
+    const [transcript, setTranscript] = useState("");
+    const [state, write] = useWrite();
+    const [extracted, setExtracted] = useState(null);
+    const extract = () => {
+      if (!transcript.trim() || state.busy) return;
+      void write(async () => {
+        const result = await api("POST", `${pathFor2(project)}/transcript`, { transcript, ...title.trim() ? { title: title.trim() } : {} });
+        const count = result?.created ?? result?.extracted ?? (Array.isArray(result?.tickets) ? result.tickets.length : result?.count);
+        setExtracted(typeof count === "number" ? count : null);
+        setTranscript("");
+        void reload?.();
+      });
+    };
+    return /* @__PURE__ */ jsxs(
+      Modal,
+      {
+        kind: "create",
+        title: `Drop meeting notes \xB7 ${project.name}`,
+        subtitle: "Paste the meeting or call transcript. Whatever was asked for lands in this project's work list as proposed requests, marked Proposed until approved.",
+        onClose,
+        actions: /* @__PURE__ */ jsxs(Fragment2, { children: [
+          /* @__PURE__ */ jsx(Button, { onClick: onClose, children: extracted === null ? "Cancel" : "Close" }),
+          /* @__PURE__ */ jsx(Button, { kind: "primary", disabled: state.busy || !transcript.trim(), title: !transcript.trim() ? "Paste the transcript first." : void 0, onClick: extract, children: state.busy ? "Extracting\u2026" : "Extract proposals" })
+        ] }),
+        children: [
+          /* @__PURE__ */ jsx(Field, { label: "Title", hint: "Optional \u2014 names this batch of proposals.", children: /* @__PURE__ */ jsx("input", { value: title, maxLength: 200, placeholder: "Weekly call, 12 May", onChange: (event) => setTitle(event.target.value) }) }),
+          /* @__PURE__ */ jsx(Field, { label: "Transcript", children: /* @__PURE__ */ jsx("textarea", { rows: 10, required: true, value: transcript, placeholder: "Paste the meeting or call transcript\u2026", onChange: (event) => setTranscript(event.target.value) }) }),
+          state.error ? /* @__PURE__ */ jsx(ErrorNote, { error: state.error }) : null,
+          extracted !== null ? /* @__PURE__ */ jsx("p", { className: "aw-project__success", role: "status", children: extracted === 0 ? "No proposals were extracted." : `${extracted} proposed request${extracted === 1 ? "" : "s"} extracted \u2014 they show in the work list marked Proposed.` }) : null
+        ]
+      }
+    );
   }
   function WorkList({ tickets }) {
     const { openTicket } = useAdmin();
@@ -17366,6 +17471,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
         /* @__PURE__ */ jsx("strong", { children: ticket.title }),
         ticket.updated_at ? /* @__PURE__ */ jsx("span", { className: "aw-muted", children: ago(ticket.updated_at) }) : null
       ] }),
+      ticket.proposed ? /* @__PURE__ */ jsx(Tag, { tone: "warn", title: "Extracted from meeting notes; not real work until approved.", children: "Proposed" }) : null,
       /* @__PURE__ */ jsx(StatusPill, { status: ticket.status })
     ] }, ticket.id)) });
   }
@@ -17463,6 +17569,10 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
   }
   function PeopleTable({ project, recipients, clients, memberships, ownerUserId, canManage, canSetOwner, onPeopleChanged, onRemoveDeveloper, busy }) {
     const { api, act, ask, open } = useAdmin();
+    const setMemberRole = (row, role) => void act(
+      () => api("PATCH", `${pathFor2(project)}/memberships/${encodeURIComponent(row.userId)}`, { role }),
+      `${row.email} is now ${role === "approver" ? "an approver" : "a reporter"} on ${project.name}.`
+    ).then(onPeopleChanged).catch(() => void 0);
     const byKey = /* @__PURE__ */ new Map();
     for (const dev of Array.isArray(memberships) ? memberships : []) {
       if (!dev?.userId && !dev?.email) continue;
@@ -17531,7 +17641,16 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
             render: (row) => /* @__PURE__ */ jsxs("span", { className: "aw-project__rolecell", children: [
               row.userId && row.userId === ownerUserId ? /* @__PURE__ */ jsx(Tag, { tone: "ok", children: "Owner" }) : null,
               /* @__PURE__ */ jsx(Tag, { tone: row.role === "Trusted developer" ? void 0 : "dash", children: row.role }),
-              row.client?.pending ? /* @__PURE__ */ jsx(Tag, { tone: "warn", children: "invited" }) : null
+              row.client?.pending ? /* @__PURE__ */ jsx(Tag, { tone: "warn", children: "invited" }) : null,
+              canManage && row.userId && row.userId !== ownerUserId && (row.client || row.developer) ? /* @__PURE__ */ jsx(
+                Segmented,
+                {
+                  value: (row.developer?.role ?? row.client?.role) === "approver" ? "approver" : "reporter",
+                  onChange: (role) => setMemberRole(row, role),
+                  label: `${row.email}'s factory role`,
+                  options: [{ value: "approver", label: "Approver" }, { value: "reporter", label: "Reporter" }]
+                }
+              ) : null
             ] })
           },
           canManage ? {

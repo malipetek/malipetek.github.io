@@ -39,10 +39,12 @@ export async function maybeAutoApprove(env: Env, ticketId: number): Promise<bool
   const { autoApproveCents } = await getSettings(env);
   if (autoApproveCents <= 0) return false;
 
-  const ticket = await env.DB.prepare('SELECT status, kind, attention, budget_cents FROM tickets WHERE id = ?')
+  const ticket = await env.DB.prepare('SELECT status, kind, attention, budget_cents, proposed FROM tickets WHERE id = ?')
     .bind(ticketId)
-    .first<{ status: string; kind: string; attention: string; budget_cents: number | null }>();
+    .first<{ status: string; kind: string; attention: string; budget_cents: number | null; proposed: number }>();
   if (!ticket) return false;
+  // A team proposal is zero-spend until a human approves it — never auto.
+  if (ticket.proposed === 1) return false;
 
   const decision = autoApproveDecision(
     {

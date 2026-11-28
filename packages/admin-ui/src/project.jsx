@@ -440,6 +440,7 @@ function Guardrails({ project, refresh }) {
   const [cap, setCap] = useState(project.monthlyBudgetCents == null ? '' : String(project.monthlyBudgetCents / 100));
   const [rules, setRules] = useState((Array.isArray(project.houseRules) ? project.houseRules : []).join('\n'));
   const [areas, setAreas] = useState((Array.isArray(project.protectedAreas) ? project.protectedAreas : []).map(areaLine).join('\n'));
+  const [slack, setSlack] = useState(project.slackChannelId ?? '');
   const spent = project.monthlySpentCents ?? 0;
   const capCents = cap.trim() === '' ? null : Math.round(Number(cap) * 100);
   const capValid = capCents === null || (Number.isFinite(capCents) && capCents >= 100);
@@ -456,6 +457,7 @@ function Guardrails({ project, refresh }) {
           return note ? { path: path.trim(), note } : path.trim();
         }),
         monthlyBudgetCents: capCents,
+        slackChannelId: slack.trim() || null,
       });
       void refresh();
     }, 'Guardrails saved.');
@@ -484,6 +486,9 @@ function Guardrails({ project, refresh }) {
         </Field>
         <Field label="Protected areas (“Frozen Corners”)" hint="One per line: a path, optionally followed by “ — note”. Runs never touch these without the noted review.">
           <textarea rows={4} value={areas} placeholder="src/checkout — Requires senior review" onChange={e => setAreas(e.target.value)} />
+        </Field>
+        <Field label="Slack channel ID" hint="Optional. Extracted proposals and run notices post to this channel (e.g. C01234567). Blank means no Slack posting.">
+          <input value={slack} maxLength={64} placeholder="C01234567" onChange={e => setSlack(e.target.value)} />
         </Field>
       </div>
       <div className="aw-project__actions">
@@ -917,12 +922,14 @@ function Work({ project }) {
   const tickets = projectWork(data.tickets, project.id);
   const [filter, setFilter] = useState('open');
   const shown = useMemo(() => tickets.filter(WORK_FILTERS[filter] ?? WORK_FILTERS.open), [tickets, filter]);
+  const [dropNotes, setDropNotes] = useState(false);
   return (
     <>
       <section className="aw-project__section">
         <div className="aw-row-h">
           <h3>Project work</h3>
           <span className="aw-toolbar__fill" />
+          <Button size="sm" kind="ghost" onClick={() => setDropNotes(true)}>Drop meeting notes</Button>
           <Segmented value={filter} onChange={setFilter} label="Work filter" options={[{ value: 'open', label: 'Open' }, { value: 'review', label: 'Review' }, { value: 'done', label: 'Done' }, { value: 'all', label: 'All' }]} />
         </div>
         <p className="aw-muted">Save a draft for later, queue an agent deliberately, or continue the same work locally. Open a request for its conversation and evidence.</p>
@@ -933,7 +940,60 @@ function Work({ project }) {
         )}
       </section>
       <Activity project={project} />
+      {dropNotes ? <TranscriptModal project={project} onClose={() => setDropNotes(false)} /> : null}
     </>
+  );
+}
+
+/**
+ * Paste a meeting or call transcript: the project reads it and files what was
+ * asked for as proposed requests — marked Proposed in the work list until a
+ * person approves them on the ticket.
+ */
+function TranscriptModal({ project, onClose }) {
+  const { api, reload } = useAdmin();
+  const [title, setTitle] = useState('');
+  const [transcript, setTranscript] = useState('');
+  const [state, write] = useWrite();
+  const [extracted, setExtracted] = useState(null);
+  const extract = () => {
+    if (!transcript.trim() || state.busy) return;
+    void write(async () => {
+      const result = await api('POST', `${pathFor(project)}/transcript`, { transcript, ...(title.trim() ? { title: title.trim() } : {}) });
+      const count = result?.created ?? result?.extracted ?? (Array.isArray(result?.tickets) ? result.tickets.length : result?.count);
+      setExtracted(typeof count === 'number' ? count : null);
+      setTranscript('');
+      void reload?.();
+    });
+  };
+  return (
+    <Modal
+      kind="create"
+      title={`Drop meeting notes · ${project.name}`}
+      subtitle="Paste the meeting or call transcript. Whatever was asked for lands in this project's work list as proposed requests, marked Proposed until approved."
+      onClose={onClose}
+      actions={
+        <>
+          <Button onClick={onClose}>{extracted === null ? 'Cancel' : 'Close'}</Button>
+          <Button kind="primary" disabled={state.busy || !transcript.trim()} title={!transcript.trim() ? 'Paste the transcript first.' : undefined} onClick={extract}>
+            {state.busy ? 'Extracting…' : 'Extract proposals'}
+          </Button>
+        </>
+      }
+    >
+      <Field label="Title" hint="Optional — names this batch of proposals.">
+        <input value={title} maxLength={200} placeholder="Weekly call, 12 May" onChange={event => setTitle(event.target.value)} />
+      </Field>
+      <Field label="Transcript">
+        <textarea rows={10} required value={transcript} placeholder="Paste the meeting or call transcript…" onChange={event => setTranscript(event.target.value)} />
+      </Field>
+      {state.error ? <ErrorNote error={state.error} /> : null}
+      {extracted !== null ? (
+        <p className="aw-project__success" role="status">
+          {extracted === 0 ? 'No proposals were extracted.' : `${extracted} proposed request${extracted === 1 ? '' : 's'} extracted — they show in the work list marked Proposed.`}
+        </p>
+      ) : null}
+    </Modal>
   );
 }
 
@@ -948,6 +1008,7 @@ function WorkList({ tickets }) {
             <strong>{ticket.title}</strong>
             {ticket.updated_at ? <span className="aw-muted">{ago(ticket.updated_at)}</span> : null}
           </button>
+          {ticket.proposed ? <Tag tone="warn" title="Extracted from meeting notes; not real work until approved.">Proposed</Tag> : null}
           <StatusPill status={ticket.status} />
         </li>
       ))}
@@ -1062,6 +1123,10 @@ function ProjectInviteModal({ project, onClose }) {
  */
 function PeopleTable({ project, recipients, clients, memberships, ownerUserId, canManage, canSetOwner, onPeopleChanged, onRemoveDeveloper, busy }) {
   const { api, act, ask, open } = useAdmin();
+  const setMemberRole = (row, role) => void act(
+    () => api('PATCH', `${pathFor(project)}/memberships/${encodeURIComponent(row.userId)}`, { role }),
+    `${row.email} is now ${role === 'approver' ? 'an approver' : 'a reporter'} on ${project.name}.`,
+  ).then(onPeopleChanged).catch(() => undefined);
   const byKey = new Map();
   for (const dev of Array.isArray(memberships) ? memberships : []) {
     if (!dev?.userId && !dev?.email) continue;
@@ -1129,6 +1194,14 @@ function PeopleTable({ project, recipients, clients, memberships, ownerUserId, c
               {row.userId && row.userId === ownerUserId ? <Tag tone="ok">Owner</Tag> : null}
               <Tag tone={row.role === 'Trusted developer' ? undefined : 'dash'}>{row.role}</Tag>
               {row.client?.pending ? <Tag tone="warn">invited</Tag> : null}
+              {canManage && row.userId && row.userId !== ownerUserId && (row.client || row.developer) ? (
+                <Segmented
+                  value={(row.developer?.role ?? row.client?.role) === 'approver' ? 'approver' : 'reporter'}
+                  onChange={role => setMemberRole(row, role)}
+                  label={`${row.email}'s factory role`}
+                  options={[{ value: 'approver', label: 'Approver' }, { value: 'reporter', label: 'Reporter' }]}
+                />
+              ) : null}
             </span>
           ),
         },
