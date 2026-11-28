@@ -736,6 +736,37 @@ test('prepareCall binds the model and hands back a stream entry point', async ()
   }
 });
 
+test('each step of the agent\u2019s own loop gets its own block', async () => {
+  // A native run is one model request per step, so its tool calls and its text
+  // alternate as separate segments. An external agent's whole loop arrives in
+  // one turn, which used to put every step in one growing block: a wall of text
+  // where the run had clearly done several things. A block boundary after each
+  // tool call restores the steps without inventing tool calls — those would ask
+  // this harness to run the agent's tools a second time.
+  const connection = mockConnection();
+  const adapter = mockAdapter(connection);
+  try {
+    const chunks = [];
+    for await (const chunk of adapter.stream({
+      provider: 'acp-mock',
+      model: 'mock-smart',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'do the thing' }] }],
+    })) {
+      chunks.push(chunk);
+    }
+
+    const textIndexes = chunks.filter((chunk) => chunk.type === 'text-delta').map((chunk) => chunk.index);
+    assert.deepEqual([...new Set(textIndexes)].sort(), [0, 2], 'the words before and after the tool call are separate blocks');
+    const starts = chunks.filter((chunk) => chunk.type === 'block-start');
+    assert.deepEqual(starts.map((chunk) => chunk.blockType), ['text'], 'one new block starts, for text');
+    assert.ok(!chunks.some((chunk) => chunk.type === 'tool-call-delta'), 'and the tools are still never offered to the harness');
+    // Order matters: the boundary must arrive before the words it introduces.
+    assert.ok(chunks.indexOf(starts[0]) < chunks.findIndex((chunk) => chunk.type === 'text-delta' && chunk.text.includes('world')));
+  } finally {
+    connection.dispose();
+  }
+});
+
 test('one turn streams the agent\u2019s text as chunks and ends with exactly one finish', async () => {
   const connection = mockConnection();
   const adapter = mockAdapter(connection);
