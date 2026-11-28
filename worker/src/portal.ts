@@ -156,6 +156,13 @@ import {
   projectMonthlySpendCents,
 } from './factory.ts';
 import {
+  buildWeeklyDigest,
+  cleanWatchmenConfig,
+  parseWatchmenConfig,
+  runProjectWatchmen,
+  sendWeeklyDigests,
+} from './watchmen.ts';
+import {
   cleanProjectRole,
   extractMeetingProposals,
   handleSlackMessage,
@@ -662,6 +669,9 @@ type ProjectRow = {
   monthly_budget_cents: number | null;
   owner_user_id: string | null;
   slack_channel_id: string | null;
+  watchmen_config: string | null;
+  digest_enabled: number | null;
+  last_digest_week: string | null;
   project_role: string | null;
 };
 
@@ -670,6 +680,7 @@ async function userProjects(env: Env, userId: string) {
     `SELECT p.id, p.slug, p.name, p.kind, p.brief, p.repo, p.repo_kind, p.repo_wanted, p.repo_error,
             p.github_installation_id, p.created_by, p.created_at, p.solutions, p.deploy_target,
             p.house_rules, p.protected_areas, p.monthly_budget_cents, p.owner_user_id, p.slack_channel_id,
+            p.watchmen_config, p.digest_enabled, p.last_digest_week,
             up.project_role
        FROM projects p
        LEFT JOIN user_projects up ON up.project_id = p.id AND up.user_id = ?
@@ -1450,6 +1461,7 @@ portal.get('/portal/me', async (c) => {
           : project.project_role === 'reporter'
             ? 'reporter'
             : 'approver';
+      const watchmenCfg = parseWatchmenConfig(project.watchmen_config);
       return {
         id: project.id,
         slug: project.slug,
@@ -1466,6 +1478,10 @@ portal.get('/portal/me', async (c) => {
         protectedAreas: parseProtectedAreas(project.protected_areas),
         monthlyBudgetCents: projectRole === 'reporter' ? null : (project.monthly_budget_cents ?? null),
         monthlySpentCents: projectRole === 'reporter' ? null : (monthlySpend.get(project.id) ?? null),
+        // A reporter only learns whether the watchmen are on, never the config.
+        watchmen: projectRole === 'reporter' ? { enabled: Boolean(watchmenCfg?.enabled) } : watchmenCfg,
+        digestEnabled: Boolean(project.digest_enabled),
+        lastDigestWeek: project.last_digest_week ?? null,
         projectRole,
         isOwner: project.owner_user_id === user.id || user.role === 'admin',
         site,
@@ -1948,7 +1964,7 @@ portal.patch('/portal/projects/:id/guardrails', async (c) => {
     .first<{ id: string; owner_user_id: string | null; monthly_budget_cents: number | null }>();
   if (!project) return reply(c, { error: 'not_found' }, 404);
   if (project.owner_user_id !== user.id && user.role !== 'admin') return reply(c, { error: 'forbidden' }, 403);
-  const body = await readJson<{ houseRules?: unknown; protectedAreas?: unknown; monthlyBudgetCents?: unknown }>(c);
+  const body = await readJson<{ houseRules?: unknown; protectedAreas?: unknown; monthlyBudgetCents?: unknown; watchmen?: unknown; digestEnabled?: unknown }>(c);
   const sets: [string, unknown][] = [];
   if (body?.houseRules !== undefined) {
     const rules = cleanHouseRules(body.houseRules);
@@ -1965,15 +1981,24 @@ portal.patch('/portal/projects/:id/guardrails', async (c) => {
     if (budget === false) return reply(c, { error: 'bad_monthly_budget' }, 400);
     sets.push(['monthly_budget_cents', budget]);
   }
+  if (body?.watchmen !== undefined) {
+    const cleaned = cleanWatchmenConfig(body.watchmen);
+    if (cleaned === false) return reply(c, { error: 'bad_watchmen' }, 400);
+    sets.push(['watchmen_config', JSON.stringify(cleaned)]);
+  }
+  if (body?.digestEnabled !== undefined) {
+    if (typeof body.digestEnabled !== 'boolean') return reply(c, { error: 'bad_digest_enabled' }, 400);
+    sets.push(['digest_enabled', body.digestEnabled ? 1 : 0]);
+  }
   if (sets.length) {
     const res = await env.DB.prepare(`UPDATE projects SET ${sets.map(([k]) => `${k} = ?`).join(', ')} WHERE id = ?`)
       .bind(...sets.map(([, v]) => v), project.id)
       .run();
     if (!res.meta.changes) return reply(c, { error: 'not_found' }, 404);
   }
-  const row = await env.DB.prepare('SELECT house_rules, protected_areas, monthly_budget_cents FROM projects WHERE id = ?')
+  const row = await env.DB.prepare('SELECT house_rules, protected_areas, monthly_budget_cents, watchmen_config, digest_enabled FROM projects WHERE id = ?')
     .bind(project.id)
-    .first<{ house_rules: string | null; protected_areas: string | null; monthly_budget_cents: number | null }>();
+    .first<{ house_rules: string | null; protected_areas: string | null; monthly_budget_cents: number | null; watchmen_config: string | null; digest_enabled: number | null }>();
   const monthlyBudgetCents = row?.monthly_budget_cents ?? null;
   return reply(c, {
     ok: true,
@@ -1981,7 +2006,34 @@ portal.patch('/portal/projects/:id/guardrails', async (c) => {
     protectedAreas: parseProtectedAreas(row?.protected_areas ?? null),
     monthlyBudgetCents,
     monthlySpentCents: monthlyBudgetCents !== null ? await projectMonthlySpendCents(env, project.id) : null,
+    watchmen: parseWatchmenConfig(row?.watchmen_config ?? null),
+    digestEnabled: Boolean(row?.digest_enabled),
   });
+});
+
+/**
+ * This week's digest for the project. It carries spend, so a project member
+ * reads it only when they are not a reporter — reporters never see a meter.
+ */
+portal.get('/portal/projects/:id/digest', async (c) => {
+  const env = c.env;
+  const user = c.get('user');
+  const id = c.req.param('id');
+  const project = await env.DB.prepare(
+    `SELECT p.id, p.owner_user_id, up.project_role FROM projects p
+       LEFT JOIN user_projects up ON up.project_id = p.id AND up.user_id = ?
+      WHERE p.id = ?`,
+  )
+    .bind(user.id, id)
+    .first<{ id: string; owner_user_id: string | null; project_role: string | null }>();
+  const linked = project !== null && (project.project_role !== null || project.owner_user_id === user.id);
+  if (!project || (!linked && user.role !== 'admin')) return reply(c, { error: 'not_found' }, 404);
+  const projectRole: ProjectRole =
+    project.owner_user_id === user.id || user.role === 'admin' ? 'owner' : project.project_role === 'reporter' ? 'reporter' : 'approver';
+  if (projectRole === 'reporter') return reply(c, { error: 'forbidden' }, 403);
+  const digest = await buildWeeklyDigest(env, id);
+  if (!digest) return reply(c, { error: 'not_found' }, 404);
+  return reply(c, { ok: true, digest });
 });
 
 /** Move a site between our hosting and the client's Cloudflare account. */
@@ -3951,6 +4003,7 @@ portal.get('/admin/projects', async (c) => {
       `SELECT p.id, p.slug, p.name, p.kind, p.brief, p.repo, p.repo_kind, p.repo_wanted, p.repo_error, p.repo_claim_node, p.repo_claim_at,
               p.github_installation_id, p.created_by, p.owner_user_id, p.onboarded_at, p.created_at, p.solutions,
               p.house_rules, p.protected_areas, p.monthly_budget_cents, p.slack_channel_id,
+              p.watchmen_config, p.digest_enabled, p.last_digest_week,
               u.email AS owner_email
          FROM projects p LEFT JOIN users u ON u.id = p.owner_user_id WHERE ${scope.sql} ORDER BY p.name`,
     ).bind(...scope.bindings).all<ProjectRow & { repo_wanted: number; repo_error: string | null; repo_claim_node: string | null; repo_claim_at: number | null; github_installation_id: number | null } & { owner_email: string | null }>(),
@@ -4024,6 +4077,9 @@ portal.get('/admin/projects', async (c) => {
         monthlyBudgetCents: project.monthly_budget_cents ?? null,
         monthlySpentCents: monthlySpend.get(project.id) ?? null,
         slackChannelId: project.slack_channel_id ?? null,
+        watchmen: parseWatchmenConfig(project.watchmen_config),
+        digestEnabled: Boolean(project.digest_enabled),
+        lastDigestWeek: project.last_digest_week ?? null,
         kind,
         repoKind,
         site,
@@ -4199,8 +4255,10 @@ portal.post('/admin/projects', async (c) => {
  * The slug stays: nodes map it to a folder and the first site is named after it.
  */
 portal.get('/admin/projects/:id', async (c) => {
-  const project = await c.env.DB.prepare('SELECT p.id,p.slug,p.name,p.kind,p.brief,p.repo,p.owner_user_id,p.solutions,p.house_rules,p.protected_areas,p.monthly_budget_cents,p.slack_channel_id,u.email AS owner_email FROM projects p LEFT JOIN users u ON u.id=p.owner_user_id WHERE p.id=?').bind(c.req.param('id')).first<{id:string;brief:string;solutions:string;owner_email:string|null;house_rules:string|null;protected_areas:string|null;monthly_budget_cents:number|null;slack_channel_id:string|null}>();
-  return project ? reply(c,{project:{
+  const project = await c.env.DB.prepare('SELECT p.id,p.slug,p.name,p.kind,p.brief,p.repo,p.owner_user_id,p.solutions,p.house_rules,p.protected_areas,p.monthly_budget_cents,p.slack_channel_id,p.watchmen_config,p.digest_enabled,p.last_digest_week,u.email AS owner_email FROM projects p LEFT JOIN users u ON u.id=p.owner_user_id WHERE p.id=?').bind(c.req.param('id')).first<{id:string;brief:string;solutions:string;owner_email:string|null;house_rules:string|null;protected_areas:string|null;monthly_budget_cents:number|null;slack_channel_id:string|null;watchmen_config:string|null;digest_enabled:number|null;last_digest_week:string|null}>();
+  if (!project) return reply(c,{error:'not_found'},404);
+  const lastRun = await c.env.DB.prepare('SELECT * FROM watchman_runs WHERE project_id = ? ORDER BY rowid DESC LIMIT 1').bind(project.id).first();
+  return reply(c,{project:{
     ...project,
     brief:parseBrief(project.brief),
     solutions:parseSolutions(project.solutions),
@@ -4209,7 +4267,31 @@ portal.get('/admin/projects/:id', async (c) => {
     monthlyBudgetCents:project.monthly_budget_cents ?? null,
     monthlySpentCents:project.monthly_budget_cents !== null ? await projectMonthlySpendCents(c.env, project.id) : null,
     slackChannelId:project.slack_channel_id ?? null,
-  }}) : reply(c,{error:'not_found'},404);
+    watchmen:parseWatchmenConfig(project.watchmen_config),
+    digestEnabled:Boolean(project.digest_enabled),
+    lastDigestWeek:project.last_digest_week ?? null,
+    watchmanLastRun:lastRun ?? null,
+  }});
+});
+
+/** This week's digest for one project, operator view. */
+portal.get('/admin/projects/:id/digest', async (c) => {
+  const digest = await buildWeeklyDigest(c.env, c.req.param('id'));
+  if (!digest) return reply(c, { error: 'not_found' }, 404);
+  return reply(c, { ok: true, digest });
+});
+
+/** Run the project's watchmen now, by hand. */
+portal.post('/admin/projects/:id/watchmen/run', async (c) => {
+  const results = await runProjectWatchmen(c.env, { projectId: c.req.param('id') });
+  return reply(c, { ok: true, result: results[0] ?? null });
+});
+
+/** Send the project's weekly digest now, by hand; `force: false` keeps the cadence. */
+portal.post('/admin/projects/:id/digest/send', async (c) => {
+  const body = await readJson<{ force?: unknown }>(c);
+  const results = await sendWeeklyDigests(c.env, { projectId: c.req.param('id'), force: body?.force !== false });
+  return reply(c, { ok: true, result: results[0] ?? null });
 });
 
 /**
@@ -4417,7 +4499,7 @@ portal.post('/admin/projects/:id/git-token', async (c) => {
  * ownership decides whose are used.
  */
 portal.patch('/admin/projects/:id', async (c) => {
-  const body = await readJson<{ name?: unknown; kind?: unknown; brief?: unknown; solutions?: unknown; ownerUserId?: unknown; houseRules?: unknown; protectedAreas?: unknown; monthlyBudgetCents?: unknown; slackChannelId?: unknown }>(c);
+  const body = await readJson<{ name?: unknown; kind?: unknown; brief?: unknown; solutions?: unknown; ownerUserId?: unknown; houseRules?: unknown; protectedAreas?: unknown; monthlyBudgetCents?: unknown; slackChannelId?: unknown; watchmen?: unknown; digestEnabled?: unknown }>(c);
   const current = await c.env.DB.prepare('SELECT kind FROM projects WHERE id = ?').bind(c.req.param('id')).first<{kind:string}>();
   if (!current) return reply(c, { error: 'not_found' }, 404);
   const sets: [string, unknown][] = [];
@@ -4481,14 +4563,23 @@ portal.patch('/admin/projects/:id', async (c) => {
     if (channel === false) return reply(c, { error: 'bad_slack_channel' }, 400);
     sets.push(['slack_channel_id', channel]);
   }
+  if (body?.watchmen !== undefined) {
+    const cleaned = cleanWatchmenConfig(body.watchmen);
+    if (cleaned === false) return reply(c, { error: 'bad_watchmen' }, 400);
+    sets.push(['watchmen_config', JSON.stringify(cleaned)]);
+  }
+  if (body?.digestEnabled !== undefined) {
+    if (typeof body.digestEnabled !== 'boolean') return reply(c, { error: 'bad_digest_enabled' }, 400);
+    sets.push(['digest_enabled', body.digestEnabled ? 1 : 0]);
+  }
   if (!sets.length) return reply(c, { error: 'nothing_to_change' }, 400);
   const res = await c.env.DB.prepare(`UPDATE projects SET ${sets.map(([k]) => `${k} = ?`).join(', ')} WHERE id = ?`)
     .bind(...sets.map(([, v]) => v), c.req.param('id'))
     .run();
   if (!res.meta.changes) return reply(c, { error: 'not_found' }, 404);
   const project = await c.env.DB.prepare(
-    'SELECT p.id, p.slug, p.name, p.kind, p.brief, p.owner_user_id AS ownerUserId, p.house_rules, p.protected_areas, p.monthly_budget_cents, p.slack_channel_id, u.email AS ownerEmail FROM projects p LEFT JOIN users u ON u.id = p.owner_user_id WHERE p.id = ?',
-  ).bind(c.req.param('id')).first<{id:string;slug:string;name:string;kind:string;brief:string;ownerUserId:string|null;ownerEmail:string|null;house_rules:string|null;protected_areas:string|null;monthly_budget_cents:number|null;slack_channel_id:string|null}>();
+    'SELECT p.id, p.slug, p.name, p.kind, p.brief, p.owner_user_id AS ownerUserId, p.house_rules, p.protected_areas, p.monthly_budget_cents, p.slack_channel_id, p.watchmen_config, p.digest_enabled, p.last_digest_week, u.email AS ownerEmail FROM projects p LEFT JOIN users u ON u.id = p.owner_user_id WHERE p.id = ?',
+  ).bind(c.req.param('id')).first<{id:string;slug:string;name:string;kind:string;brief:string;ownerUserId:string|null;ownerEmail:string|null;house_rules:string|null;protected_areas:string|null;monthly_budget_cents:number|null;slack_channel_id:string|null;watchmen_config:string|null;digest_enabled:number|null;last_digest_week:string|null}>();
   return reply(c, { ok: true, project: project ? {
     ...project,
     brief:parseBrief(project.brief),
@@ -4496,6 +4587,9 @@ portal.patch('/admin/projects/:id', async (c) => {
     protectedAreas:parseProtectedAreas(project.protected_areas),
     monthlyBudgetCents:project.monthly_budget_cents ?? null,
     slackChannelId:project.slack_channel_id ?? null,
+    watchmen:parseWatchmenConfig(project.watchmen_config),
+    digestEnabled:Boolean(project.digest_enabled),
+    lastDigestWeek:project.last_digest_week ?? null,
   } : null });
 });
 

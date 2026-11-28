@@ -742,6 +742,14 @@ button.aw-file:hover { background: var(--aw-hover); }
 .aw-world__cable-base.is-lit { stroke: var(--ui-accent); stroke-width: 2.4; }
 .aw-world__cable-arrow { fill: var(--ui-ink-2); }
 .aw-world__cable-arrow.is-active { fill: var(--ui-accent); }
+.aw-world__watchman-arc {
+  fill: none;
+  stroke: color-mix(in srgb, var(--ui-accent) 48%, transparent);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-dasharray: 4 5;
+}
+.aw-world__watchman-arc-arrow { fill: color-mix(in srgb, var(--ui-accent) 70%, transparent); }
 
 .aw-world__station { cursor: pointer; outline: none; }
 .aw-world__hit { fill: transparent; stroke: none; }

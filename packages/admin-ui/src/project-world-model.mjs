@@ -845,6 +845,9 @@ export function stationsFor({ project = null, sites = [], tickets = undefined, d
 
   // 5. Requests inbox
   const openCount = projectTickets.filter((tk) => OPEN_TICKET_STATUSES.has(tk.status)).length;
+  const proposedCount = projectTickets.filter(
+    (tk) => OPEN_TICKET_STATUSES.has(tk.status) && (tk.proposed === 1 || tk.proposed === true),
+  ).length;
   const needsCount = opCounts.needsYou ?? 0;
   const requestState = needsCount > 0 ? 'warn' : openCount > 0 ? 'ok' : 'off';
   const requestText =
@@ -881,6 +884,8 @@ export function stationsFor({ project = null, sites = [], tickets = undefined, d
         stalled: opCounts.stalled,
         newCount: opCounts.newCount,
         reviewCount: opCounts.reviewCount,
+        proposedCount,
+        watchmenEnabled: Boolean(project?.watchmen?.enabled),
       },
     },
     {
@@ -903,6 +908,7 @@ export function stationsFor({ project = null, sites = [], tickets = undefined, d
         inReview: inReviewCount,
         needsYou: opCounts.needsYou,
         stalled: opCounts.stalled,
+        houseRulesCount: Array.isArray(project?.houseRules) ? project.houseRules.length : 0,
       },
     },
     {
@@ -981,6 +987,11 @@ export function stationsFor({ project = null, sites = [], tickets = undefined, d
   return baseStations.map((station) =>
     applyStationChecks(station, checksByStation.get(station.key) ?? [], t),
   );
+}
+
+/** Whether the project's standing watchmen loop proposals back into the request inbox. */
+export function watchmanLoopEnabled(project) {
+  return Boolean(project?.watchmen?.enabled);
 }
 
 /**

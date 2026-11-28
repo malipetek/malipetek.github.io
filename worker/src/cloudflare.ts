@@ -13,6 +13,7 @@ import { sweepFirstPreviews } from './firstPreview.ts';
 import { runI18nSync } from './i18nSync.ts';
 import type { Env } from './shared.ts';
 import { advanceSites, pruneDeploys } from './sites.ts';
+import { runProjectWatchmen, sendWeeklyDigests } from './watchmen.ts';
 
 /**
  * The five-minute watchdog.
@@ -63,6 +64,11 @@ export default {
         sweepDomains(env),
         // The interface catalogs: translated and committed when English changes, or when Ali asks.
         runI18nSync(env).catch((error) => console.error('i18n_sync_failed', error)),
+        // Watchmen file capped, deduplicated proposals once per UTC day per
+        // project; the Friday digest mails owners once per ISO week. Neither
+        // may ever affect the other cron jobs.
+        runProjectWatchmen(env).catch((error) => console.error('watchmen_failed', error)),
+        sendWeeklyDigests(env).catch((error) => console.error('digest_failed', error)),
       ]),
     );
   },

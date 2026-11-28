@@ -13066,6 +13066,14 @@ button.aw-file:hover { background: var(--aw-hover); }
 .aw-world__cable-base.is-lit { stroke: var(--ui-accent); stroke-width: 2.4; }
 .aw-world__cable-arrow { fill: var(--ui-ink-2); }
 .aw-world__cable-arrow.is-active { fill: var(--ui-accent); }
+.aw-world__watchman-arc {
+  fill: none;
+  stroke: color-mix(in srgb, var(--ui-accent) 48%, transparent);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-dasharray: 4 5;
+}
+.aw-world__watchman-arc-arrow { fill: color-mix(in srgb, var(--ui-accent) 70%, transparent); }
 
 .aw-world__station { cursor: pointer; outline: none; }
 .aw-world__hit { fill: transparent; stroke: none; }
@@ -14042,6 +14050,15 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
       integrations: [],
       deliverables: ["Reusable skills and workflows", "Tool connections agreed with your team", "Examples and handover notes"],
       questions: ["Which repeated tasks take your team the most time?", "What tools or information should the assistant use?", "What should the assistant never do without asking?", "How will your team tell whether the answers are good enough?"]
+    },
+    {
+      id: "watchmen",
+      label: "Continuous improvement (Watchmen)",
+      summary: "Scheduled checks that spot broken links, drop-offs, and errors, then propose small fixes for your approval.",
+      requires: [],
+      integrations: [{ id: "posthog", optional: true }, { id: "ga4", optional: true }, { id: "sentry", optional: true }],
+      deliverables: ["Daily health and conversion checks", "Capped proposed fixes with Work Packets", "Weekly plain-English progress digest"],
+      questions: ["Which customer journeys matter most to monitor?", "Which analytics or error tools do you already use?", "How many proposed fixes per day feel comfortable to review?", "Who should receive the weekly Friday summary?"]
     }
   ];
   var INTEGRATION_CATALOG = [
@@ -14147,6 +14164,44 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
       steps: ["Copy the Project ID from the Google Cloud project selector.", "Under IAM & Admin \u2192 Service Accounts, create an account for this work. Grant only the roles needed on the relevant resources.", "If permitted by your organization, create and download a JSON key and paste its full contents. For keyless access, ask for our service account email and grant it the agreed roles instead of creating a key; confirm that setup with us separately."],
       docs: "https://cloud.google.com/iam/docs/service-account-overview",
       scope: "Grant the smallest roles possible on the specific project or resources; avoid Owner and Editor."
+    },
+    {
+      id: "posthog",
+      label: "PostHog",
+      vendor: "PostHog",
+      fields: [
+        { name: "POSTHOG_PROJECT_ID", label: "Project ID", secret: false, placeholder: "12345" },
+        { name: "POSTHOG_PERSONAL_API_KEY", label: "Personal API key (read-only)", secret: true, placeholder: "phx_\u2026" },
+        { name: "POSTHOG_HOST", label: "Host URL", secret: false, optional: true, placeholder: "https://us.posthog.com" }
+      ],
+      steps: ["Open PostHog \u2192 Project Settings and copy your numeric Project ID.", "Go to Account Settings \u2192 Personal API Keys and create a key with read-only access to Insights, Funnels, and Events for this project.", "Paste the Project ID and Personal API key. Add the Host URL only if you use EU Cloud (https://eu.posthog.com) or self-hosted PostHog."],
+      docs: "https://posthog.com/docs/api",
+      scope: "Read-only analytics access for conversion and funnel checks on this project."
+    },
+    {
+      id: "ga4",
+      label: "Google Analytics 4",
+      vendor: "Google",
+      fields: [
+        { name: "GA4_PROPERTY_ID", label: "GA4 Property ID", secret: false, placeholder: "123456789" },
+        { name: "GA4_SERVICE_ACCOUNT_JSON", label: "Service account key (JSON)", secret: true, multiline: true }
+      ],
+      steps: ["In Google Analytics, open Admin \u2192 Property Details and copy the numeric Property ID.", "In Google Cloud, enable the Google Analytics Data API and create a service account with a JSON key.", "In Google Analytics \u2192 Property Access Management, add that service account email with the Viewer role only, then paste the Property ID and JSON key."],
+      docs: "https://developers.google.com/analytics/devguides/reporting/data/v1",
+      scope: "Viewer-only access to the selected GA4 property."
+    },
+    {
+      id: "sentry",
+      label: "Sentry",
+      vendor: "Sentry",
+      fields: [
+        { name: "SENTRY_ORG_SLUG", label: "Organization slug", secret: false, placeholder: "my-org" },
+        { name: "SENTRY_PROJECT_SLUG", label: "Project slug", secret: false, placeholder: "my-web-app" },
+        { name: "SENTRY_AUTH_TOKEN", label: "Read-only auth token", secret: true, placeholder: "sntrys_\u2026" }
+      ],
+      steps: ["In Sentry, copy the organization slug from the URL and the target project slug from Project Settings.", "Open Settings \u2192 Auth Tokens (or Organization Auth Tokens) and create a token with project:read and event:read scopes only.", "Paste the organization slug, project slug, and auth token."],
+      docs: "https://docs.sentry.io/api/auth/",
+      scope: "Read-only issue and error telemetry for one Sentry project."
     }
   ];
 
@@ -15110,6 +15165,9 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
       }
     }
     const openCount = projectTickets2.filter((tk) => OPEN_TICKET_STATUSES.has(tk.status)).length;
+    const proposedCount = projectTickets2.filter(
+      (tk) => OPEN_TICKET_STATUSES.has(tk.status) && (tk.proposed === 1 || tk.proposed === true)
+    ).length;
     const needsCount = opCounts.needsYou ?? 0;
     const requestState = needsCount > 0 ? "warn" : openCount > 0 ? "ok" : "off";
     const requestText = openCount === 0 ? tx(t, "world.request.state.none", "No open requests") : openCount === 1 ? tx(t, "world.request.state.one", "1 open request") : tx(t, "world.request.state.many", "{count} open requests", { count: openCount });
@@ -15134,7 +15192,9 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
           needsYou: opCounts.needsYou,
           stalled: opCounts.stalled,
           newCount: opCounts.newCount,
-          reviewCount: opCounts.reviewCount
+          reviewCount: opCounts.reviewCount,
+          proposedCount,
+          watchmenEnabled: Boolean(project?.watchmen?.enabled)
         }
       },
       {
@@ -15156,7 +15216,8 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
           inProgress: inProgressCount,
           inReview: inReviewCount,
           needsYou: opCounts.needsYou,
-          stalled: opCounts.stalled
+          stalled: opCounts.stalled,
+          houseRulesCount: Array.isArray(project?.houseRules) ? project.houseRules.length : 0
         }
       },
       {
@@ -15234,6 +15295,9 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     return baseStations.map(
       (station) => applyStationChecks(station, checksByStation.get(station.key) ?? [], t)
     );
+  }
+  function watchmanLoopEnabled(project) {
+    return Boolean(project?.watchmen?.enabled);
   }
   function cablesFor(stations) {
     const byKey = Object.fromEntries((stations ?? []).map((s) => [s.key, s]));
@@ -15908,6 +15972,34 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     if (station.meta?.stalled != null) parts.push(`Stalled: ${station.meta.stalled}`);
     return parts.length ? ` Operator: ${parts.join(", ")}.` : "";
   }
+  function LoopExtras({ station }) {
+    if (station.key === "request") {
+      const feeders = ["Chat", "Team", "Calls"];
+      if (station.meta?.watchmenEnabled) feeders.push("Watchmen");
+      const proposed = station.meta?.proposedCount ?? 0;
+      return /* @__PURE__ */ jsxs("dl", { className: "aw-world__meta", children: [
+        /* @__PURE__ */ jsx("dt", { children: "Feeders" }),
+        /* @__PURE__ */ jsxs("dd", { children: [
+          feeders.join(" \xB7 "),
+          proposed > 0 ? ` \u2014 ${proposed} proposed fix${proposed === 1 ? "" : "es"} waiting` : ""
+        ] })
+      ] });
+    }
+    if (station.key === "agent") {
+      const count = station.meta?.houseRulesCount ?? 0;
+      if (count <= 0) return null;
+      return /* @__PURE__ */ jsxs("dl", { className: "aw-world__meta", children: [
+        /* @__PURE__ */ jsx("dt", { children: "House rules" }),
+        /* @__PURE__ */ jsxs("dd", { children: [
+          count,
+          " house rule",
+          count === 1 ? "" : "s",
+          " active"
+        ] })
+      ] });
+    }
+    return null;
+  }
   function DriftLine({ drift, onPick, t }) {
     const [open, setOpen] = useState(false);
     if (!drift) return null;
@@ -16105,6 +16197,19 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     const visitorPt = iso(VISITOR_POS.x, VISITOR_POS.y, 0);
     const visitorNext = iso(STATION_POSITIONS.hosting.x, STATION_POSITIONS.hosting.y, 0);
     const vb = layout.viewBox;
+    const watchmanArc = useMemo(() => {
+      if (!watchmanLoopEnabled(project)) return null;
+      const hosting = iso(STATION_POSITIONS.hosting.x, STATION_POSITIONS.hosting.y, 0);
+      const request = iso(STATION_POSITIONS.request.x, STATION_POSITIONS.request.y, 0);
+      const start = { x: hosting.x - 76, y: hosting.y + 12 };
+      const end = { x: request.x - 62, y: request.y + 6 };
+      const control = { x: Math.min(start.x, end.x) - 56, y: (start.y + end.y) / 2 };
+      const angle = Math.atan2(end.y - control.y, end.x - control.x) * 180 / Math.PI;
+      return {
+        d: `M ${start.x.toFixed(1)} ${start.y.toFixed(1)} Q ${control.x.toFixed(1)} ${control.y.toFixed(1)} ${end.x.toFixed(1)} ${end.y.toFixed(1)}`,
+        arrow: { x: end.x, y: end.y, angle }
+      };
+    }, [project]);
     return /* @__PURE__ */ jsxs("div", { className: "aw-world-wrap ui", children: [
       /* @__PURE__ */ jsx(UiStyles, {}),
       pillTickets.length || drift ? /* @__PURE__ */ jsxs("div", { className: "aw-world__bar", children: [
@@ -16164,6 +16269,17 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
                   /* @__PURE__ */ jsx(CableArrow, { p1, p2, u: 0.5, active: lit })
                 ] }, c.id);
               }) }),
+              watchmanArc ? /* @__PURE__ */ jsxs("g", { "aria-hidden": "true", children: [
+                /* @__PURE__ */ jsx("path", { className: "aw-world__watchman-arc", d: watchmanArc.d }),
+                /* @__PURE__ */ jsx(
+                  "polygon",
+                  {
+                    className: "aw-world__watchman-arc-arrow",
+                    points: "4.5,0 -3.5,-3 -2,0 -3.5,3",
+                    transform: `translate(${watchmanArc.arrow.x.toFixed(1)}, ${watchmanArc.arrow.y.toFixed(1)}) rotate(${watchmanArc.arrow.angle.toFixed(1)})`
+                  }
+                )
+              ] }) : null,
               /* @__PURE__ */ jsxs("g", { "aria-hidden": "true", children: [
                 /* @__PURE__ */ jsx("circle", { className: "aw-world__face-top", cx: visitorPt.x, cy: visitorPt.y, r: 6.5 }),
                 /* @__PURE__ */ jsx(CableArrow, { p1: visitorPt, p2: visitorNext, u: 0.2, active: false }),
@@ -16309,6 +16425,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
               ] }),
               /* @__PURE__ */ jsx(HostingDetails, { station: activeStation }),
               /* @__PURE__ */ jsx(OperatorExtras, { station: activeStation }),
+              /* @__PURE__ */ jsx(LoopExtras, { station: activeStation }),
               /* @__PURE__ */ jsx(ChecksList, { checks: activeStation.checks, t }),
               /* @__PURE__ */ jsx(StationActions, { station: activeStation, onAction }),
               /* @__PURE__ */ jsx("p", { className: "aw-world__kbd-hint", children: "Click or use arrow keys to inspect \xB7 Enter opens" })
@@ -16979,6 +17096,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     return /* @__PURE__ */ jsxs(Fragment2, { children: [
       /* @__PURE__ */ jsx("section", { className: "aw-project__section", children: /* @__PURE__ */ jsx(ProjectSolutions, { project }) }),
       /* @__PURE__ */ jsx(Guardrails, { project, refresh }),
+      /* @__PURE__ */ jsx(WatchmenDigest, { project, refresh }),
       /* @__PURE__ */ jsx(People, { project, refresh }),
       /* @__PURE__ */ jsx(Code, { project, refresh }),
       /* @__PURE__ */ jsx(Hosting, { project, refresh }),
@@ -17039,6 +17157,128 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
         /* @__PURE__ */ jsx(Field, { label: "Slack channel ID", hint: "Optional. Extracted proposals and run notices post to this channel (e.g. C01234567). Blank means no Slack posting.", children: /* @__PURE__ */ jsx("input", { value: slack, maxLength: 64, placeholder: "C01234567", onChange: (e) => setSlack(e.target.value) }) })
       ] }),
       /* @__PURE__ */ jsx("div", { className: "aw-project__actions", children: /* @__PURE__ */ jsx(Button, { kind: "primary", size: "sm", busy: state.busy, disabled: !capValid, disabledReason: "Enter the cap in USD, 1.00 or more \u2014 or leave it blank.", onClick: save, children: "Save guardrails" }) }),
+      /* @__PURE__ */ jsx(Feedback, { state })
+    ] });
+  }
+  var firstNumber = (obj, keys) => {
+    for (const key of keys) {
+      const value = obj?.[key];
+      if (Number.isFinite(value)) return value;
+    }
+    return null;
+  };
+  var watchmenRunText = (result) => {
+    if (!result) return "Watchmen ran \u2014 nothing to report yet.";
+    const areas = firstNumber(result, ["areas", "areasChecked", "checkedAreas", "checked"]);
+    const fixes = firstNumber(result, ["proposalsCreated", "proposals_created", "proposals", "proposed", "fixes"]);
+    const parts = [];
+    if (areas != null) parts.push(`Checked ${areas} area${areas === 1 ? "" : "s"}`);
+    if (fixes != null) parts.push(`${fixes} proposed fix${fixes === 1 ? "" : "es"} created`);
+    if (typeof result.summary === "string" && result.summary.trim()) parts.push(result.summary.trim());
+    return parts.length ? parts.join(" \xB7 ") : "Watchmen run finished.";
+  };
+  function WatchmenDigest({ project, refresh }) {
+    const { api, ask } = useAdmin();
+    const [state, write] = useWrite();
+    const config = project.watchmen ?? {};
+    const [enabled2, setEnabled] = useState(Boolean(config.enabled));
+    const [reliability, setReliability] = useState(config.reliability !== false);
+    const [conversion, setConversion] = useState(config.conversion !== false);
+    const [operations, setOperations] = useState(config.operations !== false);
+    const [cap, setCap] = useState(String(config.dailyCap ?? 3));
+    const [digestEnabled, setDigestEnabled] = useState(Boolean(project.digestEnabled));
+    const [runNote, setRunNote] = useState(null);
+    const [digest, setDigest] = useState(null);
+    const capNumber = cap.trim() === "" ? NaN : Number(cap);
+    const capValid = Number.isInteger(capNumber) && capNumber >= 1 && capNumber <= 10;
+    const save = () => {
+      if (!capValid) return;
+      void write(async () => {
+        await api("PATCH", pathFor2(project), {
+          watchmen: { enabled: enabled2, reliability, conversion, operations, dailyCap: capNumber },
+          digestEnabled
+        });
+        void refresh();
+      }, "Watchmen & digest saved.");
+    };
+    const runNow = () => void write(async () => {
+      const result = await api("POST", `${pathFor2(project)}/watchmen/run`);
+      setRunNote(watchmenRunText(result?.result ?? null));
+      void refresh();
+    });
+    const previewDigest = () => void write(async () => {
+      const result = await api("GET", `${pathFor2(project)}/digest`);
+      setDigest(result?.digest ?? null);
+    });
+    const sendDigest = () => ask({
+      title: `Send this week's digest for ${project.name} now?`,
+      text: "The Friday executive digest goes to its recipients immediately, outside the usual Friday cadence.",
+      confirm: "Send digest",
+      run: () => write(async () => {
+        await api("POST", `${pathFor2(project)}/digest/send`, {});
+        void refresh();
+      }, "Digest sent.")
+    });
+    const digestText = digest ? [digest.summary, digest.text, digest.markdown].find((value) => typeof value === "string" && value.trim()) ?? null : null;
+    const digestLines = digest && Array.isArray(digest.highlights) ? digest.highlights.filter((line) => typeof line === "string") : [];
+    return /* @__PURE__ */ jsxs("section", { className: "aw-project__section", id: "project-watchmen", children: [
+      /* @__PURE__ */ jsx("h3", { children: "Watchmen & weekly digest" }),
+      /* @__PURE__ */ jsxs("div", { className: "aw-project__form", children: [
+        /* @__PURE__ */ jsx(Field, { label: "Standing Watchmen", hint: "Scheduled checks that spot broken links, drop-offs and errors, then propose small fixes for your approval.", children: /* @__PURE__ */ jsxs("label", { className: "aw-check", children: [
+          /* @__PURE__ */ jsx("input", { type: "checkbox", checked: enabled2, onChange: (e) => setEnabled(e.target.checked) }),
+          /* @__PURE__ */ jsx("span", { children: "Enable standing Watchmen" })
+        ] }) }),
+        /* @__PURE__ */ jsxs(Field, { label: "Watchmen areas", hint: "Which checks run when the Watchmen are on.", children: [
+          /* @__PURE__ */ jsxs("label", { className: "aw-check", children: [
+            /* @__PURE__ */ jsx("input", { type: "checkbox", checked: reliability, onChange: (e) => setReliability(e.target.checked) }),
+            /* @__PURE__ */ jsx("span", { children: "Reliability \u2014 broken links and errors" })
+          ] }),
+          /* @__PURE__ */ jsxs("label", { className: "aw-check", children: [
+            /* @__PURE__ */ jsx("input", { type: "checkbox", checked: conversion, onChange: (e) => setConversion(e.target.checked) }),
+            /* @__PURE__ */ jsx("span", { children: "Conversion \u2014 journey drop-offs" })
+          ] }),
+          /* @__PURE__ */ jsxs("label", { className: "aw-check", children: [
+            /* @__PURE__ */ jsx("input", { type: "checkbox", checked: operations, onChange: (e) => setOperations(e.target.checked) }),
+            /* @__PURE__ */ jsx("span", { children: "Operations \u2014 deploy and spend health" })
+          ] })
+        ] }),
+        /* @__PURE__ */ jsx(
+          Field,
+          {
+            label: "Daily proposal cap",
+            hint: "At most this many proposed fixes a day, each capped with a Work Packet. 1\u201310.",
+            error: capValid ? null : "Enter a whole number from 1 to 10.",
+            children: /* @__PURE__ */ jsx("input", { inputMode: "numeric", value: cap, onChange: (e) => setCap(e.target.value) })
+          }
+        ),
+        /* @__PURE__ */ jsx(Field, { label: "Friday executive digest", hint: "A plain-English progress summary every Friday.", children: /* @__PURE__ */ jsxs("label", { className: "aw-check", children: [
+          /* @__PURE__ */ jsx("input", { type: "checkbox", checked: digestEnabled, onChange: (e) => setDigestEnabled(e.target.checked) }),
+          /* @__PURE__ */ jsx("span", { children: "Send the Friday executive digest" })
+        ] }) }),
+        project.lastDigestWeek ? /* @__PURE__ */ jsx("p", { className: "aw-muted", children: /* @__PURE__ */ jsxs(Tag, { children: [
+          "Last digest: ",
+          project.lastDigestWeek
+        ] }) }) : null
+      ] }),
+      /* @__PURE__ */ jsxs("div", { className: "aw-project__actions", children: [
+        /* @__PURE__ */ jsx(Button, { kind: "primary", size: "sm", busy: state.busy, disabled: !capValid, disabledReason: "Enter a whole number from 1 to 10.", onClick: save, children: "Save Watchmen & digest" }),
+        /* @__PURE__ */ jsx(Button, { size: "sm", busy: state.busy, onClick: runNow, children: "Run watchmen now" }),
+        /* @__PURE__ */ jsx(Button, { size: "sm", busy: state.busy, onClick: previewDigest, children: "Preview weekly digest" }),
+        /* @__PURE__ */ jsx(Button, { size: "sm", busy: state.busy, onClick: sendDigest, children: "Send digest now" })
+      ] }),
+      runNote ? /* @__PURE__ */ jsx("p", { className: "aw-project__success", role: "status", children: runNote }) : null,
+      digest ? /* @__PURE__ */ jsxs("dl", { className: "aw-project__brief", "aria-label": "This week's digest preview", children: [
+        digest.week ? /* @__PURE__ */ jsxs(Fragment2, { children: [
+          /* @__PURE__ */ jsx("dt", { children: "Week" }),
+          /* @__PURE__ */ jsx("dd", { children: digest.week })
+        ] }) : null,
+        /* @__PURE__ */ jsx("dt", { children: "Digest" }),
+        /* @__PURE__ */ jsx("dd", { children: digestText ?? "Digest ready for this week." }),
+        digestLines.length ? /* @__PURE__ */ jsxs(Fragment2, { children: [
+          /* @__PURE__ */ jsx("dt", { children: "Highlights" }),
+          /* @__PURE__ */ jsx("dd", { children: digestLines.join("\n") })
+        ] }) : null
+      ] }) : null,
       /* @__PURE__ */ jsx(Feedback, { state })
     ] });
   }

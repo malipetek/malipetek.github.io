@@ -65,6 +65,12 @@ export const SOLUTION_CATALOG: Solution[] = [
     deliverables: ['Reusable skills and workflows', 'Tool connections agreed with your team', 'Examples and handover notes'],
     questions: ['Which repeated tasks take your team the most time?', 'What tools or information should the assistant use?', 'What should the assistant never do without asking?', 'How will your team tell whether the answers are good enough?'],
   },
+  {
+    id: 'watchmen', label: 'Continuous improvement (Watchmen)', summary: 'Scheduled checks that spot broken links, drop-offs, and errors, then propose small fixes for your approval.',
+    requires: [], integrations: [{ id: 'posthog', optional: true }, { id: 'ga4', optional: true }, { id: 'sentry', optional: true }],
+    deliverables: ['Daily health and conversion checks', 'Capped proposed fixes with Work Packets', 'Weekly plain-English progress digest'],
+    questions: ['Which customer journeys matter most to monitor?', 'Which analytics or error tools do you already use?', 'How many proposed fixes per day feel comfortable to review?', 'Who should receive the weekly Friday summary?'],
+  },
 ];
 
 export const INTEGRATION_CATALOG: Integration[] = [
@@ -144,6 +150,35 @@ export const INTEGRATION_CATALOG: Integration[] = [
     steps: ['Copy the Project ID from the Google Cloud project selector.', 'Under IAM & Admin → Service Accounts, create an account for this work. Grant only the roles needed on the relevant resources.', 'If permitted by your organization, create and download a JSON key and paste its full contents. For keyless access, ask for our service account email and grant it the agreed roles instead of creating a key; confirm that setup with us separately.'],
     docs: 'https://cloud.google.com/iam/docs/service-account-overview', scope: 'Grant the smallest roles possible on the specific project or resources; avoid Owner and Editor.',
   },
+  {
+    id: 'posthog', label: 'PostHog', vendor: 'PostHog',
+    fields: [
+      { name: 'POSTHOG_PROJECT_ID', label: 'Project ID', secret: false, placeholder: '12345' },
+      { name: 'POSTHOG_PERSONAL_API_KEY', label: 'Personal API key (read-only)', secret: true, placeholder: 'phx_…' },
+      { name: 'POSTHOG_HOST', label: 'Host URL', secret: false, optional: true, placeholder: 'https://us.posthog.com' },
+    ],
+    steps: ['Open PostHog → Project Settings and copy your numeric Project ID.', 'Go to Account Settings → Personal API Keys and create a key with read-only access to Insights, Funnels, and Events for this project.', 'Paste the Project ID and Personal API key. Add the Host URL only if you use EU Cloud (https://eu.posthog.com) or self-hosted PostHog.'],
+    docs: 'https://posthog.com/docs/api', scope: 'Read-only analytics access for conversion and funnel checks on this project.',
+  },
+  {
+    id: 'ga4', label: 'Google Analytics 4', vendor: 'Google',
+    fields: [
+      { name: 'GA4_PROPERTY_ID', label: 'GA4 Property ID', secret: false, placeholder: '123456789' },
+      { name: 'GA4_SERVICE_ACCOUNT_JSON', label: 'Service account key (JSON)', secret: true, multiline: true },
+    ],
+    steps: ['In Google Analytics, open Admin → Property Details and copy the numeric Property ID.', 'In Google Cloud, enable the Google Analytics Data API and create a service account with a JSON key.', 'In Google Analytics → Property Access Management, add that service account email with the Viewer role only, then paste the Property ID and JSON key.'],
+    docs: 'https://developers.google.com/analytics/devguides/reporting/data/v1', scope: 'Viewer-only access to the selected GA4 property.',
+  },
+  {
+    id: 'sentry', label: 'Sentry', vendor: 'Sentry',
+    fields: [
+      { name: 'SENTRY_ORG_SLUG', label: 'Organization slug', secret: false, placeholder: 'my-org' },
+      { name: 'SENTRY_PROJECT_SLUG', label: 'Project slug', secret: false, placeholder: 'my-web-app' },
+      { name: 'SENTRY_AUTH_TOKEN', label: 'Read-only auth token', secret: true, placeholder: 'sntrys_…' },
+    ],
+    steps: ['In Sentry, copy the organization slug from the URL and the target project slug from Project Settings.', 'Open Settings → Auth Tokens (or Organization Auth Tokens) and create a token with project:read and event:read scopes only.', 'Paste the organization slug, project slug, and auth token.'],
+    docs: 'https://docs.sentry.io/api/auth/', scope: 'Read-only issue and error telemetry for one Sentry project.',
+  },
 ];
 
 const solutionsById = new Map(SOLUTION_CATALOG.map(solution => [solution.id, solution]));
@@ -154,7 +189,7 @@ export function cleanSolutions(list: unknown): string[] {
   const ids = new Set<string>();
   for (const id of list) {
     if (typeof id === 'string' && solutionsById.has(id)) ids.add(id);
-    if (ids.size === 10) break;
+    if (ids.size === 20) break;
   }
   return [...ids];
 }

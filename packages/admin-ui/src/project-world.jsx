@@ -33,6 +33,7 @@ import {
   stationsFor,
   tx,
   unshippedPreview,
+  watchmanLoopEnabled,
 } from './project-world-model.mjs';
 
 const STATE_SPEC = {
@@ -591,6 +592,35 @@ function operatorSummaryText(station) {
   return parts.length ? ` Operator: ${parts.join(', ')}.` : '';
 }
 
+/** Quiet loop context: what feeds the request inbox, and the house rules the builder obeys. */
+function LoopExtras({ station }) {
+  if (station.key === 'request') {
+    const feeders = ['Chat', 'Team', 'Calls'];
+    if (station.meta?.watchmenEnabled) feeders.push('Watchmen');
+    const proposed = station.meta?.proposedCount ?? 0;
+    return (
+      <dl className="aw-world__meta">
+        <dt>Feeders</dt>
+        <dd>
+          {feeders.join(' · ')}
+          {proposed > 0 ? ` — ${proposed} proposed fix${proposed === 1 ? '' : 'es'} waiting` : ''}
+        </dd>
+      </dl>
+    );
+  }
+  if (station.key === 'agent') {
+    const count = station.meta?.houseRulesCount ?? 0;
+    if (count <= 0) return null;
+    return (
+      <dl className="aw-world__meta">
+        <dt>House rules</dt>
+        <dd>{count} house rule{count === 1 ? '' : 's'} active</dd>
+      </dl>
+    );
+  }
+  return null;
+}
+
 /** Changes on the preview that production does not have yet; the list opens on demand. */
 function DriftLine({ drift, onPick, t }) {
   const [open, setOpen] = useState(false);
@@ -843,6 +873,23 @@ export function ProjectMap({
   const visitorNext = iso(STATION_POSITIONS.hosting.x, STATION_POSITIONS.hosting.y, 0);
   const vb = layout.viewBox;
 
+  // Watchmen closed loop: a quiet dashed return arc from the live site back
+  // into the request inbox. It bows through the open floor left of both pads,
+  // so it never crosses a station plate or its label.
+  const watchmanArc = useMemo(() => {
+    if (!watchmanLoopEnabled(project)) return null;
+    const hosting = iso(STATION_POSITIONS.hosting.x, STATION_POSITIONS.hosting.y, 0);
+    const request = iso(STATION_POSITIONS.request.x, STATION_POSITIONS.request.y, 0);
+    const start = { x: hosting.x - 76, y: hosting.y + 12 };
+    const end = { x: request.x - 62, y: request.y + 6 };
+    const control = { x: Math.min(start.x, end.x) - 56, y: (start.y + end.y) / 2 };
+    const angle = (Math.atan2(end.y - control.y, end.x - control.x) * 180) / Math.PI;
+    return {
+      d: `M ${start.x.toFixed(1)} ${start.y.toFixed(1)} Q ${control.x.toFixed(1)} ${control.y.toFixed(1)} ${end.x.toFixed(1)} ${end.y.toFixed(1)}`,
+      arrow: { x: end.x, y: end.y, angle },
+    };
+  }, [project]);
+
   return (
     <div className="aw-world-wrap ui">
       <UiStyles />
@@ -914,6 +961,18 @@ export function ProjectMap({
                 );
               })}
             </g>
+
+            {/* Watchmen return arc: live site → request inbox (closed loop) */}
+            {watchmanArc ? (
+              <g aria-hidden="true">
+                <path className="aw-world__watchman-arc" d={watchmanArc.d} />
+                <polygon
+                  className="aw-world__watchman-arc-arrow"
+                  points="4.5,0 -3.5,-3 -2,0 -3.5,3"
+                  transform={`translate(${watchmanArc.arrow.x.toFixed(1)}, ${watchmanArc.arrow.y.toFixed(1)}) rotate(${watchmanArc.arrow.angle.toFixed(1)})`}
+                />
+              </g>
+            ) : null}
 
             {/* Quiet visitor entry cue into Live site */}
             <g aria-hidden="true">
@@ -1066,6 +1125,7 @@ export function ProjectMap({
             </div>
             <HostingDetails station={activeStation} />
             <OperatorExtras station={activeStation} />
+            <LoopExtras station={activeStation} />
             <ChecksList checks={activeStation.checks} t={t} />
             <StationActions station={activeStation} onAction={onAction} />
             <p className="aw-world__kbd-hint">Click or use arrow keys to inspect · Enter opens</p>

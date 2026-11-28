@@ -73,7 +73,7 @@ const ASC_MISSING = { id: 'app-store-connect', label: 'App Store Connect', requi
 
 test('chips render the whole catalog, pressed for the project’s kinds, hinting each summary', () => {
   const html = view.psol({ solutions: ['web', 'mobile-ios'] }, { data: { nodes: [] } });
-  assert.equal((html.match(/aria-pressed/g) ?? []).length, 10);
+  assert.equal((html.match(/aria-pressed/g) ?? []).length, 11);
   assert.match(html, /aria-pressed="true"[^>]*>Website<\/button>/);
   assert.match(html, /aria-pressed="true"[^>]*>iOS app<\/button>/);
   assert.match(html, /aria-pressed="false"[^>]*>Shopify store, theme, or app<\/button>/);

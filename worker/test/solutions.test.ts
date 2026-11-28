@@ -12,8 +12,8 @@ test('solutions and integrations match the UI catalog and refer to known capabil
   assert.deepEqual(INTEGRATION_CATALOG, ui.INTEGRATION_CATALOG);
   const capabilityIds = new Set(CAPABILITY_CATALOG.map(c => c.id));
   const integrationIds = new Set(INTEGRATION_CATALOG.map(i => i.id));
-  assert.equal(SOLUTION_CATALOG.length, 10);
-  assert.equal(integrationIds.size, 9);
+  assert.equal(SOLUTION_CATALOG.length, 11);
+  assert.equal(integrationIds.size, 12);
   for (const solution of SOLUTION_CATALOG) {
     assert.ok(solution.requires.every(id => capabilityIds.has(id)));
     assert.ok(solution.integrations.every(i => integrationIds.has(i.id)));
@@ -26,7 +26,7 @@ test('stored solutions accept only known, distinct IDs, in input order', () => {
   assert.deepEqual(cleanSolutions('web'), []);
   assert.deepEqual(parseSolutions('["server","web","server"]'), ['server', 'web']);
   for (const input of [null, undefined, '{', 'null', '"web"', '{}']) assert.deepEqual(parseSolutions(input), []);
-  assert.equal(cleanSolutions(SOLUTION_CATALOG.map(s => s.id).concat('web')).length, 10);
+  assert.equal(cleanSolutions(SOLUTION_CATALOG.map(s => s.id).concat('web')).length, 11);
 });
 
 test('solution requirements and integrations are unions; required takes precedence', () => {

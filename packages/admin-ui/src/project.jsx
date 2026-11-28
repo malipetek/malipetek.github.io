@@ -420,6 +420,7 @@ function Setup({ project, refresh, host }) {
     <>
       <section className="aw-project__section"><ProjectSolutions project={project} /></section>
       <Guardrails project={project} refresh={refresh} />
+      <WatchmenDigest project={project} refresh={refresh} />
       <People project={project} refresh={refresh} />
       <Code project={project} refresh={refresh} />
       <Hosting project={project} refresh={refresh} />
@@ -496,6 +497,138 @@ function Guardrails({ project, refresh }) {
           Save guardrails
         </Button>
       </div>
+      <Feedback state={state} />
+    </section>
+  );
+}
+
+const firstNumber = (obj, keys) => {
+  for (const key of keys) {
+    const value = obj?.[key];
+    if (Number.isFinite(value)) return value;
+  }
+  return null;
+};
+
+/** One concise line out of a watchmen run result, whatever shape the worker returns. */
+const watchmenRunText = result => {
+  if (!result) return 'Watchmen ran — nothing to report yet.';
+  const areas = firstNumber(result, ['areas', 'areasChecked', 'checkedAreas', 'checked']);
+  const fixes = firstNumber(result, ['proposalsCreated', 'proposals_created', 'proposals', 'proposed', 'fixes']);
+  const parts = [];
+  if (areas != null) parts.push(`Checked ${areas} area${areas === 1 ? '' : 's'}`);
+  if (fixes != null) parts.push(`${fixes} proposed fix${fixes === 1 ? '' : 'es'} created`);
+  if (typeof result.summary === 'string' && result.summary.trim()) parts.push(result.summary.trim());
+  return parts.length ? parts.join(' · ') : 'Watchmen run finished.';
+};
+
+/**
+ * Watchmen & the Friday digest: standing checks that propose small, capped
+ * fixes for approval, plus the weekly plain-English summary. One save writes
+ * both; run, preview and send act immediately — all inline, no dialogs.
+ */
+function WatchmenDigest({ project, refresh }) {
+  const { api, ask } = useAdmin();
+  const [state, write] = useWrite();
+  const config = project.watchmen ?? {};
+  const [enabled, setEnabled] = useState(Boolean(config.enabled));
+  const [reliability, setReliability] = useState(config.reliability !== false);
+  const [conversion, setConversion] = useState(config.conversion !== false);
+  const [operations, setOperations] = useState(config.operations !== false);
+  const [cap, setCap] = useState(String(config.dailyCap ?? 3));
+  const [digestEnabled, setDigestEnabled] = useState(Boolean(project.digestEnabled));
+  const [runNote, setRunNote] = useState(null);
+  const [digest, setDigest] = useState(null);
+  const capNumber = cap.trim() === '' ? NaN : Number(cap);
+  const capValid = Number.isInteger(capNumber) && capNumber >= 1 && capNumber <= 10;
+  const save = () => {
+    if (!capValid) return;
+    void write(async () => {
+      await api('PATCH', pathFor(project), {
+        watchmen: { enabled, reliability, conversion, operations, dailyCap: capNumber },
+        digestEnabled,
+      });
+      void refresh();
+    }, 'Watchmen & digest saved.');
+  };
+  const runNow = () => void write(async () => {
+    const result = await api('POST', `${pathFor(project)}/watchmen/run`);
+    setRunNote(watchmenRunText(result?.result ?? null));
+    void refresh();
+  });
+  const previewDigest = () => void write(async () => {
+    const result = await api('GET', `${pathFor(project)}/digest`);
+    setDigest(result?.digest ?? null);
+  });
+  const sendDigest = () => ask({
+    title: `Send this week's digest for ${project.name} now?`,
+    text: 'The Friday executive digest goes to its recipients immediately, outside the usual Friday cadence.',
+    confirm: 'Send digest',
+    run: () => write(async () => {
+      await api('POST', `${pathFor(project)}/digest/send`, {});
+      void refresh();
+    }, 'Digest sent.'),
+  });
+  const digestText = digest
+    ? [digest.summary, digest.text, digest.markdown].find(value => typeof value === 'string' && value.trim()) ?? null
+    : null;
+  const digestLines = digest && Array.isArray(digest.highlights) ? digest.highlights.filter(line => typeof line === 'string') : [];
+  return (
+    <section className="aw-project__section" id="project-watchmen">
+      <h3>Watchmen &amp; weekly digest</h3>
+      <div className="aw-project__form">
+        <Field label="Standing Watchmen" hint="Scheduled checks that spot broken links, drop-offs and errors, then propose small fixes for your approval.">
+          <label className="aw-check">
+            <input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} />
+            <span>Enable standing Watchmen</span>
+          </label>
+        </Field>
+        <Field label="Watchmen areas" hint="Which checks run when the Watchmen are on.">
+          <label className="aw-check">
+            <input type="checkbox" checked={reliability} onChange={e => setReliability(e.target.checked)} />
+            <span>Reliability — broken links and errors</span>
+          </label>
+          <label className="aw-check">
+            <input type="checkbox" checked={conversion} onChange={e => setConversion(e.target.checked)} />
+            <span>Conversion — journey drop-offs</span>
+          </label>
+          <label className="aw-check">
+            <input type="checkbox" checked={operations} onChange={e => setOperations(e.target.checked)} />
+            <span>Operations — deploy and spend health</span>
+          </label>
+        </Field>
+        <Field
+          label="Daily proposal cap"
+          hint="At most this many proposed fixes a day, each capped with a Work Packet. 1–10."
+          error={capValid ? null : 'Enter a whole number from 1 to 10.'}
+        >
+          <input inputMode="numeric" value={cap} onChange={e => setCap(e.target.value)} />
+        </Field>
+        <Field label="Friday executive digest" hint="A plain-English progress summary every Friday.">
+          <label className="aw-check">
+            <input type="checkbox" checked={digestEnabled} onChange={e => setDigestEnabled(e.target.checked)} />
+            <span>Send the Friday executive digest</span>
+          </label>
+        </Field>
+        {project.lastDigestWeek ? <p className="aw-muted"><Tag>Last digest: {project.lastDigestWeek}</Tag></p> : null}
+      </div>
+      <div className="aw-project__actions">
+        <Button kind="primary" size="sm" busy={state.busy} disabled={!capValid} disabledReason="Enter a whole number from 1 to 10." onClick={save}>
+          Save Watchmen &amp; digest
+        </Button>
+        <Button size="sm" busy={state.busy} onClick={runNow}>Run watchmen now</Button>
+        <Button size="sm" busy={state.busy} onClick={previewDigest}>Preview weekly digest</Button>
+        <Button size="sm" busy={state.busy} onClick={sendDigest}>Send digest now</Button>
+      </div>
+      {runNote ? <p className="aw-project__success" role="status">{runNote}</p> : null}
+      {digest ? (
+        <dl className="aw-project__brief" aria-label="This week's digest preview">
+          {digest.week ? (<><dt>Week</dt><dd>{digest.week}</dd></>) : null}
+          <dt>Digest</dt>
+          <dd>{digestText ?? 'Digest ready for this week.'}</dd>
+          {digestLines.length ? (<><dt>Highlights</dt><dd>{digestLines.join('\n')}</dd></>) : null}
+        </dl>
+      ) : null}
       <Feedback state={state} />
     </section>
   );
