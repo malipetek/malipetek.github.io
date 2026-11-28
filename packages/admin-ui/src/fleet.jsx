@@ -551,6 +551,26 @@ function ClientControls({ c }) {
         </select>
       </div>
       {c.role !== 'admin' ? <FirstPreviewControl c={c} /> : null}
+      {c.role !== 'admin' ? (
+        <Field
+          label="Software Factory (Advanced)"
+          hint="Unlocks house rules, protected areas, spend caps, team reporters, note splitting, watchmen and Friday digests in this client’s portal. Off by default so regular clients keep the simple portal."
+        >
+          <label className="aw-inline">
+            <input
+              type="checkbox"
+              checked={Boolean(c.advanced)}
+              onChange={(e) =>
+                void act(
+                  () => api('PATCH', `/admin/clients/${c.id}`, { advanced: e.target.checked }),
+                  e.target.checked ? 'Software Factory mode enabled for this client.' : 'Returned client to regular portal.',
+                )
+              }
+            />
+            <span>{c.advanced ? 'Enabled — Software Factory controls visible' : 'Off — regular client portal'}</span>
+          </label>
+        </Field>
+      ) : null}
       <InviteControls c={c} />
     </>
   );
@@ -1116,6 +1136,7 @@ function ClientInspector({ c, onClose }) {
         <dt>Translation</dt>
         <dd>{TRANSLATION_LABEL[c.translation ?? 'deepseek'] ?? c.translation}</dd>
         {c.role !== 'admin' ? (<><dt>First preview</dt><dd>{c.first_preview_at ? `used ${ago(c.first_preview_at)} ago` : 'not used yet'}</dd></>) : null}
+        {c.role !== 'admin' ? (<><dt>Portal mode</dt><dd>{c.advanced ? 'Advanced (Software Factory)' : 'Regular'}</dd></>) : null}
         {c.handoff ? (<><dt>Hand-off</dt><dd>{c.handoff}</dd></>) : null}
       </dl>
       <div className="ui-section">

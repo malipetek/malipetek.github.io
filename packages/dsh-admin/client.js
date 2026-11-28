@@ -11298,6 +11298,27 @@ ${SITE_LINK}` : SITE_LINK;
         )
       ] }),
       c.role !== "admin" ? /* @__PURE__ */ jsx(FirstPreviewControl, { c }) : null,
+      c.role !== "admin" ? /* @__PURE__ */ jsx(
+        Field,
+        {
+          label: "Software Factory (Advanced)",
+          hint: "Unlocks house rules, protected areas, spend caps, team reporters, note splitting, watchmen and Friday digests in this client\u2019s portal. Off by default so regular clients keep the simple portal.",
+          children: /* @__PURE__ */ jsxs("label", { className: "aw-inline", children: [
+            /* @__PURE__ */ jsx(
+              "input",
+              {
+                type: "checkbox",
+                checked: Boolean(c.advanced),
+                onChange: (e) => void act(
+                  () => api("PATCH", `/admin/clients/${c.id}`, { advanced: e.target.checked }),
+                  e.target.checked ? "Software Factory mode enabled for this client." : "Returned client to regular portal."
+                )
+              }
+            ),
+            /* @__PURE__ */ jsx("span", { children: c.advanced ? "Enabled \u2014 Software Factory controls visible" : "Off \u2014 regular client portal" })
+          ] })
+        }
+      ) : null,
       /* @__PURE__ */ jsx(InviteControls, { c })
     ] });
   }
@@ -11670,6 +11691,10 @@ ${SITE_LINK}` : SITE_LINK;
         c.role !== "admin" ? /* @__PURE__ */ jsxs(Fragment2, { children: [
           /* @__PURE__ */ jsx("dt", { children: "First preview" }),
           /* @__PURE__ */ jsx("dd", { children: c.first_preview_at ? `used ${ago(c.first_preview_at)} ago` : "not used yet" })
+        ] }) : null,
+        c.role !== "admin" ? /* @__PURE__ */ jsxs(Fragment2, { children: [
+          /* @__PURE__ */ jsx("dt", { children: "Portal mode" }),
+          /* @__PURE__ */ jsx("dd", { children: c.advanced ? "Advanced (Software Factory)" : "Regular" })
         ] }) : null,
         c.handoff ? /* @__PURE__ */ jsxs(Fragment2, { children: [
           /* @__PURE__ */ jsx("dt", { children: "Hand-off" }),

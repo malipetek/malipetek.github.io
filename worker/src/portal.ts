@@ -1391,17 +1391,31 @@ portal.get('/portal/me', async (c) => {
     sitesByProject(env),
     getSettings(env),
     usageByUser(env, user.id),
-    env.DB.prepare('SELECT verified_at, first_preview_at, first_preview_limit_usd FROM users WHERE id = ?')
+    env.DB.prepare('SELECT verified_at, first_preview_at, first_preview_limit_usd, advanced FROM users WHERE id = ?')
       .bind(user.id)
-      .first<{ verified_at: number | null; first_preview_at: number | null; first_preview_limit_usd: number | null }>(),
+      .first<{ verified_at: number | null; first_preview_at: number | null; first_preview_limit_usd: number | null; advanced: number | null }>(),
   ]);
   const account = accountRow ?? null;
+  const advanced = Boolean(account?.advanced);
   // A reporter-only account files proposals and follows the work; it never
   // sees a meter, a budget or a publish button.
   const reporterOnly = user.role !== 'admin' && (await isReporterOnly(env, user.id));
   // The one free first preview: whether this account still has it, and its cap.
   const firstPreviewLimit = limitCentsFor(account?.first_preview_limit_usd ?? null, settings.first_preview_limit_usd);
   const filed = new Map((counts.results ?? []).map((row) => [row.project_id, row.n]));
+
+  // Software Factory mode follows the client or the project's owner so
+  // invited frontline teammates on an advanced client's project still get
+  // the factory experience while regular clients stay on the simple portal.
+  const ownerIds = [...new Set((projects ?? []).map((p) => p.owner_user_id).filter((id): id is string => Boolean(id)))];
+  const advancedOwnerRows = ownerIds.length
+    ? await env.DB.prepare(
+        `SELECT id FROM users WHERE advanced = 1 AND id IN (${ownerIds.map(() => '?').join(',')})`,
+      )
+        .bind(...ownerIds)
+        .all<{ id: string }>()
+    : { results: [] as { id: string }[] };
+  const advancedOwners = new Set((advancedOwnerRows.results ?? []).map((row) => row.id));
 
   // How many times each site has gone live: a building gains a floor per
   // publish, and a rollback takes one away. Older sites published before this
@@ -1431,6 +1445,7 @@ portal.get('/portal/me', async (c) => {
   return reply(c, {
     user,
     access: await accessFor(env, user),
+    advanced,
     reporterOnly,
     canPublish: reporterOnly ? false : settings.clientPublish,
     canConnectAssistant: canUseAssistant(env, user),
@@ -1484,6 +1499,7 @@ portal.get('/portal/me', async (c) => {
         lastDigestWeek: project.last_digest_week ?? null,
         projectRole,
         isOwner: project.owner_user_id === user.id || user.role === 'admin',
+        factoryEnabled: Boolean(advanced || (project.owner_user_id ? advancedOwners.has(project.owner_user_id) : false)),
         site,
         sites: rows.map((row) => siteView(row, settings.sitesDomain)),
         setup: setupFor({
@@ -3798,17 +3814,18 @@ portal.get('/admin/clients', async (c) => {
   const [{ results }, usage] = await Promise.all([
     c.env.DB.prepare(
       `SELECT u.id, u.email, u.name, u.role, u.handoff, u.locale, u.translation, u.created_at,
-              u.verified_at, u.first_preview_at, u.first_preview_limit_usd, u.invited_at, u.invited_by,
+              u.verified_at, u.first_preview_at, u.first_preview_limit_usd, u.invited_at, u.invited_by, u.advanced,
               (SELECT max(expires_at) FROM login_tokens lt
                 WHERE lt.email = u.email AND lt.purpose = 'invite' AND lt.used_at IS NULL) AS invite_expires_at,
               (SELECT group_concat(project_id) FROM user_projects WHERE user_id = u.id) AS project_ids,
               (SELECT count(*) FROM tickets WHERE user_id = u.id) AS ticket_count
          FROM users u ORDER BY u.created_at DESC`,
-    ).all<Record<string, unknown> & { id: string; project_ids: string | null; verified_at: number | null; invited_at: number | null }>(),
+    ).all<Record<string, unknown> & { id: string; project_ids: string | null; verified_at: number | null; invited_at: number | null; advanced: number | null }>(),
     usageByUser(c.env),
   ]);
-  const clients = results.map(({ project_ids, first_preview_limit_usd, invite_expires_at, invited_at, ...rest }) => ({
+  const clients = results.map(({ project_ids, first_preview_limit_usd, invite_expires_at, invited_at, advanced, ...rest }) => ({
     ...rest,
+    advanced: Boolean(advanced),
     projectIds: project_ids ? project_ids.split(',') : [],
     // Dollars, like the setting; null means the account follows the setting.
     firstPreviewLimitUsd: typeof first_preview_limit_usd === 'number' ? first_preview_limit_usd : null,
@@ -4918,6 +4935,7 @@ portal.patch('/admin/clients/:userId', async (c) => {
     translation?: unknown;
     firstPreviewLimitUsd?: unknown;
     grantFirstPreview?: unknown;
+    advanced?: unknown;
   }>(c);
   if (body?.handoff !== undefined && body.handoff !== 'preview' && body.handoff !== 'pull_request') {
     return reply(c, { error: 'bad_handoff' }, 400);
@@ -4939,6 +4957,11 @@ portal.patch('/admin/clients/:userId', async (c) => {
   }
   // Re-grant the account's one first preview.
   if (body?.grantFirstPreview === true) sets.push(['first_preview_at', null]);
+  // Toggle Software Factory (Advanced) mode in this client's portal.
+  if (body?.advanced !== undefined) {
+    if (typeof body.advanced !== 'boolean') return reply(c, { error: 'bad_advanced' }, 400);
+    sets.push(['advanced', body.advanced ? 1 : 0]);
+  }
   if (!sets.length) return reply(c, { error: 'nothing_to_change' }, 400);
   const res = await c.env.DB.prepare(`UPDATE users SET ${sets.map(([k]) => `${k} = ?`).join(', ')} WHERE id = ? AND role = 'client'`)
     .bind(...sets.map(([, v]) => v), c.req.param('userId'))
@@ -4948,6 +4971,7 @@ portal.patch('/admin/clients/:userId', async (c) => {
     ok: true,
     ...(body?.handoff !== undefined ? { handoff: body.handoff } : {}),
     ...(body?.grantFirstPreview === true ? { firstPreviewGranted: true } : {}),
+    ...(body?.advanced !== undefined ? { advanced: body.advanced } : {}),
     ...language,
   });
 });
