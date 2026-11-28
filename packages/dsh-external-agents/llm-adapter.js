@@ -556,14 +556,19 @@ export function chunkForUpdate(update, index = 0) {
       // but saying nothing is what made a long run look stalled: the UI showed
       // "working" with no evidence of it. A line in the reasoning channel is
       // visible, collapses with the agent's thinking, and is inert.
+      // The index is the caller's: a tool line belongs at the point in the run it
+      // happened, in a block of its own. A fixed offset put every tool line into
+      // the same block whatever the agent had said since, which reordered the
+      // run — the agent would say what it was about to do, run the tools, and the
+      // evidence landed in the thinking that preceded its own sentence.
       return typeof update.title === 'string' && update.title.trim().length > 0
-        ? { type: 'reasoning-delta', index: index + 2, text: `\n→ ${update.title.trim()}\n` }
+        ? { type: 'reasoning-delta', index, text: `\n→ ${update.title.trim()}\n` }
         : null;
     case 'tool_call_update':
       // Success is silent — a run of nine `shell → completed` lines says nothing
       // a reader wants. A failure is the one outcome worth surfacing.
       return update.status === 'failed'
-        ? { type: 'reasoning-delta', index: index + 2, text: '→ failed\n' }
+        ? { type: 'reasoning-delta', index, text: '→ failed\n' }
         : null;
     default:
       return null;
@@ -1017,6 +1022,8 @@ export class AcpModelAdapter {
     const onUpdate = (update) => {
       updateCount += 1;
       if (update?.sessionUpdate === 'tool_call') {
+        // The step is over: both the tool line and whatever the agent says next
+        // start new blocks, in the order they happened.
         stepBreak = true;
         const title = typeof update.title === 'string' ? update.title.trim() : '';
         if (title.length > 0) {
@@ -1025,9 +1032,19 @@ export class AcpModelAdapter {
           if (notes.tools.length > 20) notes.tools.shift();
           const status = noteStatus();
           if (status !== null) queue.push(status);
+          // Its own block, so the run reads in the order it happened.
+          queue.push(chunkForUpdate(update, freshBlock('reasoning')));
         }
         if (title.length > 0 && title === lastToolTitle) return;
         lastToolTitle = title;
+        return;
+      }
+      if (update?.sessionUpdate === 'tool_call_update' && update.status === 'failed') {
+        // A failure belongs on the tool line it refers to, not in the prose that
+        // follows it.
+        const chunk = chunkForUpdate(update, indexFor('reasoning'));
+        if (chunk !== null) queue.push(chunk);
+        return;
       }
       const reasoning = update?.sessionUpdate === 'agent_thought_chunk';
       const kind = reasoning ? 'reasoning' : 'text';

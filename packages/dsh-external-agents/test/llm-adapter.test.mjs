@@ -756,9 +756,15 @@ test('each step of the agent\u2019s own loop gets its own block', async () => {
     }
 
     const textIndexes = chunks.filter((chunk) => chunk.type === 'text-delta').map((chunk) => chunk.index);
-    assert.deepEqual([...new Set(textIndexes)].sort(), [0, 2], 'the words before and after the tool call are separate blocks');
+    assert.deepEqual([...new Set(textIndexes)].sort(), [0, 3], 'the words before and after the tool call are separate blocks');
+    // The tool line sits between them, in a block of its own: a fixed offset used
+    // to put it back inside the thinking that preceded the agent's own sentence.
+    const toolLine = chunks.find((chunk) => chunk.type === 'reasoning-delta' && chunk.text.includes('Write file'));
+    assert.equal(toolLine?.index, 2, 'the tool line has its own block');
+    const afterTool = chunks.findIndex((chunk) => chunk.type === 'text-delta' && chunk.index === 3);
+    assert.ok(afterTool > chunks.indexOf(toolLine), 'and it is before the words that follow it');
     const starts = chunks.filter((chunk) => chunk.type === 'block-start');
-    assert.deepEqual(starts.map((chunk) => chunk.blockType), ['text'], 'one new block starts, for text');
+    assert.deepEqual(starts.map((chunk) => chunk.blockType), ['reasoning', 'text'], 'a block each for the tool line and the next words');
     assert.ok(!chunks.some((chunk) => chunk.type === 'tool-call-delta'), 'and the tools are still never offered to the harness');
     // Order matters: the boundary must arrive before the words it introduces.
     assert.ok(chunks.indexOf(starts[0]) < chunks.findIndex((chunk) => chunk.type === 'text-delta' && chunk.text.includes('world')));
