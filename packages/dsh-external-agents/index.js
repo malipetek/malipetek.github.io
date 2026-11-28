@@ -1344,7 +1344,10 @@ export class AgentRegistry {
         ...agent,
         maxTranscript: settings.maxTranscript,
         catalogueTimeoutMs: settings.catalogueTimeoutMs,
-        idleTimeoutMs: settings.idleTimeoutMs,
+        // Per-agent wins: an agent that thinks and runs long commands needs more
+        // silence than a chatty one, and one timeout for every vendor makes the
+        // slow ones look broken.
+        idleTimeoutMs: Number.isFinite(agent.idleTimeoutMs) ? agent.idleTimeoutMs : settings.idleTimeoutMs,
         logger,
         // One store per agent: the ids are the agent's own, and combining them
         // would let one agent's id be offered to another.
@@ -1545,6 +1548,11 @@ export function resolveAgents(config) {
         env: agent.env ?? {},
         cwd: agent.cwd,
         timeoutMs: agent.timeoutMs,
+        // How long the agent may stay silent before the turn is cancelled. The
+        // profile default is five minutes, which a reasoning model can exceed
+        // while it is thinking or running one long command — the turn was then
+        // cancelled and retried, and from outside that reads as "it timed out".
+        idleTimeoutMs: Number.isFinite(agent.idleTimeoutMs) ? agent.idleTimeoutMs : undefined,
         approval: agent.approval,
         // The LLM provider route this agent is exposed under, which is what the
         // composer's picker groups by.

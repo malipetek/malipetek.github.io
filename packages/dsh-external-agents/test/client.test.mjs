@@ -342,3 +342,22 @@ test('a tool installed off PATH resolves the way the app launches it', () => {
     process.env.HOME = beforeHome;
   }
 });
+
+test('an agent can be given more patience than the profile default', () => {
+  // Five quiet minutes cancelled a reasoning model mid-thought, and the harness
+  // then retried the same message — which reads as "the connector times out".
+  const agents = resolveAgents({
+    agents: [
+      { id: 'chatty', command: 'true' },
+      { id: 'thinker', command: 'true', idleTimeoutMs: 900000 },
+    ],
+  });
+  const byId = Object.fromEntries(agents.map((agent) => [agent.id, agent]));
+  assert.equal(byId.thinker.idleTimeoutMs, 900000, 'the agent keeps its own budget');
+  assert.equal(byId.chatty.idleTimeoutMs, undefined, 'and the profile default still applies to the rest');
+
+  const patient = new AcpConnection({
+    id: 'thinker', command: 'true', args: [], env: {}, cwd: scratch, idleTimeoutMs: 900000,
+  });
+  assert.equal(patient.idleTimeoutMs, 900000, 'the connection honours it');
+});
