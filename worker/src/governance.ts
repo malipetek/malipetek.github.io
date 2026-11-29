@@ -101,7 +101,9 @@ export async function evaluateClassificationPolicy(
     .bind(input.tenantId, ...normalized)
     .all<{ label: string; block_external_write: number; require_approval_on_egress: number }>();
 
-  for (const row of res.results ?? []) {
+  const rows = res.results ?? [];
+  // Strictest rule wins deterministically: hard block beats require-approval regardless of row order.
+  for (const row of rows) {
     if (row.block_external_write === 1 && !input.hasApproval) {
       return {
         allowed: false,
@@ -109,6 +111,8 @@ export async function evaluateClassificationPolicy(
         blockedLabel: row.label,
       };
     }
+  }
+  for (const row of rows) {
     if (row.require_approval_on_egress === 1 && !input.hasApproval) {
       return {
         allowed: false,
@@ -261,5 +265,90 @@ export function enforceContextTaint(
     grants: [...activeGrants, ...denyExternalWrites],
     stripped: true,
     matchedLabels,
+  };
+}
+
+/* ==================== D6: Outbound Judge Verifier ==================== */
+
+const OUTBOUND_SECRET_RE =
+  /(?:v1\.[A-Za-z0-9+/=]{12,}\.|v2\.[a-zA-Z0-9_-]{1,32}\.|(?:ntk|rtk|cat)_[A-Za-z0-9_-]{16,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|Bearer\s+[A-Za-z0-9._-]{20,})/;
+const UNRESOLVED_TEMPLATE_RE = /\{\{\s*[a-zA-Z0-9_.-]+\s*\}\}/;
+
+export interface OutboundJudgeResult {
+  pass: boolean;
+  evidence: string;
+  cost: number;
+  reasons: string[];
+}
+
+/**
+ * D6 / P9 Outbound Judge Verifier for external writes and client-facing messages.
+ * Deterministic secret & placeholder checks always run first; optional model judge
+ * runs only if deterministic checks pass.
+ */
+export async function evaluateOutboundJudge(input: {
+  operation: string;
+  resource: string;
+  payload: unknown;
+  blockedPatterns?: string[];
+  modelJudge?: (ctx: {
+    operation: string;
+    resource: string;
+    serialized: string;
+  }) => Promise<{ pass: boolean; reason?: string; costCents?: number }>;
+}): Promise<OutboundJudgeResult> {
+  const serialized = typeof input.payload === 'string' ? input.payload : JSON.stringify(input.payload ?? {});
+  const reasons: string[] = [];
+
+  if (OUTBOUND_SECRET_RE.test(serialized)) {
+    reasons.push('secret_pattern_detected');
+  }
+  if (UNRESOLVED_TEMPLATE_RE.test(serialized)) {
+    reasons.push('unresolved_template_placeholder');
+  }
+  for (const pat of input.blockedPatterns ?? []) {
+    if (pat && serialized.toLowerCase().includes(pat.toLowerCase())) {
+      reasons.push(`blocked_phrase:${pat}`);
+    }
+  }
+
+  if (reasons.length > 0) {
+    return {
+      pass: false,
+      evidence: `Deterministic outbound judge rejected ${input.operation} -> ${input.resource}: ${reasons.join(', ')}`,
+      cost: 0,
+      reasons,
+    };
+  }
+
+  if (input.modelJudge) {
+    const verdict = await input.modelJudge({
+      operation: input.operation,
+      resource: input.resource,
+      serialized: serialized.slice(0, 8000),
+    });
+    const cost = verdict.costCents ?? 0;
+    if (!verdict.pass) {
+      const reason = verdict.reason || 'model_judge_rejected';
+      return {
+        pass: false,
+        evidence: `Model outbound judge rejected ${input.operation}: ${reason}`,
+        cost,
+        reasons: [reason],
+      };
+    }
+    return {
+      pass: true,
+      evidence: `Deterministic + model outbound judge passed for ${input.operation}`,
+      cost,
+      reasons: [],
+    };
+  }
+
+  return {
+    pass: true,
+    evidence: `Deterministic outbound judge passed for ${input.operation}`,
+    cost: 0,
+    reasons: [],
   };
 }

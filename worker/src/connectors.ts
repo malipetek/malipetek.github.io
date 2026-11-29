@@ -28,6 +28,7 @@ import { sealSecret, openSecret } from './vault.ts';
 import { evaluateGrants, type GrantRule, type PrincipalType } from './grants.ts';
 import { evaluateBudget, recordMeterEvent } from './meter.ts';
 import { appendJournal, type JournalActorType } from './changePolicy.ts';
+import { evaluateClassificationPolicy, evaluateOutboundJudge } from './governance.ts';
 
 /* ================================ C4: brokers ================================ */
 
@@ -397,7 +398,16 @@ export async function invokeConnectorOperation(
     principalId: string;
     callerGrants: GrantRule[];
     preApproved?: boolean;
+    approvedByHuman?: boolean;
     writeMode?: WriteMode;
+    observedClassifications?: string[];
+    outboundJudgeBlockedPatterns?: string[];
+    outboundModelJudge?: (ctx: {
+      operation: string;
+      resource: string;
+      serialized: string;
+    }) => Promise<{ pass: boolean; reason?: string; costCents?: number }>;
+    disableOutboundJudge?: boolean;
     workflowInstanceId?: string;
     fetchImpl?: ConnectorFetchImpl;
     brokerRegistry?: BrokerRegistry;
@@ -456,8 +466,44 @@ export async function invokeConnectorOperation(
   });
   const url = validateOutboundUrl(baseUrl.replace(/\/+$/, '') + (path.startsWith('/') ? path : `/${path}`), definition.allowedHosts ?? []);
 
+  // D6 — outbound judge verifier runs by default on external writes to block
+  // leaked secrets, unresolved template placeholders, and policy violations.
+  if (op.effect === 'write-external' && !input.disableOutboundJudge) {
+    const verdict = await evaluateOutboundJudge({
+      operation: `${connector.slug}:${op.name}`,
+      resource: input.resource,
+      payload: input.body ?? input.params ?? {},
+      blockedPatterns: input.outboundJudgeBlockedPatterns,
+      modelJudge: input.outboundModelJudge,
+    });
+    if (!verdict.pass) {
+      return { status: 'blocked', reason: `outbound_judge:${verdict.reasons.join(',')}` };
+    }
+  }
+
+  // D3 — deterministic data classification policy enforcement at egress boundary.
+  let effectivePreApproved = Boolean(input.preApproved);
+  if (op.effect === 'write-external') {
+    const labels = [...(op.classifications ?? []), ...(input.observedClassifications ?? [])];
+    if (labels.length > 0) {
+      const cls = await evaluateClassificationPolicy(env, {
+        tenantId: input.tenantId,
+        labels,
+        effect: 'write-external',
+        hasApproval: Boolean(input.approvedByHuman),
+      });
+      if (!cls.allowed) {
+        if (cls.reason?.startsWith('classification_blocked:')) {
+          return { status: 'blocked', reason: cls.reason };
+        }
+        // classification_requires_approval downgrades preApproved into queued approval.
+        effectivePreApproved = false;
+      }
+    }
+  }
+
   // C5 — external writes are mediated: preview, queue, or execute post-approval.
-  if (op.effect === 'write-external' && !input.preApproved) {
+  if (op.effect === 'write-external' && !effectivePreApproved) {
     if (input.writeMode === 'dry_run') {
       return { status: 'dry_run', preview: { method: op.method, url: url.toString(), body: input.body ?? null } };
     }
@@ -645,6 +691,7 @@ export async function approveAndExecuteQueuedWrite(
       principalId: row.principal_id,
       callerGrants: (payload.callerGrants as GrantRule[]) ?? [],
       preApproved: true,
+      approvedByHuman: true,
       workflowInstanceId: row.workflow_instance_id ?? undefined,
       fetchImpl: input.fetchImpl,
       brokerRegistry: input.brokerRegistry,
