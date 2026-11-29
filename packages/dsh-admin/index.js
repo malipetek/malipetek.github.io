@@ -1204,6 +1204,13 @@ const publishSite = (config, projectId) =>
 const cancelRun = (config, runId) =>
   request(config, `/admin/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST' });
 
+const factoryOpsHealth = (config) => request(config, '/factory/ops/health');
+const runFactoryChassisCanary = (config, targetChassisVersion = 'latest', sampleLimit = 10) =>
+  request(config, '/factory/ops/chassis-canary', {
+    method: 'POST',
+    body: { targetChassisVersion, sampleLimit },
+  });
+
 const setDraining = (config, nodeId, draining) =>
   request(config, `/admin/nodes/${encodeURIComponent(nodeId)}`, { method: 'PATCH', body: { draining } });
 
@@ -2947,6 +2954,7 @@ export function apply(ctx) {
           'Action "file_task" files a system task on one of Ali\'s projects (title, brief, slug; optional priority, requires such as ["os:macos"], executor claude|opencode|dsh|devin). Filing approves it, so only file what Ali asked for.',
           'Action "route" changes priority, requires or executor on an item; client items only ever run on claude.',
           'Action "cancel" stops a running run (it goes to review). "drain"/"undrain" stop or resume a node taking new work. "node_control" starts, stops or restarts this machine\'s node.',
+          'Action "factory_health" reads the cross-tenant Software Factory ops health view (failing automations, unhealthy connectors, open breakers, dead-letter events). "factory_canary" runs the staged chassis rollout canary check across representative Portal Apps.',
         ].join(' '),
         parameters: {
           type: 'object',
@@ -2955,7 +2963,7 @@ export function apply(ctx) {
           properties: {
             action: {
               type: 'string',
-              enum: ['queue', 'nodes', 'local', 'file_task', 'route', 'cancel', 'drain', 'undrain', 'node_control'],
+              enum: ['queue', 'nodes', 'local', 'file_task', 'route', 'cancel', 'drain', 'undrain', 'node_control', 'factory_health', 'factory_canary'],
             },
             title: { type: 'string', description: 'For file_task.' },
             brief: { type: 'string', description: 'For file_task: what to do. Trusted, so write it as Ali would.' },
@@ -2968,6 +2976,8 @@ export function apply(ctx) {
             runId: { type: 'number', description: 'For cancel.' },
             nodeId: { type: 'string', description: 'For drain and undrain.' },
             verb: { type: 'string', enum: ['start', 'stop', 'restart', 'install'], description: 'For node_control.' },
+            targetChassisVersion: { type: 'string', description: 'For factory_canary: target chassis version tag (default "latest").' },
+            sampleLimit: { type: 'integer', description: 'For factory_canary: max representative Portal Apps to probe (default 10).' },
           },
         },
         output: {
@@ -3044,6 +3054,33 @@ export function apply(ctx) {
             }
             case 'node_control':
               return { message: await controlLocalNode(args.verb) };
+            case 'factory_health': {
+              const health = await factoryOpsHealth(config);
+              const alerts =
+                (health.failingAutomations?.length ?? 0) +
+                (health.unhealthyConnectors?.length ?? 0) +
+                (health.openBreakers?.length ?? 0) +
+                (health.deadLetterEvents?.length ?? 0);
+              return {
+                message: [
+                  `Factory ops health: ${alerts === 0 ? 'all clear' : `${alerts} alert(s)`}`,
+                  `Failing automations: ${health.failingAutomations?.length ?? 0} · Unhealthy connectors: ${health.unhealthyConnectors?.length ?? 0} · Open breakers: ${health.openBreakers?.length ?? 0} · Dead-letter events: ${health.deadLetterEvents?.length ?? 0}`,
+                  `Review queue: ${health.reviewQueue?.ticketsInReview ?? 0} tickets · ${health.reviewQueue?.pendingWrites ?? 0} queued writes · ${health.reviewQueue?.pausedAutomations ?? 0} paused automations`,
+                ].join('\n'),
+              };
+            }
+            case 'factory_canary': {
+              const report = await runFactoryChassisCanary(
+                config,
+                typeof args.targetChassisVersion === 'string' && args.targetChassisVersion.trim()
+                  ? args.targetChassisVersion.trim()
+                  : 'latest',
+                typeof args.sampleLimit === 'number' ? args.sampleLimit : 10,
+              );
+              return {
+                message: `Chassis canary (${report.targetChassisVersion}): ${report.pass ? 'PASS' : 'FAIL'} — checked ${report.checkedCount} representative app(s), ${report.failures?.length ?? 0} failure(s).`,
+              };
+            }
             default:
               throw new Error(`Unknown action "${args.action}".`);
           }
