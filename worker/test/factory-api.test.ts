@@ -159,11 +159,59 @@ test('factoryApi signed webhook ingress verifies vault-sealed HMAC secret', asyn
   const sig = await hmacHex('whsec_test_123', payload);
   const ok = await factoryApi.request(
     '/factory/ingress/webhook/hook-ten-a',
-    { method: 'POST', headers: { 'x-signature-256': sig }, body: payload },
+    { method: 'POST', headers: { 'x-signature-256': sig, 'x-delivery-id': 'deliv-1' }, body: payload },
     env,
   );
   assert.equal(ok.status, 200);
   const body = (await ok.json()) as any;
   assert.equal(body.tenantId, 'ten_a');
   assert.equal(body.trustTier, 'untrusted');
+  assert.ok(body.eventId);
+  assert.equal(body.duplicate, false);
+
+  // Replaying the same delivery ID deduplicates cleanly.
+  const dup = await factoryApi.request(
+    '/factory/ingress/webhook/hook-ten-a',
+    { method: 'POST', headers: { 'x-signature-256': sig, 'x-delivery-id': 'deliv-1' }, body: payload },
+    env,
+  );
+  assert.equal(((await dup.json()) as any).duplicate, true);
+});
+
+test('factoryApi Phase 3: template instantiation, event dispatch, approval pause/resume & model pin', async () => {
+  const { req } = await fixture();
+
+  const tpl = await req('POST', '/factory/tenants/ten_a/automations/from-template', 'tok-a', {
+    projectId: 'proj-a',
+    templateSlug: 'periodic-digest',
+  });
+  assert.equal(tpl.status, 201);
+
+  const pub = await req('POST', '/factory/tenants/ten_a/events', 'tok-a', {
+    projectId: 'proj-a',
+    source: 'schedule',
+    eventType: 'digest.due',
+    dispatch: true,
+    payload: { week: '2026-W48' },
+  });
+  assert.equal(pub.status, 201);
+  const pubBody = (await pub.json()) as any;
+  assert.equal(pubBody.runs.length, 1);
+  assert.equal(pubBody.runs[0].status, 'waiting_approval');
+
+  const resumed = await req('POST', `/factory/tenants/ten_a/automation-runs/${pubBody.runs[0].runId}/resume`, 'tok-a', {
+    approved: true,
+    note: 'Looks good',
+  });
+  assert.equal(resumed.status, 200);
+  assert.equal(((await resumed.json()) as any).status, 'completed');
+
+  const pin = await req('POST', '/factory/tenants/ten_a/model-pins', 'tok-a', {
+    scopeType: 'tenant',
+    scopeId: 'ten_a',
+    stepType: 'extract',
+    provider: 'openrouter',
+    model: 'anthropic/claude-sonnet-4.5',
+  });
+  assert.equal(pin.status, 201);
 });

@@ -39,21 +39,50 @@ import {
   type ConnectorAuthKind,
   type ConnectorDefinition,
 } from './connectors.ts';
+import { pinModel, publishEvent, type EventSource, type ModelStepType, type PinScopeType } from './eventBus.ts';
+import {
+  createAutomation,
+  executeAutomationRun,
+  findMatchingAutomations,
+  instantiateAutomationTemplate,
+  listAutomations,
+  resumeAutomationRun,
+  type AutomationDag,
+} from './automations.ts';
 
 type FactoryUser = { id: string; email: string; role: string };
 type FactoryEnv = HonoEnv & { Variables: { factoryUser: FactoryUser } };
 
 export const factoryApi = new Hono<FactoryEnv>();
 
-/** Public generic ingress: signed inbound webhook (C3). Verified by vault-sealed HMAC secret. */
+/** Public generic ingress: signed inbound webhook (C3 -> P6 Event Bus). Verified by vault-sealed HMAC secret. */
 factoryApi.post('/factory/ingress/webhook/:slug', async (c) => {
   const slug = c.req.param('slug');
   const rawBody = await c.req.text();
   const sig = c.req.header('x-signature-256') ?? c.req.header('x-hub-signature-256') ?? '';
   const verified = await verifyWebhookIngress(c.env, { slug, rawBody, signatureHeader: sig });
   if (!verified.ok || !verified.endpoint) return c.json({ error: 'invalid_signature' }, 401);
+  let parsedPayload: Record<string, unknown> = { raw: rawBody };
+  try {
+    const obj = JSON.parse(rawBody);
+    if (obj && typeof obj === 'object' && !Array.isArray(obj)) parsedPayload = obj as Record<string, unknown>;
+  } catch {
+    /* keep raw payload */
+  }
+  const deliveryId = c.req.header('x-delivery-id') || c.req.header('x-request-id') || null;
+  const published = await publishEvent(c.env, {
+    tenantId: verified.endpoint.tenantId,
+    projectId: verified.endpoint.projectId ?? undefined,
+    source: 'webhook',
+    eventType: verified.endpoint.targetOperation || 'webhook.received',
+    trustTier: 'untrusted',
+    idempotencyKey: deliveryId ? `wh:${slug}:${deliveryId}` : undefined,
+    payload: parsedPayload,
+  });
   return c.json({
     ok: true,
+    eventId: published.event.id,
+    duplicate: published.duplicate,
     tenantId: verified.endpoint.tenantId,
     projectId: verified.endpoint.projectId,
     targetArtifactId: verified.endpoint.targetArtifactId,
@@ -407,4 +436,174 @@ factoryApi.get('/factory/tenants/:tenantId/journal/:entityType/:entityId', async
     c.req.param('entityId'),
   );
   return c.json({ entries });
+});
+
+/* ==================== P5/P6/H2: Events, Automations & Model Pins ==================== */
+
+factoryApi.post('/factory/tenants/:tenantId/events', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'event:publish', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as {
+    projectId?: string;
+    source?: EventSource;
+    eventType?: string;
+    idempotencyKey?: string;
+    payload?: Record<string, unknown>;
+    dispatch?: boolean;
+  } | null;
+  if (!body?.source || !body.eventType) return c.json({ error: 'bad_request' }, 400);
+  try {
+    const published = await publishEvent(c.env, {
+      tenantId,
+      projectId: body.projectId,
+      source: body.source,
+      eventType: body.eventType,
+      idempotencyKey: body.idempotencyKey,
+      payload: body.payload,
+    });
+    const runs: Array<{ automationId: string; runId: string; status: string }> = [];
+    if (body.dispatch && !published.duplicate) {
+      const matched = await findMatchingAutomations(c.env, tenantId, published.event.source, published.event.eventType);
+      for (const auto of matched) {
+        const out = await executeAutomationRun(c.env, {
+          tenantId,
+          automationId: auto.id,
+          event: {
+            id: published.event.id,
+            tenantId,
+            projectId: published.event.projectId,
+            source: published.event.source,
+            eventType: published.event.eventType,
+            trustTier: published.event.trustTier,
+            payload: published.event.payload,
+          },
+        });
+        runs.push({ automationId: auto.id, runId: out.runId, status: out.status });
+      }
+    }
+    return c.json({ event: published.event, duplicate: published.duplicate, runs }, 201);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'event_error') }, 400);
+  }
+});
+
+factoryApi.get('/factory/tenants/:tenantId/automations', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'automation:read', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const automations = await listAutomations(c.env, tenantId, c.req.query('projectId') || undefined);
+  return c.json({ automations });
+});
+
+factoryApi.post('/factory/tenants/:tenantId/automations', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'automation:write', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as {
+    projectId?: string;
+    slug?: string;
+    name?: string;
+    triggerSource?: string;
+    triggerEventType?: string;
+    scheduleCron?: string;
+    dag?: AutomationDag;
+  } | null;
+  if (!body?.slug || !body.name || !body.triggerSource || !body.triggerEventType || !body.dag) {
+    return c.json({ error: 'bad_request' }, 400);
+  }
+  try {
+    const automation = await createAutomation(c.env, {
+      tenantId,
+      projectId: body.projectId,
+      slug: body.slug,
+      name: body.name,
+      triggerSource: body.triggerSource,
+      triggerEventType: body.triggerEventType,
+      scheduleCron: body.scheduleCron,
+      dag: body.dag,
+      createdBy: c.get('factoryUser').id,
+    });
+    return c.json({ automation }, 201);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'automation_error') }, 400);
+  }
+});
+
+factoryApi.post('/factory/tenants/:tenantId/automations/from-template', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'automation:write', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as {
+    projectId?: string;
+    templateSlug?: string;
+    slug?: string;
+    name?: string;
+    scheduleCron?: string | null;
+  } | null;
+  if (!body?.templateSlug) return c.json({ error: 'template_slug_required' }, 400);
+  try {
+    const automation = await instantiateAutomationTemplate(c.env, {
+      tenantId,
+      projectId: body.projectId,
+      templateSlug: body.templateSlug,
+      slug: body.slug,
+      name: body.name,
+      scheduleCron: body.scheduleCron,
+      createdBy: c.get('factoryUser').id,
+    });
+    return c.json({ automation }, 201);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'template_error') }, 400);
+  }
+});
+
+factoryApi.post('/factory/tenants/:tenantId/automation-runs/:runId/resume', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const runId = c.req.param('runId');
+  const check = await requireGrant(c, tenantId, 'automation:approve', `automation_run:${runId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as { approved?: boolean; note?: string } | null;
+  if (typeof body?.approved !== 'boolean') return c.json({ error: 'approved_boolean_required' }, 400);
+  try {
+    const outcome = await resumeAutomationRun(c.env, {
+      tenantId,
+      runId,
+      approved: body.approved,
+      actorId: c.get('factoryUser').id,
+      note: body.note,
+    });
+    return c.json(outcome);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'resume_error') }, 400);
+  }
+});
+
+factoryApi.post('/factory/tenants/:tenantId/model-pins', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'model:pin', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as {
+    scopeType?: PinScopeType;
+    scopeId?: string;
+    stepType?: ModelStepType | '*';
+    provider?: string;
+    model?: string;
+  } | null;
+  if (!body?.scopeType || !body.scopeId || !body.provider || !body.model) {
+    return c.json({ error: 'bad_request' }, 400);
+  }
+  try {
+    const out = await pinModel(c.env, {
+      scopeType: body.scopeType,
+      scopeId: body.scopeId,
+      stepType: body.stepType,
+      provider: body.provider,
+      model: body.model,
+      createdBy: c.get('factoryUser').id,
+    });
+    return c.json(out, 201);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'pin_error') }, 400);
+  }
 });
