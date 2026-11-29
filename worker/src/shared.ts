@@ -89,6 +89,8 @@ export interface Env {
   RUNNER_TOKEN?: string;
   /** Var. Set to "1" once all fleet nodes use per-node tokens to disable legacy RUNNER_TOKEN auth. */
   DISABLE_LEGACY_RUNNER_TOKEN?: string;
+  /** Var. Set to "1" to enforce B7 credential isolation on GET /node/runs/:runId/credentials unless runner holds an explicit node:credentials:read grant. */
+  DENY_UNTRUSTED_NODE_CREDENTIALS?: string;
   /** R2 — ticket attachments (src/files.ts). Unbound = uploads are refused. */
   FILES?: R2Bucket;
   /** R2 — hosted site deploys (src/sites.ts). Unbound = no site setup or deploys. */

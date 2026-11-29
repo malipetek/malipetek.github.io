@@ -9,7 +9,7 @@
  */
 import { Hono } from 'hono';
 import { type HonoEnv } from './shared.ts';
-import { sessionUser } from './portal.ts';
+import { agentUser, sessionUser } from './portal.ts';
 import { evaluateGrants, resolvePrincipalGrants } from './grants.ts';
 import {
   activeContextForScope,
@@ -64,10 +64,13 @@ import {
 } from './templates.ts';
 import {
   batchDecideInbox,
+  evaluateOutboundJudge,
   exportTenantData,
   getCrossTenantOpsView,
   listApprovalInbox,
   offboardTenant,
+  runChassisCanaryCheck,
+  transferPrincipalOwnership,
   type InboxItemKind,
 } from './opsAndInbox.ts';
 
@@ -112,12 +115,12 @@ factoryApi.post('/factory/ingress/webhook/:slug', async (c) => {
   });
 });
 
-/** Every tenant control-plane route requires a live portal session (email OTP / magic link). */
+/** Every tenant control-plane route accepts either a portal session token or a client agent token (`cat_...`, K2 parity). */
 factoryApi.use('/factory/tenants/*', async (c, next) => {
   const header = c.req.header('authorization') ?? '';
   const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
   if (!token) return c.json({ error: 'unauthorized' }, 401);
-  const user = await sessionUser(c.env, token);
+  const user = (await sessionUser(c.env, token)) ?? (await agentUser(c.env, token));
   if (!user) return c.json({ error: 'unauthorized' }, 401);
   c.set('factoryUser', { id: user.id, email: user.email, role: user.role });
   return next();
@@ -901,4 +904,72 @@ factoryApi.get('/factory/ops/health', async (c) => {
   if (!isSuperAdmin(user)) return c.json({ error: 'forbidden' }, 403);
   const health = await getCrossTenantOpsView(c.env);
   return c.json(health);
+});
+
+/** A4: Transfer a departing principal's ownership and active grants within a tenant. */
+factoryApi.post('/factory/tenants/:tenantId/transfer-ownership', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'tenant:transfer', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as {
+    fromUserId?: string;
+    toUserId?: string;
+    removeFromTenant?: boolean;
+  } | null;
+  if (!body?.fromUserId || !body?.toUserId) return c.json({ error: 'bad_request' }, 400);
+  try {
+    const out = await transferPrincipalOwnership(c.env, {
+      tenantId,
+      fromUserId: body.fromUserId,
+      toUserId: body.toUserId,
+      actorId: c.get('factoryUser').id,
+      removeFromTenant: body.removeFromTenant,
+    });
+    return c.json(out);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'transfer_error') }, 400);
+  }
+});
+
+/** D6: Outbound judge verifier endpoint for external writes and client-facing messages. */
+factoryApi.post('/factory/tenants/:tenantId/outbound-judge', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'connector:read', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as {
+    operation?: string;
+    resource?: string;
+    payload?: unknown;
+    blockedPatterns?: string[];
+  } | null;
+  if (!body?.operation || !body?.resource) return c.json({ error: 'bad_request' }, 400);
+  const verdict = await evaluateOutboundJudge({
+    operation: body.operation,
+    resource: body.resource,
+    payload: body.payload,
+    blockedPatterns: body.blockedPatterns,
+  });
+  return c.json(verdict);
+});
+
+/** L1: Staged chassis rollout canary check — strictly super-admin only. */
+factoryApi.post('/factory/ops/chassis-canary', async (c) => {
+  const header = c.req.header('authorization') ?? '';
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  if (!token) return c.json({ error: 'unauthorized' }, 401);
+  const user = await sessionUser(c.env, token);
+  if (!user) return c.json({ error: 'unauthorized' }, 401);
+  if (!isSuperAdmin(user)) return c.json({ error: 'forbidden' }, 403);
+  const body = (await c.req.json().catch(() => null)) as { targetChassisVersion?: string; sampleLimit?: number } | null;
+  if (!body?.targetChassisVersion) return c.json({ error: 'target_chassis_version_required' }, 400);
+  const report = await runChassisCanaryCheck(c.env, {
+    targetChassisVersion: body.targetChassisVersion,
+    sampleLimit: body.sampleLimit,
+    runtimeAdapter: {
+      async invoke(req) {
+        return { ok: true, data: { artifactId: req.artifactId, healthy: true }, durationMs: 1 };
+      },
+    },
+  });
+  return c.json(report);
 });

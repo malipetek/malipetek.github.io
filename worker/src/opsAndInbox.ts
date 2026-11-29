@@ -7,6 +7,8 @@ import { approveAndExecuteQueuedWrite, rejectQueuedWrite } from './connectors.ts
 import { resumeAutomationRun } from './automations.ts';
 import { checkContextConflicts, promoteContext, retireContext } from './context.ts';
 import { decideTemplateUpdate } from './templates.ts';
+import { appendJournal } from './changePolicy.ts';
+import type { AppRuntimeAdapter } from './portalApps.ts';
 
 /* ==================== K3: Unified Approval Inbox ==================== */
 
@@ -382,5 +384,288 @@ export async function getCrossTenantOpsView(env: Pick<Env, 'DB'>) {
       pendingWrites: pendingReviews?.pending_writes ?? 0,
       pausedAutomations: pendingReviews?.paused_automations ?? 0,
     },
+  };
+}
+
+/* ==================== A4: Principal Ownership Transfer ==================== */
+
+/**
+ * Cleanly transfer a departing principal's tenant ownership, project ownership,
+ * active human grants, and resource attribution to a designated target principal (A4).
+ */
+export async function transferPrincipalOwnership(
+  env: Pick<Env, 'DB'>,
+  input: {
+    tenantId: string;
+    fromUserId: string;
+    toUserId: string;
+    actorId: string;
+    removeFromTenant?: boolean;
+  },
+): Promise<{
+  transferredProjects: number;
+  transferredGrants: number;
+  transferredTenantOwner: boolean;
+  removedMembership: boolean;
+}> {
+  if (!input.fromUserId || !input.toUserId || input.fromUserId === input.toUserId) {
+    throw new Error('invalid_transfer_principals');
+  }
+  const targetUser = await env.DB.prepare(`SELECT id FROM users WHERE id = ?`)
+    .bind(input.toUserId)
+    .first<{ id: string }>();
+  if (!targetUser) throw new Error('target_user_not_found');
+
+  const fromMembership = await env.DB.prepare(
+    `SELECT role_id FROM tenant_memberships WHERE tenant_id = ? AND user_id = ?`,
+  )
+    .bind(input.tenantId, input.fromUserId)
+    .first<{ role_id: string }>();
+  const toMembership = await env.DB.prepare(
+    `SELECT role_id FROM tenant_memberships WHERE tenant_id = ? AND user_id = ?`,
+  )
+    .bind(input.tenantId, input.toUserId)
+    .first<{ role_id: string }>();
+  if (!toMembership && !fromMembership) {
+    throw new Error('source_principal_not_in_tenant');
+  }
+
+  const t = now();
+  // Ensure target has membership in the tenant (inheriting source role if needed).
+  if (!toMembership && fromMembership) {
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO tenant_memberships (tenant_id, user_id, role_id, created_at) VALUES (?, ?, ?, ?)`,
+    )
+      .bind(input.tenantId, input.toUserId, fromMembership.role_id, t)
+      .run();
+  }
+
+  const tenantRes = await env.DB.prepare(
+    `UPDATE tenants SET owner_user_id = ?, updated_at = ? WHERE id = ? AND owner_user_id = ?`,
+  )
+    .bind(input.toUserId, t, input.tenantId, input.fromUserId)
+    .run();
+  const projRes = await env.DB.prepare(
+    `UPDATE projects SET owner_user_id = ? WHERE tenant_id = ? AND owner_user_id = ?`,
+  )
+    .bind(input.toUserId, input.tenantId, input.fromUserId)
+    .run();
+  const grantRes = await env.DB.prepare(
+    `UPDATE grants SET principal_id = ? WHERE tenant_id = ? AND principal_type = 'human' AND principal_id = ? AND revoked_at IS NULL`,
+  )
+    .bind(input.toUserId, input.tenantId, input.fromUserId)
+    .run();
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE automations SET created_by = ?, updated_at = ? WHERE tenant_id = ? AND created_by = ?`).bind(
+      input.toUserId,
+      t,
+      input.tenantId,
+      input.fromUserId,
+    ),
+    env.DB.prepare(`UPDATE templates SET created_by = ?, updated_at = ? WHERE author_tenant_id = ? AND created_by = ?`).bind(
+      input.toUserId,
+      t,
+      input.tenantId,
+      input.fromUserId,
+    ),
+  ]);
+
+  let removedMembership = false;
+  if (input.removeFromTenant !== false) {
+    const del = await env.DB.prepare(`DELETE FROM tenant_memberships WHERE tenant_id = ? AND user_id = ?`)
+      .bind(input.tenantId, input.fromUserId)
+      .run();
+    removedMembership = Number(del.meta?.changes ?? 0) > 0;
+  }
+
+  await appendJournal(env, {
+    tenantId: input.tenantId,
+    entityType: 'grant',
+    entityId: `${input.fromUserId}->${input.toUserId}`,
+    event: 'released',
+    actorType: 'human',
+    actorId: input.actorId,
+    payload: {
+      action: 'ownership_transfer',
+      fromUserId: input.fromUserId,
+      toUserId: input.toUserId,
+      transferredProjects: Number(projRes.meta?.changes ?? 0),
+      transferredGrants: Number(grantRes.meta?.changes ?? 0),
+      removedMembership,
+    },
+  });
+
+  return {
+    transferredProjects: Number(projRes.meta?.changes ?? 0),
+    transferredGrants: Number(grantRes.meta?.changes ?? 0),
+    transferredTenantOwner: Number(tenantRes.meta?.changes ?? 0) > 0,
+    removedMembership,
+  };
+}
+
+/* ==================== D6: Outbound Judge Verifier ==================== */
+
+const OUTBOUND_SECRET_RE =
+  /(?:v1\.[A-Za-z0-9+/=]{12,}\.|v2\.[a-zA-Z0-9_-]{1,32}\.|(?:ntk|rtk|cat)_[A-Za-z0-9_-]{16,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|Bearer\s+[A-Za-z0-9._-]{20,})/;
+const UNRESOLVED_TEMPLATE_RE = /\{\{\s*[a-zA-Z0-9_.-]+\s*\}\}/;
+
+export interface OutboundJudgeResult {
+  pass: boolean;
+  evidence: string;
+  cost: number;
+  reasons: string[];
+}
+
+/**
+ * D6 / P9 Outbound Judge Verifier for external writes and client-facing messages.
+ * Deterministic secret & placeholder checks always run first; optional model judge
+ * runs only if deterministic checks pass.
+ */
+export async function evaluateOutboundJudge(input: {
+  operation: string;
+  resource: string;
+  payload: unknown;
+  blockedPatterns?: string[];
+  modelJudge?: (ctx: {
+    operation: string;
+    resource: string;
+    serialized: string;
+  }) => Promise<{ pass: boolean; reason?: string; costCents?: number }>;
+}): Promise<OutboundJudgeResult> {
+  const serialized = typeof input.payload === 'string' ? input.payload : JSON.stringify(input.payload ?? {});
+  const reasons: string[] = [];
+
+  if (OUTBOUND_SECRET_RE.test(serialized)) {
+    reasons.push('secret_pattern_detected');
+  }
+  if (UNRESOLVED_TEMPLATE_RE.test(serialized)) {
+    reasons.push('unresolved_template_placeholder');
+  }
+  for (const pat of input.blockedPatterns ?? []) {
+    if (pat && serialized.toLowerCase().includes(pat.toLowerCase())) {
+      reasons.push(`blocked_phrase:${pat}`);
+    }
+  }
+
+  if (reasons.length > 0) {
+    return {
+      pass: false,
+      evidence: `Deterministic outbound judge rejected ${input.operation} -> ${input.resource}: ${reasons.join(', ')}`,
+      cost: 0,
+      reasons,
+    };
+  }
+
+  if (input.modelJudge) {
+    const verdict = await input.modelJudge({
+      operation: input.operation,
+      resource: input.resource,
+      serialized: serialized.slice(0, 8000),
+    });
+    const cost = verdict.costCents ?? 0;
+    if (!verdict.pass) {
+      const reason = verdict.reason || 'model_judge_rejected';
+      return {
+        pass: false,
+        evidence: `Model outbound judge rejected ${input.operation}: ${reason}`,
+        cost,
+        reasons: [reason],
+      };
+    }
+    return {
+      pass: true,
+      evidence: `Deterministic + model outbound judge passed for ${input.operation}`,
+      cost,
+      reasons: [],
+    };
+  }
+
+  return {
+    pass: true,
+    evidence: `Deterministic outbound judge passed for ${input.operation}`,
+    cost: 0,
+    reasons: [],
+  };
+}
+
+/* ==================== L1: Staged Chassis Canary Rollout ==================== */
+
+export interface ChassisCanaryReport {
+  pass: boolean;
+  targetChassisVersion: string;
+  checkedCount: number;
+  failures: Array<{ artifactId: string; tenantId: string; slug: string; error: string }>;
+}
+
+/**
+ * L1 Staged chassis rollout canary: executes read-only smoke checks against
+ * representative released Portal Apps via the isolated runtime adapter before
+ * promoting a new chassis version.
+ */
+export async function runChassisCanaryCheck(
+  env: Pick<Env, 'DB'>,
+  input: {
+    targetChassisVersion: string;
+    sampleLimit?: number;
+    runtimeAdapter: AppRuntimeAdapter;
+  },
+): Promise<ChassisCanaryReport> {
+  const limit = Math.max(1, Math.min(50, Math.floor(input.sampleLimit ?? 10)));
+  const { results } = await env.DB.prepare(
+    `SELECT a.id, a.tenant_id, a.slug, a.production_release_id, r.bundle_r2_key
+       FROM artifacts a
+       JOIN artifact_releases r ON r.id = a.production_release_id
+      WHERE a.mode = 'portal_app' AND a.production_release_id IS NOT NULL
+      ORDER BY a.updated_at DESC
+      LIMIT ?`,
+  )
+    .bind(limit)
+    .all<{
+      id: string;
+      tenant_id: string;
+      slug: string;
+      production_release_id: string;
+      bundle_r2_key: string | null;
+    }>();
+
+  const apps = results ?? [];
+  const failures: ChassisCanaryReport['failures'] = [];
+
+  for (const app of apps) {
+    try {
+      const res = await input.runtimeAdapter.invoke({
+        tenantId: app.tenant_id,
+        artifactId: app.id,
+        slot: 'production',
+        releaseId: app.production_release_id,
+        bundleCode: null,
+        storageKey: `${app.tenant_id}:${app.id}:production`,
+        operation: '__chassis_health__',
+        input: { targetChassisVersion: input.targetChassisVersion },
+        allowNetworkEgress: false,
+      });
+      if (!res.ok) {
+        failures.push({
+          artifactId: app.id,
+          tenantId: app.tenant_id,
+          slug: app.slug,
+          error: res.error || 'canary_failed',
+        });
+      }
+    } catch (err) {
+      failures.push({
+        artifactId: app.id,
+        tenantId: app.tenant_id,
+        slug: app.slug,
+        error: String((err as Error).message || err),
+      });
+    }
+  }
+
+  return {
+    pass: failures.length === 0,
+    targetChassisVersion: input.targetChassisVersion,
+    checkedCount: apps.length,
+    failures,
   };
 }

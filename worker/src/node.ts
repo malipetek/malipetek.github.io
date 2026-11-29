@@ -55,6 +55,8 @@
 import { Hono } from 'hono';
 import { type HonoEnv } from './shared.ts';
 import { hasVaultKey } from './vault.ts';
+import { evaluateGrants, resolvePrincipalGrants } from './grants.ts';
+import { invokeConnectorOperation } from './connectors.ts';
 import {
   assertNodeIdentity,
   assertRunAccess,
@@ -571,11 +573,30 @@ node.get('/node/runs/:runId/credentials', async (c) => {
   // Same identity as /node/runs/:runId/release: the node names itself, and it
   // must match the run's holder while the run is live.
   if (run.status !== 'running' || run.node_id !== nodeId) return c.json({ error: 'forbidden' }, 403);
-  const project = await c.env.DB.prepare('SELECT p.id, p.solutions, p.deploy_target, p.owner_user_id FROM tickets t JOIN projects p ON p.id = t.project_id WHERE t.id = ?')
+  const project = await c.env.DB.prepare('SELECT p.id, p.tenant_id, p.solutions, p.deploy_target, p.owner_user_id FROM tickets t JOIN projects p ON p.id = t.project_id WHERE t.id = ?')
     .bind(run.ticket_id)
-    .first<{ id: string; solutions: string; deploy_target: string | null; owner_user_id: string | null }>();
+    .first<{ id: string; tenant_id: string | null; solutions: string; deploy_target: string | null; owner_user_id: string | null }>();
   // A ticket without a project has no client accounts to hand out.
   if (!project) return c.json({ error: 'not_found' }, 404);
+
+  // B7: When strict credential isolation is enabled, untrusted agent/build runs
+  // cannot download raw client secrets unless explicitly granted `node:credentials:read`.
+  if (c.env.DENY_UNTRUSTED_NODE_CREDENTIALS === '1') {
+    const tenantId = project.tenant_id;
+    const runnerGrants = tenantId
+      ? [
+          ...(await resolvePrincipalGrants(c.env, tenantId, 'runner', nodeId)),
+          ...(await resolvePrincipalGrants(c.env, tenantId, 'runner', `run:${runId}`)),
+        ]
+      : [];
+    const allowed = evaluateGrants(runnerGrants, {
+      operation: 'node:credentials:read',
+      resource: `project:${project.id}`,
+    });
+    if (!allowed.allowed) {
+      return c.json({ error: 'credentials_isolated_for_untrusted_run' }, 403);
+    }
+  }
 
   // Only what the project's own solutions ask for, and only what the client
   // actually stored: an integration with no stored field hands out nothing,
@@ -790,4 +811,61 @@ node.post('/node/runs/:runId/result', async (c) => {
   if (!done.late) c.executionCtx.waitUntil(completeFirstPreview(c.env, id));
   c.executionCtx.waitUntil(notifyRunFinished(c.env, id, report, done, nodeId));
   return c.json({ ok: true, runCostUsd: report.costUsd });
+});
+
+/**
+ * B7: Mediated connector proxy for isolated build/agent sandboxes.
+ * Executes a P4 connector operation on behalf of a live run without ever
+ * exposing raw vault secrets to the runner process.
+ */
+node.post('/node/runs/:runId/connector-proxy', async (c) => {
+  const runId = Number(c.req.param('runId'));
+  if (!Number.isInteger(runId) || runId <= 0) return c.json({ error: 'not_found' }, 404);
+  const body = (await c.req.json().catch(() => null)) as {
+    nodeId?: string;
+    bindingId?: string;
+    operation?: string;
+    resource?: string;
+    params?: Record<string, string>;
+    body?: unknown;
+    dryRun?: boolean;
+  } | null;
+  const nodeId = typeof body?.nodeId === 'string' ? body.nodeId.trim().toLowerCase() : '';
+  if (!nodeId || !body?.bindingId || !body?.operation) return c.json({ error: 'bad_request' }, 400);
+  if (!assertRunAccess(c.get('nodeAuth'), runId, nodeId)) return c.json({ error: 'forbidden' }, 403);
+
+  const run = await c.env.DB.prepare(
+    `SELECT r.ticket_id, r.node_id, r.status, p.id AS project_id, p.tenant_id
+       FROM ticket_runs r
+       JOIN tickets t ON t.id = r.ticket_id
+       JOIN projects p ON p.id = t.project_id
+      WHERE r.id = ?`,
+  )
+    .bind(runId)
+    .first<{ ticket_id: number; node_id: string | null; status: string; project_id: string; tenant_id: string | null }>();
+  if (!run || !run.tenant_id) return c.json({ error: 'not_found' }, 404);
+  if (run.status !== 'running' || run.node_id !== nodeId) return c.json({ error: 'forbidden' }, 403);
+
+  const grants = [
+    ...(await resolvePrincipalGrants(c.env, run.tenant_id, 'runner', nodeId)),
+    ...(await resolvePrincipalGrants(c.env, run.tenant_id, 'runner', `run:${runId}`)),
+  ];
+  try {
+    const out = await invokeConnectorOperation(c.env, {
+      tenantId: run.tenant_id,
+      projectId: run.project_id,
+      bindingId: body.bindingId,
+      operation: body.operation,
+      resource: body.resource || `project:${run.project_id}`,
+      params: body.params,
+      body: body.body,
+      principalType: 'runner',
+      principalId: `run:${runId}`,
+      callerGrants: grants,
+      writeMode: body.dryRun ? 'dry_run' : 'deferred_outbox',
+    });
+    return c.json(out, out.status === 'blocked' ? 403 : 200);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'proxy_error') }, 400);
+  }
 });
