@@ -39,7 +39,8 @@ async function fixture() {
   sql.exec(`
     INSERT INTO users(id,email,role,created_at,verified_at) VALUES
       ('owner-a','a@example.com','client',100,100),
-      ('owner-b','b@example.com','client',100,100);
+      ('owner-b','b@example.com','client',100,100),
+      ('ops-admin','ops@example.com','admin',100,100);
     INSERT INTO tenants(id,slug,name,owner_user_id,created_at,updated_at) VALUES
       ('ten_a','ten-a','Tenant A','owner-a',100,100),
       ('ten_b','ten-b','Tenant B','owner-b',100,100);
@@ -47,10 +48,12 @@ async function fixture() {
       ('ten_a','owner-a','role_default_owner',100),
       ('ten_b','owner-b','role_default_owner',100);
     INSERT INTO projects(id,slug,name,owner_user_id,tenant_id,created_at) VALUES
-      ('proj-a','proj-a','Project A','owner-a','ten_a',100);
+      ('proj-a','proj-a','Project A','owner-a','ten_a',100),
+      ('proj-b','proj-b','Project B','owner-b','ten_b',100);
   `);
   sql.prepare(`INSERT INTO sessions(token_hash,user_id,expires_at,created_at) VALUES (?,?,?,100)`).run(await sha256('tok-a'), 'owner-a', future);
   sql.prepare(`INSERT INTO sessions(token_hash,user_id,expires_at,created_at) VALUES (?,?,?,100)`).run(await sha256('tok-b'), 'owner-b', future);
+  sql.prepare(`INSERT INTO sessions(token_hash,user_id,expires_at,created_at) VALUES (?,?,?,100)`).run(await sha256('tok-admin'), 'ops-admin', future);
 
   const env = { DB, SECRETS_MASTER_KEY: 'k1:phase2-factory-api-test-key' } as any;
   const req = (method: string, path: string, token?: string, body?: unknown) =>
@@ -214,4 +217,75 @@ test('factoryApi Phase 3: template instantiation, event dispatch, approval pause
     model: 'anthropic/claude-sonnet-4.5',
   });
   assert.equal(pin.status, 201);
+});
+
+test('factoryApi Phase 5: templates publish/instantiate, unified inbox batch, export/offboard & super-admin ops health', async () => {
+  const { req } = await fixture();
+
+  // Publish shared template from Tenant A to Tenant B
+  const pubRes = await req('POST', '/factory/tenants/ten_a/templates', 'tok-a', {
+    slug: 'starter-kit',
+    name: 'Starter Kit',
+    visibility: 'shared',
+    sharedTenantIds: ['ten_b'],
+    snapshot: {
+      artifacts: [{ slug: 'status-board', name: 'Status Board', mode: 'portal_app', appKind: 'web_ui' }],
+      automations: [],
+      requiredConnectorSlugs: ['alerts-hook'],
+      contextSlots: [{ key: 'policy', kind: 'rule', title: 'Alert Policy', required: true }],
+    },
+  });
+  assert.equal(pubRes.status, 201);
+  const { template } = (await pubRes.json()) as any;
+
+  // Tenant B sees the shared template and instantiates it into proj-b
+  const listB = await req('GET', '/factory/tenants/ten_b/templates', 'tok-b');
+  assert.equal(listB.status, 200);
+  assert.equal(((await listB.json()) as any).templates.length, 1);
+
+  const instRes = await req('POST', `/factory/tenants/ten_b/templates/${template.id}/instantiate`, 'tok-b', {
+    projectId: 'proj-b',
+    connectorBindingsMap: { 'alerts-hook': 'bind_b_alerts' },
+    contextSlotValues: { policy: 'Escalate after two consecutive failures.' },
+  });
+  assert.equal(instRes.status, 201);
+  const inst = (await instRes.json()) as any;
+  assert.equal(inst.artifactIds.length, 1);
+  assert.equal(inst.contextIds.length, 1);
+
+  // Unified inbox for Tenant B contains the context proposal created by template instantiation
+  const inboxRes = await req('GET', '/factory/tenants/ten_b/inbox', 'tok-b');
+  assert.equal(inboxRes.status, 200);
+  const inboxItems = ((await inboxRes.json()) as any).items;
+  assert.equal(inboxItems.length, 1);
+  assert.equal(inboxItems[0].kind, 'context_proposal');
+
+  // Batch approve via inbox endpoint
+  const batchRes = await req('POST', '/factory/tenants/ten_b/inbox/batch', 'tok-b', {
+    decision: 'approve',
+    items: [{ kind: 'context_proposal', id: inboxItems[0].id }],
+  });
+  assert.equal(batchRes.status, 200);
+  assert.equal(((await batchRes.json()) as any).results[0].ok, true);
+  assert.equal((((await (await req('GET', '/factory/tenants/ten_b/inbox', 'tok-b')).json()) as any).items).length, 0);
+
+  // Tenant B data export (A5)
+  const expRes = await req('GET', '/factory/tenants/ten_b/export', 'tok-b');
+  assert.equal(expRes.status, 200);
+  const expData = (await expRes.json()) as any;
+  assert.equal(expData.formatVersion, 'sf-v3-export-1');
+  assert.equal(expData.artifacts.length, 1);
+
+  // Super-admin ops health endpoint (L2): 401 unauth, 403 non-admin, 200 super-admin
+  assert.equal((await req('GET', '/factory/ops/health')).status, 401);
+  assert.equal((await req('GET', '/factory/ops/health', 'tok-a')).status, 403);
+  const opsRes = await req('GET', '/factory/ops/health', 'tok-admin');
+  assert.equal(opsRes.status, 200);
+  assert.equal(typeof ((await opsRes.json()) as any).reviewQueue.ticketsInReview, 'number');
+
+  // Tenant B offboarding requires exact confirmTenantId match
+  assert.equal((await req('DELETE', '/factory/tenants/ten_b', 'tok-b', { confirmTenantId: 'wrong' })).status, 400);
+  const delRes = await req('DELETE', '/factory/tenants/ten_b', 'tok-b', { confirmTenantId: 'ten_b' });
+  assert.equal(delRes.status, 200);
+  assert.equal(((await delRes.json()) as any).deleted, true);
 });

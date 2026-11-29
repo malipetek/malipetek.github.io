@@ -52,6 +52,24 @@ import {
 import { listConnectorCatalog, publishConnectorToCatalog } from './connectorCatalog.ts';
 import { defineClassification } from './governance.ts';
 import { handleAppMcpRequest, type McpRpcRequest } from './appMcp.ts';
+import { isSuperAdmin } from './projectAccess.ts';
+import {
+  decideTemplateUpdate,
+  instantiateTemplate,
+  listVisibleTemplates,
+  proposeTemplateUpdate,
+  publishTemplate,
+  type TemplateSnapshot,
+  type TemplateVisibility,
+} from './templates.ts';
+import {
+  batchDecideInbox,
+  exportTenantData,
+  getCrossTenantOpsView,
+  listApprovalInbox,
+  offboardTenant,
+  type InboxItemKind,
+} from './opsAndInbox.ts';
 
 type FactoryUser = { id: string; email: string; role: string };
 type FactoryEnv = HonoEnv & { Variables: { factoryUser: FactoryUser } };
@@ -408,6 +426,8 @@ factoryApi.post('/factory/tenants/:tenantId/context/:id/check', async (c) => {
   const id = c.req.param('id');
   const check = await requireGrant(c, tenantId, 'context:check', `context:${id}`);
   if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const owned = await c.env.DB.prepare(`SELECT id FROM context_items WHERE id = ? AND tenant_id = ?`).bind(id, tenantId).first();
+  if (!owned) return c.json({ error: 'context_not_found' }, 404);
   try {
     const result = await checkContextConflicts(c.env, id);
     return c.json(result);
@@ -421,6 +441,8 @@ factoryApi.post('/factory/tenants/:tenantId/context/:id/promote', async (c) => {
   const id = c.req.param('id');
   const check = await requireGrant(c, tenantId, 'context:promote', `context:${id}`);
   if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const owned = await c.env.DB.prepare(`SELECT id FROM context_items WHERE id = ? AND tenant_id = ?`).bind(id, tenantId).first();
+  if (!owned) return c.json({ error: 'context_not_found' }, 404);
   try {
     const item = await promoteContext(c.env, id, c.get('factoryUser').id);
     return c.json({ item });
@@ -689,4 +711,194 @@ factoryApi.post('/factory/tenants/:tenantId/apps/:artifactId/mcp', async (c) => 
     rpc,
   });
   return c.json(response);
+});
+
+/* ==================== Phase 5: Templates, Inbox, Export/Offboard & Ops ==================== */
+
+const INBOX_KIND_OPERATION: Record<InboxItemKind, string> = {
+  proposed_ticket: 'change:approve',
+  queued_write: 'connector:approve',
+  automation_approval: 'automation:approve',
+  context_proposal: 'context:promote',
+  template_update: 'template:approve',
+};
+
+factoryApi.get('/factory/tenants/:tenantId/templates', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'template:read', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const templates = await listVisibleTemplates(c.env, tenantId);
+  return c.json({ templates });
+});
+
+factoryApi.post('/factory/tenants/:tenantId/templates', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'template:publish', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as {
+    slug?: string;
+    name?: string;
+    description?: string;
+    visibility?: TemplateVisibility;
+    sharedTenantIds?: string[];
+    snapshot?: TemplateSnapshot;
+  } | null;
+  if (!body?.slug || !body.name || !body.snapshot) return c.json({ error: 'bad_request' }, 400);
+  try {
+    const template = await publishTemplate(c.env, {
+      authorTenantId: tenantId,
+      slug: body.slug,
+      name: body.name,
+      description: body.description,
+      visibility: body.visibility,
+      sharedTenantIds: body.sharedTenantIds,
+      snapshot: body.snapshot,
+      createdBy: c.get('factoryUser').id,
+    });
+    return c.json({ template }, 201);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'template_error') }, 400);
+  }
+});
+
+factoryApi.post('/factory/tenants/:tenantId/templates/:id/instantiate', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const templateId = c.req.param('id');
+  const check = await requireGrant(c, tenantId, 'template:instantiate', `template:${templateId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as {
+    projectId?: string;
+    connectorBindingsMap?: Record<string, string>;
+    contextSlotValues?: Record<string, string>;
+    followUpdates?: boolean;
+  } | null;
+  if (!body?.projectId) return c.json({ error: 'project_id_required' }, 400);
+  try {
+    const out = await instantiateTemplate(c.env, {
+      tenantId,
+      projectId: body.projectId,
+      templateId,
+      connectorBindingsMap: body.connectorBindingsMap,
+      contextSlotValues: body.contextSlotValues,
+      followUpdates: body.followUpdates,
+      actorId: c.get('factoryUser').id,
+    });
+    return c.json(out, 201);
+  } catch (err) {
+    const msg = String((err as Error).message || 'instantiate_error');
+    return c.json({ error: msg }, msg === 'template_forbidden' ? 403 : 400);
+  }
+});
+
+factoryApi.post('/factory/tenants/:tenantId/template-instances/:id/propose-update', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const instanceId = c.req.param('id');
+  const check = await requireGrant(c, tenantId, 'template:update', `template_instance:${instanceId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  try {
+    const proposal = await proposeTemplateUpdate(c.env, {
+      tenantId,
+      instanceId,
+      actorId: c.get('factoryUser').id,
+    });
+    return c.json({ proposal });
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'propose_update_error') }, 400);
+  }
+});
+
+factoryApi.post('/factory/tenants/:tenantId/template-updates/:id/decide', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const updateId = c.req.param('id');
+  const check = await requireGrant(c, tenantId, 'template:approve', `template_update:${updateId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as { approve?: boolean } | null;
+  if (typeof body?.approve !== 'boolean') return c.json({ error: 'approve_boolean_required' }, 400);
+  try {
+    const out = await decideTemplateUpdate(c.env, {
+      tenantId,
+      updateId,
+      approve: body.approve,
+      actorId: c.get('factoryUser').id,
+    });
+    return c.json(out);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'decide_update_error') }, 400);
+  }
+});
+
+factoryApi.get('/factory/tenants/:tenantId/inbox', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'change:read', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const items = await listApprovalInbox(c.env, tenantId);
+  return c.json({ items });
+});
+
+factoryApi.post('/factory/tenants/:tenantId/inbox/batch', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const body = (await c.req.json().catch(() => null)) as {
+    decision?: 'approve' | 'reject';
+    items?: Array<{ kind: InboxItemKind; id: string }>;
+    note?: string;
+  } | null;
+  if (!body || (body.decision !== 'approve' && body.decision !== 'reject') || !Array.isArray(body.items) || body.items.length === 0) {
+    return c.json({ error: 'bad_request' }, 400);
+  }
+  for (const item of body.items) {
+    const op = INBOX_KIND_OPERATION[item.kind];
+    if (!op) return c.json({ error: `invalid_inbox_kind:${String(item.kind)}` }, 400);
+    const check = await requireGrant(c, tenantId, op, `${item.kind}:${item.id}`);
+    if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason, item }, 403);
+  }
+  const results = await batchDecideInbox(c.env, {
+    tenantId,
+    actorId: c.get('factoryUser').id,
+    decision: body.decision,
+    items: body.items,
+    note: body.note,
+  });
+  return c.json({ results });
+});
+
+factoryApi.get('/factory/tenants/:tenantId/export', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'tenant:export', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  try {
+    const data = await exportTenantData(c.env, tenantId);
+    return c.json(data);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'export_error') }, 404);
+  }
+});
+
+factoryApi.delete('/factory/tenants/:tenantId', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'tenant:offboard', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as { confirmTenantId?: string } | null;
+  if (!body?.confirmTenantId) return c.json({ error: 'confirmation_required' }, 400);
+  try {
+    const out = await offboardTenant(c.env, {
+      tenantId,
+      actorId: c.get('factoryUser').id,
+      confirmTenantId: body.confirmTenantId,
+    });
+    return c.json(out);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'offboard_error') }, 400);
+  }
+});
+
+/** L2: Cross-tenant ops health view — strictly super-admin only. */
+factoryApi.get('/factory/ops/health', async (c) => {
+  const header = c.req.header('authorization') ?? '';
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  if (!token) return c.json({ error: 'unauthorized' }, 401);
+  const user = await sessionUser(c.env, token);
+  if (!user) return c.json({ error: 'unauthorized' }, 401);
+  if (!isSuperAdmin(user)) return c.json({ error: 'forbidden' }, 403);
+  const health = await getCrossTenantOpsView(c.env);
+  return c.json(health);
 });
