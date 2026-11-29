@@ -21,7 +21,51 @@ import {
   type FactoryQueueMessage,
 } from './factoryRuntime.ts';
 
-export { FactoryAutomationWorkflow, PortalAppStateDO } from './factoryCloudflare.ts';
+import { DurableObject, WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
+import {
+  FactoryAutomationWorkflow as FactoryAutomationWorkflowCore,
+  PortalAppStateDO as PortalAppStateDOCore,
+  type FactoryAutomationWorkflowParams,
+} from './factoryCloudflare.ts';
+
+export class FactoryAutomationWorkflow extends WorkflowEntrypoint<Env, FactoryAutomationWorkflowParams> {
+  async run(event: Readonly<WorkflowEvent<FactoryAutomationWorkflowParams>>, step: WorkflowStep): Promise<unknown> {
+    return new FactoryAutomationWorkflowCore(this.ctx, this.env).run(event, step);
+  }
+}
+
+export class PortalAppStateDO extends DurableObject<Env> {
+  private readonly core: PortalAppStateDOCore;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.core = new PortalAppStateDOCore(ctx, env);
+  }
+
+  getStateValue(key: string): Promise<unknown> {
+    return this.core.getStateValue(key);
+  }
+
+  setStateValue(key: string, value: unknown): Promise<{ ok: true }> {
+    return this.core.setStateValue(key, value);
+  }
+
+  deleteStateValue(key: string): Promise<{ deleted: boolean }> {
+    return this.core.deleteStateValue(key);
+  }
+
+  exportState(): Promise<Uint8Array> {
+    return this.core.exportState();
+  }
+
+  importState(bytes: Uint8Array | ArrayBuffer): Promise<{ ok: true; rows: number }> {
+    return this.core.importState(bytes);
+  }
+
+  fetch(request: Request): Promise<Response> {
+    return this.core.fetch(request);
+  }
+}
 
 /**
  * The five-minute watchdog.
