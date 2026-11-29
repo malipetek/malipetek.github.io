@@ -136,6 +136,7 @@ import { grantedAccounts, connectionRow } from './cfaccess.ts';
 import { registerProjectCollaborationRoutes } from './projectCollaboration.ts';
 import { ensureRepo, useClientRepo, installationToken } from './ghapp.ts';
 import { accessFor, authorizeWorkbenchRoute, canWorkProject, isSuperAdmin, ownsProject, projectScope, sealProjectSecret, openProjectSecret } from './projectAccess.ts';
+import { hasVaultKey } from './vault.ts';
 import { moveSite, moveTicket, promotePrimary } from './move.ts';
 import { runIntake } from './intake.ts';
 import { detectProviderBuild, listDomains, listPages, listWorkers, normalizeRepo, parseDeployTarget, pickConnection, readDeployTarget, type ConnectionSummary } from './hosting.ts';
@@ -1203,7 +1204,7 @@ for (const prefix of ['/portal/admin', '/admin']) {
     if (!project || !entry || !integrationsFor(parseSolutions(project.solutions)).some(ref => ref.id === integration)) {
       return reply(c, { ok: false, error: 'not_found' }, 404);
     }
-    if (!c.env.SESSION_SECRET) return reply(c, { ok: false, error: 'secrets_unavailable' }, 503);
+    if (!hasVaultKey(c.env)) return reply(c, { ok: false, error: 'secrets_unavailable' }, 503);
     const names = entry.fields.map(field => field.name);
     const rows = (await c.env.DB.prepare(`SELECT name,value_enc FROM project_secrets WHERE project_id = ? AND name IN (${names.map(() => '?').join(', ')}) ORDER BY name`)
       .bind(id, ...names).all<{ name: string; value_enc: string }>()).results ?? [];
@@ -1244,7 +1245,7 @@ portal.put('/portal/projects/:id/integrations/:integration', requireBrowser,
     if (!project || !integrationsFor(parseSolutions(project.solutions)).some(ref => ref.id === integration)) {
       return reply(c, { error: 'not_found' }, 404);
     }
-    if (!c.env.SESSION_SECRET) return reply(c, { error: 'secrets_unavailable' }, 503);
+    if (!hasVaultKey(c.env)) return reply(c, { error: 'secrets_unavailable' }, 503);
     const fields = (await readJson<{ fields?: unknown }>(c))?.fields;
     if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return reply(c, { error: 'bad_fields' }, 400);
     const entries = Object.entries(fields);
@@ -4359,7 +4360,7 @@ portal.get('/admin/projects/:id/cloudflare', async (c) => {
   const rows = (await c.env.DB.prepare(`SELECT name, value_enc FROM project_secrets WHERE project_id=? AND name IN ('CLOUDFLARE_ACCOUNT_ID','CLOUDFLARE_API_TOKEN')`)
     .bind(id).all<{ name: string; value_enc: string }>()).results ?? [];
   if (rows.length < 2) return reply(c, { connected: false, connections, owner: project.owner_email, projectRepo, detected: null, target });
-  if (!c.env.SESSION_SECRET) return reply(c, { error: 'secrets_unavailable' }, 503);
+  if (!hasVaultKey(c.env)) return reply(c, { error: 'secrets_unavailable' }, 503);
   let accountId = '';
   let token = '';
   try {
@@ -4448,12 +4449,12 @@ const invalidateSecretChecks = (env: Env, id: string, name: string) => INTEGRATI
   .filter(entry => fieldBelongs(entry.id, name))
   .map(entry => env.DB.prepare('DELETE FROM project_integration_checks WHERE project_id=? AND integration=?').bind(id, entry.id));
 portal.get('/admin/projects/:id/secrets', async (c) => {
-  if (!c.env.SESSION_SECRET) return reply(c,{error:'secrets_unavailable'},503);
+  if (!hasVaultKey(c.env)) return reply(c,{error:'secrets_unavailable'},503);
   const rows=await c.env.DB.prepare('SELECT name,updated_at AS updatedAt FROM project_secrets WHERE project_id=? ORDER BY name').bind(c.req.param('id')).all();
   return reply(c,{secrets:rows.results??[]});
 });
 portal.put('/admin/projects/:id/secrets/:name', async (c) => {
-  if (!c.env.SESSION_SECRET) return reply(c,{error:'secrets_unavailable'},503);
+  if (!hasVaultKey(c.env)) return reply(c,{error:'secrets_unavailable'},503);
   const name=c.req.param('name'),id=c.req.param('id');
   const body=await readJson<{value?:unknown}>(c);
   if (!secretName(name) || typeof body?.value!=='string' || body.value.length>16384) return reply(c,{error:'bad_secret'},400);
@@ -4465,7 +4466,7 @@ portal.put('/admin/projects/:id/secrets/:name', async (c) => {
   return reply(c,{ok:true});
 });
 portal.post('/admin/projects/:id/secrets/:name/reveal', async (c) => {
-  if (!c.env.SESSION_SECRET) return reply(c,{error:'secrets_unavailable'},503);
+  if (!hasVaultKey(c.env)) return reply(c,{error:'secrets_unavailable'},503);
   const id=c.req.param('id'),name=c.req.param('name');
   const row=await c.env.DB.prepare('SELECT value_enc FROM project_secrets WHERE project_id=? AND name=?').bind(id,name).first<{value_enc:string}>();
   if (!row) return reply(c,{error:'not_found'},404);
@@ -4474,7 +4475,7 @@ portal.post('/admin/projects/:id/secrets/:name/reveal', async (c) => {
   catch { return reply(c,{error:'secrets_unavailable'},503); }
 });
 portal.delete('/admin/projects/:id/secrets/:name', async (c) => {
-  if (!c.env.SESSION_SECRET) return reply(c,{error:'secrets_unavailable'},503);
+  if (!hasVaultKey(c.env)) return reply(c,{error:'secrets_unavailable'},503);
   const id=c.req.param('id'),name=c.req.param('name');
   await c.env.DB.batch([
     c.env.DB.prepare('DELETE FROM project_secrets WHERE project_id=? AND name=?').bind(id,name),

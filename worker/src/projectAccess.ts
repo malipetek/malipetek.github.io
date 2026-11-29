@@ -1,5 +1,6 @@
 import type { Context } from 'hono';
 import type { Env, HonoEnv } from './shared.ts';
+import { openSecret, sealSecret } from './vault.ts';
 
 type Identity = { id: string; role: string };
 type AccessEnv = HonoEnv & { Variables: { user: Identity; viaAgent: boolean } };
@@ -89,22 +90,10 @@ export async function authorizeWorkbenchRoute(env: Env, user: Identity, method: 
   return allowed && canWorkProject(env,user,projectId);
 }
 
-const encoder = new TextEncoder();
-const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
-const unb64 = (value: string) => Uint8Array.from(atob(value), x => x.charCodeAt(0));
-async function secretKey(env: Env) {
-  if (!env.SESSION_SECRET) throw new Error('Project secret encryption is unavailable');
-  const key = await crypto.subtle.importKey('raw',encoder.encode(env.SESSION_SECRET),'HKDF',false,['deriveKey']);
-  return crypto.subtle.deriveKey({name:'HKDF',hash:'SHA-256',salt:encoder.encode('ptech-project-secrets-v1'),info:encoder.encode('project-value-at-rest')},key,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+export async function sealProjectSecret(env: Env, projectId: string, name: string, value: string) {
+  return sealSecret(env, 'project-secret', projectId, name, value);
 }
-const secretContext = (projectId: string,name: string) => encoder.encode(JSON.stringify(['project-secret-v1',projectId,name]));
-export async function sealProjectSecret(env: Env,projectId: string,name: string,value: string) {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const encrypted = await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:secretContext(projectId,name)},await secretKey(env),encoder.encode(value));
-  return `v1.${b64(iv)}.${b64(new Uint8Array(encrypted))}`;
-}
-export async function openProjectSecret(env: Env,projectId: string,name: string,sealed: string) {
-  const [version,iv,box] = sealed.split('.');
-  if (version !== 'v1' || !iv || !box) throw new Error('Invalid project secret');
-  return new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(iv),additionalData:secretContext(projectId,name)},await secretKey(env),unb64(box)));
+export async function openProjectSecret(env: Env, projectId: string, name: string, sealed: string) {
+  const opened = await openSecret(env, 'project-secret', projectId, name, sealed);
+  return opened.plaintext;
 }

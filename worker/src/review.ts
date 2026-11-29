@@ -2,7 +2,8 @@
  * Pre-review: a cheap agent reads the finished run before Ali does.
  *
  * The reviewer sees the client's request, the run's own summary, the changed
- * files and the project's build result — not the whole diff. It answers with a
+ * files, the actual unified diff (clipped past ~12k chars) and the project's
+ * build result. It answers with a
  * one-line verdict and a few points, which the admin ticket page and the finish
  * mail show instead of making Ali reconstruct the change.
  *
@@ -11,7 +12,14 @@
  */
 import { now, type Env } from './shared.ts';
 import type { RunReport } from './runs.ts';
-import { isCrossFamily, parseHouseRules, parseProtectedAreas, parseWorkPacket, protectedAreasTouched } from './factory.ts';
+import {
+  isCrossFamily,
+  modelFamily,
+  parseHouseRules,
+  parseProtectedAreas,
+  parseWorkPacket,
+  protectedAreasTouched,
+} from './factory.ts';
 
 export type Verdict = 'pass' | 'attention' | 'fail' | 'skip';
 
@@ -23,6 +31,8 @@ export interface Review {
   buildOk: boolean | null;
   buildOutput: string;
   model: string | null;
+  /** True when the reviewer's model family differs from the executor's. */
+  independent?: boolean;
   createdAt: number;
 }
 
@@ -45,7 +55,10 @@ const MAX_POINTS = 6;
 export function reviewPrompt(): string {
   return [
     'You pre-review one completed coding run for a solo contractor. He will read your answer instead of the diff.',
-    'You get the client request, what the run says it did, the changed-file summary, and the project build result.',
+    'You get the client request, what the run says it did, the changed-file summary, the project build result,',
+    'and — when the run attached it — the actual unified diff.',
+    'The diff is the ground truth: verify the claims in the run summary against the actual diff,',
+    'never trust the summary alone. When no diff was attached, say so instead of guessing.',
     'Decide only what the evidence supports. Do not invent files, tests or behaviour that is not described.',
     '',
     'Verdicts:',
@@ -82,6 +95,54 @@ export function parseReview(content: string): Pick<Review, 'verdict' | 'headline
     ? raw.points.map((p) => clip(p, MAX_POINT)).filter(Boolean).slice(0, MAX_POINTS)
     : [];
   return { verdict, headline, points };
+}
+
+/** The diff as the reviewer gets it: whole, clipped, or a placeholder. */
+export function formatDiffForReview(diff: string, maxChars = 12_000): string {
+  const trimmed = diff.trim();
+  if (!trimmed) return '(no diff provided — only file summary available)';
+  if (trimmed.length <= maxChars) return trimmed;
+  return `${trimmed.slice(0, maxChars)}\n... [diff truncated: ${maxChars} of ${trimmed.length} chars shown]`;
+}
+
+/**
+ * Which OpenAI-compatible endpoint reviews the run. Prefers a reviewer from a
+ * different model family than the executor (`independent: true`); when no
+ * configured target is cross-family it falls back to the first available one
+ * (`independent: false`), and with no keys at all there is no review.
+ */
+export function pickReviewerTarget(
+  env: Env,
+  executorOrModel: string | null | undefined,
+): { base: string; apiKey: string; model: string; independent: boolean } | null {
+  const targets: { base: string; apiKey: string; model: string }[] = [];
+  if (env.REVIEW_API_KEY) {
+    targets.push({
+      base: (env.REVIEW_API_BASE || 'https://openrouter.ai/api/v1').replace(/\/+$/, ''),
+      apiKey: env.REVIEW_API_KEY,
+      model: env.REVIEW_MODEL || 'anthropic/claude-sonnet-4.5',
+    });
+  }
+  if (env.OPENROUTER_API_KEY) {
+    targets.push({
+      base: 'https://openrouter.ai/api/v1',
+      apiKey: env.OPENROUTER_API_KEY,
+      model:
+        env.REVIEW_CROSS_MODEL ||
+        (modelFamily(executorOrModel) === 'claude' ? 'openai/gpt-4o-mini' : 'anthropic/claude-sonnet-4.5'),
+    });
+  }
+  if (env.DEEPSEEK_API_KEY) {
+    targets.push({
+      base: (env.DEEPSEEK_API_BASE || 'https://api.deepseek.com').replace(/\/+$/, ''),
+      apiKey: env.DEEPSEEK_API_KEY,
+      model: env.DEEPSEEK_MODEL || 'deepseek-chat',
+    });
+  }
+  if (!targets.length) return null;
+  const cross = targets.find((t) => isCrossFamily(executorOrModel, t.model));
+  if (cross) return { ...cross, independent: true };
+  return { ...targets[0], independent: false };
 }
 
 function toReview(row: ReviewRow): Review {
@@ -123,14 +184,19 @@ export function reviewLine(review: Review | null): string {
 }
 
 /**
- * Ask DeepSeek for a verdict and store it. Never throws: a missing key, a
- * timeout or a bad answer leaves the run without a review, which the UI says.
+ * Ask a reviewer model for a verdict and store it. Never throws: a missing key,
+ * a timeout or a bad answer leaves the run without a review, which the UI says.
+ * The reviewer is chosen cross-family when a configured target allows it; a
+ * same-family review can never return a silent "pass".
  */
 export async function reviewRun(
   env: Env,
-  args: { ticketId: number; runId: number; report: RunReport },
+  args: { ticketId: number; runId: number; report: RunReport; fetchImpl?: typeof fetch },
 ): Promise<Review | null> {
-  if (!env.DEEPSEEK_API_KEY || !args.runId) return null;
+  const executorName = args.report.model || args.report.executor;
+  const target = pickReviewerTarget(env, executorName);
+  if (!target || !args.runId) return null;
+  const doFetch = args.fetchImpl ?? fetch;
 
   const [ticket, messages] = await Promise.all([
     env.DB.prepare('SELECT COALESCE(title_en, title) AS title, kind, attention, project_id, work_packet FROM tickets WHERE id = ?')
@@ -187,19 +253,21 @@ export async function reviewRun(
     '',
     args.report.diffStat ? `Changed files:\n${args.report.diffStat}` : 'No changed-file summary.',
     '',
+    'Unified diff (ground truth — verify the summary against it):',
+    formatDiffForReview(args.report.diff),
+    '',
     verify
       ? `Project build: ${verify.ok === true ? 'passed' : verify.ok === false ? 'FAILED' : 'not run'} (${verify.command})\n${verify.output.slice(0, 1200)}`
       : 'Project build: no verify command configured.',
   ].join('\n');
 
-  const base = (env.DEEPSEEK_API_BASE || 'https://api.deepseek.com').replace(/\/+$/, '');
   let parsed: ReturnType<typeof parseReview> = null;
   try {
-    const res = await fetch(`${base}/chat/completions`, {
+    const res = await doFetch(`${target.base}/chat/completions`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${env.DEEPSEEK_API_KEY}` },
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${target.apiKey}` },
       body: JSON.stringify({
-        model: env.DEEPSEEK_MODEL || 'deepseek-chat',
+        model: target.model,
         temperature: 0,
         max_tokens: 500,
         response_format: { type: 'json_object' },
@@ -222,9 +290,7 @@ export async function reviewRun(
   }
   if (!parsed) return null;
 
-  // Guardrails the model cannot see: frozen corners and same-family review.
-  const reviewerModel = env.DEEPSEEK_MODEL || 'deepseek-chat';
-  const executorName = args.report.model || args.report.executor;
+  // Guardrails the model cannot see: frozen corners, missing diff, same-family review.
   if (touched.length > 0) {
     parsed.points.unshift(`Protected area touched: ${touched.join(', ')} — requires senior sign-off.`);
     if (parsed.verdict === 'pass') {
@@ -232,8 +298,18 @@ export async function reviewRun(
       parsed.headline = `Protected area touched (${touched.join(', ')}) — ${parsed.headline}`.slice(0, MAX_HEADLINE);
     }
   }
-  if (!isCrossFamily(executorName, reviewerModel)) {
-    parsed.points.push(`Note: reviewer (${reviewerModel}) and executor (${executorName}) share model family — double-check critical paths.`);
+  if (!args.report.diff.trim() && args.report.diffStat.trim()) {
+    parsed.points.unshift('No unified diff was attached to this run — check the branch diff before approving.');
+    if (parsed.verdict === 'pass') parsed.verdict = 'attention';
+  }
+  if (!target.independent) {
+    parsed.points.unshift(
+      'Independent cross-model review unavailable (reviewer and executor share or lack distinct model family) — human diff sign-off required.',
+    );
+    if (parsed.verdict === 'pass') {
+      parsed.verdict = 'attention';
+      parsed.headline = `Same-family review — ${parsed.headline}`.slice(0, MAX_HEADLINE);
+    }
   }
   parsed.points = parsed.points.slice(0, MAX_POINTS);
 
@@ -253,7 +329,7 @@ export async function reviewRun(
       JSON.stringify(parsed.points),
       verify?.ok === undefined || verify?.ok === null ? null : verify.ok ? 1 : 0,
       verify?.output ?? null,
-      env.DEEPSEEK_MODEL || 'deepseek-chat',
+      target.model,
       t,
     )
     .run();
@@ -265,7 +341,8 @@ export async function reviewRun(
     points: parsed.points,
     buildOk: verify?.ok ?? null,
     buildOutput: verify?.output ?? '',
-    model: env.DEEPSEEK_MODEL || 'deepseek-chat',
+    model: target.model,
+    independent: target.independent,
     createdAt: t,
   };
 }

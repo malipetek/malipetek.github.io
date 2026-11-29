@@ -1,0 +1,309 @@
+/*
+ * Track 0C: the pre-review reads the real unified diff and is routed to a
+ * reviewer from a different model family than the executor whenever a
+ * configured target allows it. Same-family (or unknown-family) review may
+ * never come back as a silent "pass".
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync, readdirSync } from 'node:fs';
+import type { Env } from '../src/shared.ts';
+import type { RunReport } from '../src/runs.ts';
+import { formatDiffForReview, pickReviewerTarget, reviewRun } from '../src/review.ts';
+
+/* ——————————————————————— fixture ——————————————————————— */
+
+function fixture(vars: Record<string, string> = {}) {
+  const sql = new DatabaseSync(':memory:');
+  for (const file of readdirSync(new URL('../migrations/', import.meta.url)).filter((f) => f.endsWith('.sql')).sort()) {
+    sql.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  }
+  const DB = {
+    prepare(query: string) {
+      // node:sqlite binds strictly positionally; rewrite D1-style ?NNN params.
+      const order: number[] = [];
+      let maxIdx = 0;
+      const rewritten = query.replace(/\?(\d*)/g, (_match, digits: string) => {
+        const idx = digits ? parseInt(digits, 10) : maxIdx + 1;
+        if (idx > maxIdx) maxIdx = idx;
+        order.push(idx - 1);
+        return '?';
+      });
+      let values: unknown[] = [];
+      const stmt = {
+        bind(...args: unknown[]) {
+          values = order.length ? order.map((i) => args[i]) : args;
+          return stmt;
+        },
+        async first() {
+          return sql.prepare(rewritten).get(...(values as never[])) ?? null;
+        },
+        async all() {
+          return { results: sql.prepare(rewritten).all(...(values as never[])) };
+        },
+        async run() {
+          const r = sql.prepare(rewritten).run(...(values as never[]));
+          return { meta: { changes: Number(r.changes) } };
+        },
+      };
+      return stmt;
+    },
+    async batch(statements: { run: () => Promise<unknown> }[]) {
+      return Promise.all(statements.map((s) => s.run()));
+    },
+  };
+  const env = { DB, ...vars } as unknown as Env;
+  return { sql, env };
+}
+
+function seed(
+  sql: DatabaseSync,
+  opts: { protectedAreas?: unknown[]; houseRules?: string[] } = {},
+): { ticketId: number; runId: number } {
+  sql.exec(`INSERT INTO users (id, email, role, created_at) VALUES ('u1', 'client@example.com', 'client', 1)`);
+  sql
+    .prepare(
+      `INSERT INTO projects (id, slug, name, created_at, house_rules, protected_areas)
+       VALUES ('p1', 'demo', 'Demo', 1, ?, ?)`,
+    )
+    .run(JSON.stringify(opts.houseRules ?? []), JSON.stringify(opts.protectedAreas ?? []));
+  const t = Math.floor(Date.now() / 1000);
+  const ticketId = Number(
+    sql
+      .prepare(
+        `INSERT INTO tickets (user_id, project_id, title, status, kind, requires, created_at, updated_at)
+         VALUES ('u1', 'p1', 'Fix the checkout button', 'review', 'client', '[]', ?, ?)`,
+      )
+      .run(t, t).lastInsertRowid,
+  );
+  sql
+    .prepare(
+      `INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at)
+       VALUES (?, 'client', 'The checkout button does nothing on click.', 0, ?)`,
+    )
+    .run(ticketId, t);
+  const runId = Number(
+    sql
+      .prepare(
+        `INSERT INTO ticket_runs (ticket_id, executor, status, cost_micro_usd, started_at, finished_at)
+         VALUES (?, 'dsh-go', 'ok', 1000, ?, ?)`,
+      )
+      .run(ticketId, t, t + 10).lastInsertRowid,
+  );
+  return { ticketId, runId };
+}
+
+function report(over: Partial<RunReport> = {}): RunReport {
+  return {
+    ok: true,
+    summary: 'Fixed the checkout button click handler.',
+    branch: 'run/t1-1',
+    commit: 'abc1234',
+    sharedTo: 'origin',
+    sharedRef: 'run/t1-1',
+    diffStat: 'src/checkout.ts | 4 ++--',
+    diff: 'diff --git a/src/checkout.ts b/src/checkout.ts\n@@ -1,2 +1,2 @@\n-broken\n+fixed\n',
+    costUsd: 0.01,
+    executor: 'dsh-go',
+    model: 'deepseek-v4-flash',
+    sessionId: '',
+    sessionDir: '',
+    sessionLog: false,
+    verify: { command: 'pnpm run build', ok: true, output: 'build ok' },
+    ...over,
+  };
+}
+
+interface CapturedCall {
+  url: string;
+  model: string;
+  userPrompt: string;
+  systemPrompt: string;
+  apiKey: string;
+}
+
+/** A fetch stand-in that answers a "pass" verdict and records the request. */
+function fakeFetch(calls: CapturedCall[], content = '{"verdict":"pass","headline":"Did the thing","points":[]}'): typeof fetch {
+  return (async (url: unknown, init?: { body?: string; headers?: Record<string, string> }) => {
+    const body = JSON.parse(init?.body ?? '{}') as {
+      model: string;
+      messages: { role: string; content: string }[];
+    };
+    calls.push({
+      url: String(url),
+      model: body.model,
+      apiKey: (init?.headers?.authorization ?? '').replace(/^Bearer /, ''),
+      systemPrompt: body.messages.find((m) => m.role === 'system')?.content ?? '',
+      userPrompt: body.messages.find((m) => m.role === 'user')?.content ?? '',
+    });
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ choices: [{ message: { content } }] }),
+      text: async () => '',
+    } as Response;
+  }) as unknown as typeof fetch;
+}
+
+/* ——————————————————————— formatDiffForReview ——————————————————————— */
+
+test('formatDiffForReview: empty diff reads as a placeholder', () => {
+  assert.equal(formatDiffForReview('   \n  '), '(no diff provided — only file summary available)');
+});
+
+test('formatDiffForReview: a short diff passes through untouched', () => {
+  const diff = 'diff --git a/x b/x\n+line\n';
+  assert.equal(formatDiffForReview(diff), diff.trim());
+});
+
+test('formatDiffForReview: a long diff is clipped with a notice', () => {
+  const diff = 'x'.repeat(13_000);
+  const out = formatDiffForReview(diff);
+  assert.ok(out.startsWith('x'.repeat(100)));
+  assert.ok(out.includes('[diff truncated: 12000 of 13000 chars shown]'));
+  assert.equal(out.length, 12_000 + '\n... [diff truncated: 12000 of 13000 chars shown]'.length);
+});
+
+/* ——————————————————————— pickReviewerTarget ——————————————————————— */
+
+test('pickReviewerTarget: no keys means no review', () => {
+  const { env } = fixture();
+  assert.equal(pickReviewerTarget(env, 'deepseek-v4-flash'), null);
+});
+
+test('pickReviewerTarget: REVIEW_API_KEY wins and honours REVIEW_MODEL', () => {
+  const { env } = fixture({
+    REVIEW_API_KEY: 'rk',
+    REVIEW_MODEL: 'openai/gpt-4o-mini',
+    OPENROUTER_API_KEY: 'ok',
+    DEEPSEEK_API_KEY: 'dk',
+  });
+  const target = pickReviewerTarget(env, 'deepseek-v4-flash');
+  assert.equal(target?.model, 'openai/gpt-4o-mini');
+  assert.equal(target?.apiKey, 'rk');
+  assert.equal(target?.independent, true);
+});
+
+/* ——————————————————————— reviewRun ——————————————————————— */
+
+test('reviewRun: the reviewer prompt carries the real diff', async () => {
+  const { sql, env } = fixture({ OPENROUTER_API_KEY: 'ok' });
+  const { ticketId, runId } = seed(sql);
+  const calls: CapturedCall[] = [];
+  const review = await reviewRun(env, {
+    ticketId,
+    runId,
+    report: report(),
+    fetchImpl: fakeFetch(calls),
+  });
+  assert.ok(review);
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].userPrompt.includes('diff --git a/src/checkout.ts b/src/checkout.ts'));
+  assert.ok(calls[0].userPrompt.includes('+fixed'));
+  assert.ok(calls[0].systemPrompt.includes('unified diff'));
+});
+
+test('reviewRun: a diff over 12k chars reaches the reviewer clipped, with notice', async () => {
+  const { sql, env } = fixture({ OPENROUTER_API_KEY: 'ok' });
+  const { ticketId, runId } = seed(sql);
+  const calls: CapturedCall[] = [];
+  await reviewRun(env, {
+    ticketId,
+    runId,
+    report: report({ diff: `diff --git a/big b/big\n${'y'.repeat(13_000)}` }),
+    fetchImpl: fakeFetch(calls),
+  });
+  assert.ok(calls[0].userPrompt.includes('[diff truncated: 12000 of '));
+  assert.ok(!calls[0].userPrompt.includes('y'.repeat(13_000)));
+});
+
+test('reviewRun: DeepSeek executor routes to a cross-family reviewer on OpenRouter', async () => {
+  const { sql, env } = fixture({ OPENROUTER_API_KEY: 'ok', DEEPSEEK_API_KEY: 'dk' });
+  const { ticketId, runId } = seed(sql);
+  const calls: CapturedCall[] = [];
+  const review = await reviewRun(env, {
+    ticketId,
+    runId,
+    report: report({ model: 'deepseek-v4-flash', executor: 'dsh-go' }),
+    fetchImpl: fakeFetch(calls),
+  });
+  assert.equal(calls[0].model, 'anthropic/claude-sonnet-4.5');
+  assert.ok(calls[0].url.startsWith('https://openrouter.ai/api/v1/'));
+  assert.equal(calls[0].apiKey, 'ok');
+  assert.equal(review?.verdict, 'pass');
+  assert.equal(review?.independent, true);
+  assert.equal(review?.model, 'anthropic/claude-sonnet-4.5');
+  const row = sql.prepare('SELECT model, verdict FROM run_reviews WHERE run_id = ?').get(runId) as {
+    model: string;
+    verdict: string;
+  };
+  assert.equal(row.model, 'anthropic/claude-sonnet-4.5');
+  assert.equal(row.verdict, 'pass');
+});
+
+test('reviewRun: Claude executor falls back to DeepSeek as the cross-family reviewer', async () => {
+  const { sql, env } = fixture({ DEEPSEEK_API_KEY: 'dk' });
+  const { ticketId, runId } = seed(sql);
+  const calls: CapturedCall[] = [];
+  const review = await reviewRun(env, {
+    ticketId,
+    runId,
+    report: report({ model: 'claude-sonnet-4.5', executor: 'acp-claude' }),
+    fetchImpl: fakeFetch(calls),
+  });
+  assert.equal(calls[0].model, 'deepseek-chat');
+  assert.ok(calls[0].url.startsWith('https://api.deepseek.com/'));
+  assert.equal(review?.verdict, 'pass');
+  assert.equal(review?.independent, true);
+});
+
+test('reviewRun: same-family review can never be a silent pass', async () => {
+  const { sql, env } = fixture({ DEEPSEEK_API_KEY: 'dk' });
+  const { ticketId, runId } = seed(sql);
+  const calls: CapturedCall[] = [];
+  const review = await reviewRun(env, {
+    ticketId,
+    runId,
+    report: report({ model: 'deepseek-v4-flash', executor: 'dsh-go' }),
+    fetchImpl: fakeFetch(calls),
+  });
+  assert.equal(calls[0].model, 'deepseek-chat');
+  assert.equal(review?.independent, false);
+  assert.equal(review?.verdict, 'attention');
+  assert.ok(review?.headline.startsWith('Same-family review — '));
+  assert.ok(
+    review?.points.some((p) => p.includes('Independent cross-model review unavailable')),
+  );
+  const row = sql.prepare('SELECT verdict FROM run_reviews WHERE run_id = ?').get(runId) as { verdict: string };
+  assert.equal(row.verdict, 'attention');
+});
+
+test('reviewRun: an attached diffStat without a diff downgrades a pass', async () => {
+  const { sql, env } = fixture({ OPENROUTER_API_KEY: 'ok' });
+  const { ticketId, runId } = seed(sql);
+  const calls: CapturedCall[] = [];
+  const review = await reviewRun(env, {
+    ticketId,
+    runId,
+    report: report({ diff: '  \n ', diffStat: 'src/checkout.ts | 4 ++--' }),
+    fetchImpl: fakeFetch(calls),
+  });
+  assert.equal(review?.verdict, 'attention');
+  assert.ok(review?.points.some((p) => p.includes('No unified diff was attached')));
+  assert.ok(calls[0].userPrompt.includes('(no diff provided — only file summary available)'));
+});
+
+test('reviewRun: touching a protected area downgrades a pass', async () => {
+  const { sql, env } = fixture({ OPENROUTER_API_KEY: 'ok' });
+  const { ticketId, runId } = seed(sql, { protectedAreas: ['src/checkout.ts'] });
+  const review = await reviewRun(env, {
+    ticketId,
+    runId,
+    report: report({ diffStat: 'src/checkout.ts | 4 ++--' }),
+    fetchImpl: fakeFetch([]),
+  });
+  assert.equal(review?.verdict, 'attention');
+  assert.ok(review?.headline.includes('Protected area touched'));
+  assert.ok(review?.points.some((p) => p.includes('Protected area touched: src/checkout.ts')));
+});

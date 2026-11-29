@@ -53,7 +53,17 @@
  * only the admin role can set (portal.ts).
  */
 import { Hono } from 'hono';
-import { encoder, type HonoEnv } from './shared.ts';
+import { type HonoEnv } from './shared.ts';
+import { hasVaultKey } from './vault.ts';
+import {
+  assertNodeIdentity,
+  assertRunAccess,
+  authenticateNode,
+  filterProjectsForAuth,
+  mintRunToken,
+  revokeRunTokens,
+  type NodeAuth,
+} from './nodeAuth.ts';
 import { mailAli, notifyRunFinished, replyAddress, siteUrl } from './portal.ts';
 import { finishRun, normalizeReport, sessionKey } from './runs.ts';
 import { completeFirstPreview } from './firstPreview.ts';
@@ -75,7 +85,20 @@ import { now } from './shared.ts';
 import { appendSteps, cleanSteps } from './steps.ts';
 import { saveScreenshots } from './screenshots.ts';
 
-export const node = new Hono<HonoEnv>();
+export const node = new Hono<HonoEnv & { Variables: { nodeAuth: NodeAuth } }>();
+
+/**
+ * Authenticate every /node/* route — registered BEFORE all handlers (including
+ * /node/probe) so Hono never lets an unauthenticated request reach a route.
+ */
+node.use('/node/*', async (c, next) => {
+  const header = c.req.header('authorization') ?? '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+  const auth = await authenticateNode(c.env, token);
+  if (!auth) return c.json({ error: 'unauthorized' }, 401);
+  c.set('nodeAuth', auth);
+  return next();
+});
 
 /**
  * A node runs outside Cloudflare, so its fetch of the public site, API and
@@ -109,29 +132,6 @@ node.post('/node/probe', async (c) => {
   return c.json({ ok: true });
 });
 
-/** Constant-time string compare via HMAC digests of both sides. */
-async function sameSecret(a: string, b: string): Promise<boolean> {
-  const key = await crypto.subtle.importKey('raw', crypto.getRandomValues(new Uint8Array(32)), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const [x, y] = await Promise.all([
-    crypto.subtle.sign('HMAC', key, encoder.encode(a)),
-    crypto.subtle.sign('HMAC', key, encoder.encode(b)),
-  ]);
-  const ua = new Uint8Array(x);
-  const ub = new Uint8Array(y);
-  let diff = 0;
-  for (let i = 0; i < ua.length; i += 1) diff |= ua[i] ^ ub[i];
-  return diff === 0;
-}
-
-node.use('/node/*', async (c, next) => {
-  const expected = c.env.RUNNER_TOKEN;
-  if (!expected) return c.json({ error: 'nodes_disabled' }, 503);
-  const header = c.req.header('authorization') ?? '';
-  const token = header.startsWith('Bearer ') ? header.slice(7) : '';
-  if (!token || !(await sameSecret(token, expected))) return c.json({ error: 'unauthorized' }, 401);
-  return next();
-});
-
 /**
  * The portal's project slugs. Repo paths are deliberately never stored in the
  * Worker, so this is how a node learns which projects it should look for.
@@ -155,8 +155,9 @@ node.get('/node/projects', async (c) => {
     site_slug: string | null;
     template: string | null;
   }>();
+  const visible = filterProjectsForAuth(c.get('nodeAuth'), results ?? []);
   return c.json({
-    projects: (results ?? []).map((p) => ({
+    projects: visible.map((p) => ({
       id: p.id,
       slug: p.slug,
       name: p.name,
@@ -351,26 +352,31 @@ node.post('/node/heartbeat', async (c) => {
   const body = (await c.req.json().catch(() => null)) as { node?: unknown; running?: unknown } | null;
   const report = cleanNodeReport(body?.node);
   if (!report) return c.json({ error: 'bad_node' }, 400);
+  if (!assertNodeIdentity(c.get('nodeAuth'), report.id)) return c.json({ error: 'forbidden' }, 403);
   const running = Array.isArray(body?.running) ? body.running.filter((id): id is number => typeof id === 'number') : [];
   return c.json(await heartbeat(c.env, report, running));
 });
 
 node.post('/node/claim', async (c) => {
+  const auth = c.get('nodeAuth');
+  if (auth.kind === 'run') return c.json({ error: 'forbidden' }, 403);
   const body = (await c.req.json().catch(() => null)) as { nodeId?: unknown } | null;
   const nodeId = typeof body?.nodeId === 'string' ? body.nodeId.trim().toLowerCase() : '';
   if (!nodeId) return c.json({ error: 'bad_node' }, 400);
+  if (!assertNodeIdentity(auth, nodeId)) return c.json({ error: 'forbidden' }, 403);
   const { claim, reason } = await claimForNode(c.env, nodeId);
   if (!claim) return c.json({ ticket: null, reason });
   // A hosted site gets a build + preview deploy after the run; `site` names it.
   const slug = (claim as { ticket?: { slug?: string | null } }).ticket?.slug;
-  const site = slug
+  const project = slug
     ? await c.env.DB.prepare(
-        `SELECT s.slug FROM sites s JOIN projects p ON p.id = s.project_id WHERE p.slug = ? AND s.state = 'ready'`,
+        `SELECT p.id, s.slug AS site_slug FROM projects p LEFT JOIN sites s ON s.project_id = p.id AND s.state = 'ready' WHERE p.slug = ?`,
       )
         .bind(slug)
-        .first<{ slug: string }>()
+        .first<{ id: string; site_slug: string | null }>()
     : null;
-  return c.json({ ...claim, site: site?.slug ?? null });
+  const minted = await mintRunToken(c.env, { runId: claim.runId, nodeId, projectId: project?.id ?? null });
+  return c.json({ ...claim, site: project?.site_slug ?? null, runToken: minted.token });
 });
 
 /**
@@ -522,6 +528,7 @@ node.post('/node/runs/:runId/release', async (c) => {
   const body = (await c.req.json().catch(() => null)) as { nodeId?: unknown } | null;
   const nodeId = typeof body?.nodeId === 'string' ? body.nodeId.trim().toLowerCase() : '';
   if (!Number.isInteger(runId) || runId <= 0 || !nodeId) return c.json({ error: 'not_found' }, 404);
+  if (!assertRunAccess(c.get('nodeAuth'), runId, nodeId)) return c.json({ error: 'forbidden' }, 403);
   const t = now();
   const run = await c.env.DB.prepare(
     `UPDATE ticket_runs SET status = 'failed', released = 1, finished_at = ?,
@@ -531,6 +538,7 @@ node.post('/node/runs/:runId/release', async (c) => {
     .bind(t, runId, nodeId)
     .first<{ ticket_id: number }>();
   if (!run) return c.json({ error: 'not_running' }, 409);
+  await revokeRunTokens(c.env, runId);
   await c.env.DB.batch([
     c.env.DB.prepare(`UPDATE tickets SET status = 'approved', updated_at = ? WHERE id = ? AND status = 'in_progress'`).bind(t, run.ticket_id),
     c.env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, 'system', ?, 1, ?)`).bind(
@@ -555,6 +563,7 @@ node.get('/node/runs/:runId/credentials', async (c) => {
   const runId = Number(c.req.param('runId'));
   const nodeId = (c.req.query('nodeId') ?? '').trim().toLowerCase();
   if (!Number.isInteger(runId) || runId <= 0 || !nodeId) return c.json({ error: 'not_found' }, 404);
+  if (!assertRunAccess(c.get('nodeAuth'), runId, nodeId)) return c.json({ error: 'forbidden' }, 403);
   const run = await c.env.DB.prepare('SELECT ticket_id, node_id, status FROM ticket_runs WHERE id = ?')
     .bind(runId)
     .first<{ ticket_id: number; node_id: string | null; status: string }>();
@@ -581,7 +590,7 @@ node.get('/node/runs/:runId/credentials', async (c) => {
         `SELECT name, value_enc FROM project_secrets WHERE project_id = ? AND name IN (${names.map(() => '?').join(', ')})`,
       ).bind(project.id, ...names).all<{ name: string; value_enc: string }>()).results ?? []
     : [];
-  if (rows.length && !c.env.SESSION_SECRET) return c.json({ error: 'secrets_unavailable' }, 503);
+  if (rows.length && !hasVaultKey(c.env)) return c.json({ error: 'secrets_unavailable' }, 503);
   const stored = new Map(rows.map((row) => [row.name, row.value_enc]));
   const env: Record<string, string> = {};
   const integrations: { id: string; label: string; names: string[] }[] = [];
@@ -640,6 +649,7 @@ node.get('/node/tickets/:ticketId/files/:fileId', async (c) => {
   const ticketId = Number(c.req.param('ticketId'));
   const nodeId = (c.req.query('nodeId') ?? '').trim().toLowerCase();
   if (!Number.isInteger(ticketId) || ticketId <= 0 || !nodeId) return c.json({ error: 'not_found' }, 404);
+  if (!assertNodeIdentity(c.get('nodeAuth'), nodeId)) return c.json({ error: 'forbidden' }, 403);
   const holds = await c.env.DB.prepare(`SELECT 1 FROM ticket_runs WHERE ticket_id = ? AND node_id = ? AND status = 'running'`)
     .bind(ticketId, nodeId)
     .first();
@@ -655,6 +665,7 @@ node.put('/node/runs/:runId/bundle', async (c) => {
   const runId = Number(c.req.param('runId'));
   const nodeId = (c.req.query('nodeId') ?? '').trim().toLowerCase();
   if (!Number.isInteger(runId) || runId <= 0 || !nodeId) return c.json({ error: 'not_found' }, 404);
+  if (!assertRunAccess(c.get('nodeAuth'), runId, nodeId)) return c.json({ error: 'forbidden' }, 403);
   if (!c.env.FILES) return c.json({ error: 'files_unavailable' }, 503);
   const size = Number(c.req.header('content-length') ?? NaN);
   if (!Number.isFinite(size) || size <= 0) return c.json({ error: 'length_required' }, 411);
@@ -697,6 +708,7 @@ node.put('/node/runs/:runId/session', async (c) => {
   const runId = Number(c.req.param('runId'));
   const nodeId = (c.req.query('nodeId') ?? '').trim().toLowerCase();
   if (!Number.isInteger(runId) || runId <= 0 || !nodeId) return c.json({ error: 'not_found' }, 404);
+  if (!assertRunAccess(c.get('nodeAuth'), runId, nodeId)) return c.json({ error: 'forbidden' }, 403);
   if (!c.env.FILES) return c.json({ error: 'files_unavailable' }, 503);
   const size = Number(c.req.header('content-length') ?? NaN);
   if (!Number.isFinite(size) || size <= 0) return c.json({ error: 'length_required' }, 411);
@@ -720,6 +732,7 @@ node.post('/node/runs/:runId/steps', async (c) => {
   const body = (await c.req.json().catch(() => null)) as { nodeId?: unknown; steps?: unknown } | null;
   const nodeId = typeof body?.nodeId === 'string' ? body.nodeId.trim().toLowerCase() : '';
   if (!Number.isInteger(runId) || runId <= 0 || !nodeId) return c.json({ error: 'not_found' }, 404);
+  if (!assertRunAccess(c.get('nodeAuth'), runId, nodeId)) return c.json({ error: 'forbidden' }, 403);
   const result = await appendSteps(c.env, runId, nodeId, cleanSteps(body?.steps));
   if (!result.ok) return c.json({ error: result.error }, 409);
   return c.json(result);
@@ -732,6 +745,8 @@ node.post('/node/runs/:runId/steps', async (c) => {
 node.post('/node/runs/:runId/screenshots', async (c) => {
   const runId = Number(c.req.param('runId'));
   if (!Number.isInteger(runId) || runId <= 0) return c.json({ error: 'not_found' }, 404);
+  const auth = c.get('nodeAuth');
+  if (auth.kind === 'run' && auth.runId !== runId) return c.json({ error: 'forbidden' }, 403);
   const run = await c.env.DB.prepare("SELECT ticket_id FROM ticket_runs WHERE id = ? AND status = 'running'")
     .bind(runId)
     .first<{ ticket_id: number }>();
@@ -751,6 +766,7 @@ node.post('/node/runs/:runId/result', async (c) => {
     .bind(runId)
     .first<{ ticket_id: number }>();
   if (!run || !nodeId) return c.json({ error: 'not_found' }, 404);
+  if (!assertRunAccess(c.get('nodeAuth'), runId, nodeId)) return c.json({ error: 'forbidden' }, 403);
 
   const report = normalizeReport(body, 'claude');
   // A bundle the node says it left must really be there.
@@ -759,6 +775,7 @@ node.post('/node/runs/:runId/result', async (c) => {
   if (report.sessionLog && !(await c.env.FILES?.head(sessionKey(run.ticket_id, runId)))) report.sessionLog = false;
   const done = await finishRun(c.env, run.ticket_id, report, { runId, nodeId });
   if (!done.ok) return c.json({ error: done.error }, done.error === 'not_found' ? 404 : 409);
+  await revokeRunTokens(c.env, runId);
 
   // A content cycle reads its outbox from the summary. A failure here is not
   // worth failing the report: the run is already closed.

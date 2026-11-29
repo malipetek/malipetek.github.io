@@ -16,6 +16,13 @@ export interface Env {
   CONTACT_FROM_EMAIL?: string;
   /** Secret. Signs short-lived chat session tokens. */
   SESSION_SECRET?: string;
+  /**
+   * Secret. Versioned master key ring for project secrets and OAuth tokens,
+   * decoupled from SESSION_SECRET so rotating session signing never bricks
+   * stored client credentials. Format: "k2:<secret>,k1:<secret>" (first key
+   * seals new values; all keys can decrypt) or a single raw secret ("default").
+   */
+  SECRETS_MASTER_KEY?: string;
   /** Cloudflare Email Service send binding. */
   EMAIL?: SendEmail;
   /** KV namespace for per-IP rate limiting. */
@@ -80,6 +87,8 @@ export interface Env {
   AWS_SES_CONFIGURATION_SET?: string;
   /** Secret. Shared with the local runner on Ali's machine; unset disables /runner/*. */
   RUNNER_TOKEN?: string;
+  /** Var. Set to "1" once all fleet nodes use per-node tokens to disable legacy RUNNER_TOKEN auth. */
+  DISABLE_LEGACY_RUNNER_TOKEN?: string;
   /** R2 — ticket attachments (src/files.ts). Unbound = uploads are refused. */
   FILES?: R2Bucket;
   /** R2 — hosted site deploys (src/sites.ts). Unbound = no site setup or deploys. */
@@ -112,6 +121,14 @@ export interface Env {
   DEEPSEEK_MODEL?: string;
   /** Var, tests only: where the DeepSeek calls go. */
   DEEPSEEK_API_BASE?: string;
+  /** Secret. Optional dedicated API key for cross-family independent diff review (OpenAI-compatible endpoint). */
+  REVIEW_API_KEY?: string;
+  /** Var. Optional OpenAI-compatible base URL for REVIEW_API_KEY (defaults to https://openrouter.ai/api/v1 when using OPENROUTER_API_KEY). */
+  REVIEW_API_BASE?: string;
+  /** Var. Optional model id for REVIEW_API_KEY. */
+  REVIEW_MODEL?: string;
+  /** Var. Optional cross-family model id when routing independent review via OPENROUTER_API_KEY. */
+  REVIEW_CROSS_MODEL?: string;
   /** Workers AI: m2m100, the translation fallback (and the engine for 'cloudflare' clients). */
   AI?: Ai;
   /** Var, set by CI at deploy time: the commit this Worker was built from (health checks it). */

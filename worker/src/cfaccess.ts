@@ -9,6 +9,7 @@
  *   portal.ts -> sites.ts -> cloudflare-sites.ts -> cfaccess.ts -> shared.ts
  */
 import { now, type Env } from './shared.ts';
+import { openSecret, sealSecret } from './vault.ts';
 
 export type TokenReply = {
   access_token?: string;
@@ -24,33 +25,13 @@ export const oauthBase = (env: Env) =>
 export const apiBase = (env: Env) =>
   (env.CLOUDFLARE_API_BASE ?? 'https://api.cloudflare.com/client/v4').replace(/\/+$/, '');
 
-const enc = new TextEncoder();
-const b64url = (bytes: ArrayBuffer | Uint8Array) =>
-  btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const fromB64url = (text: string) => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (ch) => ch.charCodeAt(0));
-
-/** AES-GCM, with a key derived from SESSION_SECRET for this one purpose. */
-async function tokenKey(env: Env): Promise<CryptoKey> {
-  const base = await crypto.subtle.importKey('raw', enc.encode(env.SESSION_SECRET ?? ''), 'HKDF', false, ['deriveKey']);
-  return crypto.subtle.deriveKey(
-    { name: 'HKDF', hash: 'SHA-256', salt: enc.encode('malipetek-cloudflare-connections'), info: enc.encode('token-at-rest') },
-    base,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt'],
-  );
+export async function seal(env: Env, text: string, ownerId = 'global'): Promise<string> {
+  return sealSecret(env, 'oauth-token', ownerId, 'cloudflare', text);
 }
 
-export async function seal(env: Env, text: string): Promise<string> {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const box = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await tokenKey(env), enc.encode(text));
-  return `${b64url(iv)}.${b64url(box)}`;
-}
-
-export async function open(env: Env, sealed: string): Promise<string> {
-  const [iv, box] = sealed.split('.');
-  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64url(iv) }, await tokenKey(env), fromB64url(box));
-  return new TextDecoder().decode(plain);
+export async function open(env: Env, sealed: string, ownerId = 'global'): Promise<string> {
+  const opened = await openSecret(env, 'oauth-token', ownerId, 'cloudflare', sealed);
+  return opened.plaintext;
 }
 
 /**
