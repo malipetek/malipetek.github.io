@@ -20784,7 +20784,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
       }
     }
     function TreeNote({ children, nested = false }) {
-      return /* @__PURE__ */ jsx("div", { className: "pta-tree-note", style: nested ? { paddingLeft: 30 } : void 0, children });
+      return /* @__PURE__ */ jsx("div", { className: nested ? "pta-tree-note pta-tree-note--nested" : "pta-tree-note", children });
     }
     function TicketList({ Row, tickets, changed }) {
       const [showClosed, setShowClosed] = useState(false);
@@ -21331,7 +21331,8 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     .pta-filter{height:24px;padding:0 9px;border:1px solid transparent;border-radius:12px;background:transparent;color:inherit;font:inherit;font-size:11.5px;opacity:.62;cursor:pointer}
     .pta-filter:hover{opacity:.9;background:var(--dsw-alias-bg-secondary,rgba(127,127,127,.08))}
     .pta-filter.is-active{opacity:1;border-color:var(--dsw-alias-border-secondary,rgba(127,127,127,.32));background:var(--dsw-alias-bg-secondary,rgba(127,127,127,.12))}
-    .pta-tree-note{padding:5px 8px;color:var(--dsw-alias-label-tertiary,rgba(127,127,127,.7));font-size:12px;line-height:18px;user-select:none}
+    .pta-tree-note{display:flex;align-items:center;min-height:28px;box-sizing:border-box;padding:0 8px 0 calc(var(--dsh-sidebar-row-padding,12px) + 34px + var(--dsh-sidebar-label-gap,6px));color:var(--dsw-alias-label-tertiary,rgba(127,127,127,.7));font-size:12px;line-height:18px;user-select:none}
+    .pta-tree-note--nested{padding-inline-start:calc(var(--dsh-sidebar-row-padding,12px) + 46px + var(--dsh-sidebar-label-gap,6px))}
     .pta-run-shortcut{display:grid;place-items:center;width:16px;height:20px;padding:0;border:0;border-radius:3px;background:transparent;color:inherit;cursor:pointer}
     .pta-run-shortcut:hover,.pta-run-shortcut:focus-visible{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-skeleton)}
     .pta-run-shortcut:focus-visible{outline:1px solid currentColor;outline-offset:-1px}
