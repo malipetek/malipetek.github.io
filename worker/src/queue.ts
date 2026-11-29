@@ -28,6 +28,9 @@ import {
 } from './factory.ts';
 import { withFiles, type FileMeta } from './files.ts';
 import { portalLinks } from './links.ts';
+import { ensureProjectTenant } from './grants.ts';
+import { activeContextForScope, recordContextUsage } from './context.ts';
+import { evaluateBudget, getBreakerState } from './meter.ts';
 
 /**
  * What a ticket has cost so far, in cents, as SQL over `t` — the same rounding
@@ -630,6 +633,30 @@ export async function claimForNode(env: Env, nodeId: string): Promise<{ claim: N
     if ((await consecutiveFailedRunsSinceHuman(env, cand.id)) >= LOOP_BREAKER_LIMIT) {
       excluded.add(cand.id);
       loopHit.push(cand.id);
+      continue;
+    }
+    // Phase 1 P10 guardrails: persisted circuit breakers & variable-cost budgets.
+    const [projBreaker, changeBreaker] = await Promise.all([
+      getBreakerState(env, 'project', cand.project_id).catch(() => null),
+      getBreakerState(env, 'change', String(cand.id)).catch(() => null),
+    ]);
+    if (projBreaker || changeBreaker) {
+      excluded.add(cand.id);
+      loopHit.push(cand.id);
+      continue;
+    }
+    const candTenant = await ensureProjectTenant(env, cand.project_id).catch(() => null);
+    if (candTenant) {
+      const budget = await evaluateBudget(env, {
+        tenantId: candTenant,
+        projectId: cand.project_id,
+        changeId: String(cand.id),
+        category: 'build_compute',
+      }).catch(() => ({ allowed: true, action: 'allow' as const }));
+      if (!budget.allowed) {
+        excluded.add(cand.id);
+        capBlocked = true;
+      }
     }
   }
   // A loop-broken ticket stops clogging the queue: it goes to review for a human.
@@ -704,12 +731,30 @@ export async function claimForNode(env: Env, nodeId: string): Promise<{ claim: N
   const runId = (run.results?.[0] as { id?: number } | undefined)?.id ?? 0;
 
   const ticketRow = await env.DB.prepare(
-    `SELECT t.id, COALESCE(t.title_en, t.title) AS title, t.kind, t.source, t.priority, t.attention, t.budget_cents,
+    `SELECT t.id, t.project_id, COALESCE(t.title_en, t.title) AS title, t.kind, t.source, t.priority, t.attention, t.budget_cents,
             t.first_preview, p.slug, p.name AS project_name, p.house_rules, p.protected_areas, t.work_packet
        FROM tickets t JOIN projects p ON p.id = t.project_id WHERE t.id = ?`,
   )
     .bind(picked.id)
-    .first<NodeClaim['ticket'] & { house_rules: string; protected_areas: string; work_packet: string | null }>();
+    .first<NodeClaim['ticket'] & { project_id: string; house_rules: string; protected_areas: string; work_packet: string | null }>();
+  let resolvedHouseRules = ticketRow ? parseHouseRules(ticketRow.house_rules) : [];
+  if (ticketRow) {
+    const claimTenant = await ensureProjectTenant(env, ticketRow.project_id).catch(() => null);
+    if (claimTenant) {
+      const activeRules = await activeContextForScope(env, {
+        tenantId: claimTenant,
+        projectId: ticketRow.project_id,
+        kind: 'rule',
+        includeLegacyHouseRules: true,
+      }).catch(() => []);
+      if (activeRules.length > 0) {
+        resolvedHouseRules = activeRules.map((item) => item.body);
+        if (runId > 0) {
+          await recordContextUsage(env, activeRules.map((item) => item.id), runId, t).catch(() => {});
+        }
+      }
+    }
+  }
   const ticket: NodeClaim['ticket'] | null = ticketRow
     ? {
         id: ticketRow.id,
@@ -722,7 +767,7 @@ export async function claimForNode(env: Env, nodeId: string): Promise<{ claim: N
         first_preview: ticketRow.first_preview,
         slug: ticketRow.slug,
         project_name: ticketRow.project_name,
-        houseRules: parseHouseRules(ticketRow.house_rules),
+        houseRules: resolvedHouseRules,
         protectedAreas: parseProtectedAreas(ticketRow.protected_areas),
         workPacket: parseWorkPacket(ticketRow.work_packet),
       }

@@ -13,6 +13,9 @@ import { now, type Env } from './shared.ts';
 import { ADMIN_LEASE_SECONDS } from './queue.ts';
 import { consecutiveFailedRunsSinceHuman, LOOP_BREAKER_LIMIT } from './factory.ts';
 import { withFiles, type FileMeta } from './files.ts';
+import { ensureProjectTenant } from './grants.ts';
+import { appendJournal } from './changePolicy.ts';
+import { recordMeterEvent } from './meter.ts';
 
 /** Bounds on what a run may report. A bad report must not be able to bill nonsense. */
 export const MAX_SUMMARY = 8000;
@@ -506,6 +509,40 @@ export async function finishRun(
 
   await env.DB.batch(statements);
   const runId = open?.id ?? (await newestRunId(env, ticketId));
+
+  // Phase 1 control-plane hooks: append-only decision journal (P8) and
+  // attributed meter event (P10). Best-effort so legacy/ownerless fixtures
+  // never block run completion.
+  try {
+    const tRow = await env.DB.prepare('SELECT project_id FROM tickets WHERE id = ?')
+      .bind(ticketId)
+      .first<{ project_id: string | null }>();
+    const projectId = tRow?.project_id ?? null;
+    const tenantId = projectId ? await ensureProjectTenant(env, projectId).catch(() => null) : null;
+    await appendJournal(env, {
+      tenantId,
+      entityType: 'ticket',
+      entityId: String(ticketId),
+      event: report.ok ? 'verifying' : 'halted',
+      actorType: 'agent',
+      actorId: report.model || report.executor,
+      payload: { runId, ok: report.ok, costMicroUsd, executor: report.executor, model: report.model },
+    });
+    if (tenantId && costMicroUsd > 0) {
+      await recordMeterEvent(env, {
+        tenantId,
+        projectId: projectId ?? undefined,
+        changeId: String(ticketId),
+        runId,
+        principalId: owner?.nodeId ?? report.executor,
+        category: 'model_tokens',
+        units: 1,
+        costMicroUsd,
+      });
+    }
+  } catch {
+    /* non-fatal bookkeeping */
+  }
 
   // Loop breaker: enough consecutive failures with no new human input pauses
   // the work for a senior look instead of burning the budget on another round.

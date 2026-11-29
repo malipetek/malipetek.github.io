@@ -20,6 +20,8 @@ import {
   parseWorkPacket,
   protectedAreasTouched,
 } from './factory.ts';
+import { ensureProjectTenant } from './grants.ts';
+import { routeChange, type ReviewRoute } from './changePolicy.ts';
 
 export type Verdict = 'pass' | 'attention' | 'fail' | 'skip';
 
@@ -33,6 +35,8 @@ export interface Review {
   model: string | null;
   /** True when the reviewer's model family differs from the executor's. */
   independent?: boolean;
+  /** Phase 1 deterministic review policy decision (E4). */
+  route?: ReviewRoute;
   createdAt: number;
 }
 
@@ -334,6 +338,31 @@ export async function reviewRun(
     )
     .run();
 
+  let route: ReviewRoute | undefined;
+  try {
+    const tenantId = ticket.project_id ? await ensureProjectTenant(env, ticket.project_id).catch(() => null) : null;
+    const decision = await routeChange(env, {
+      tenantId,
+      projectId: ticket.project_id,
+      entityType: 'ticket',
+      entityId: String(args.ticketId),
+      actorId: target.model,
+      facts: {
+        artifactMode: 'external_target',
+        touchedProtectedPaths: touched.length > 0,
+        addsGrants: false,
+        estimatedCostCents: Math.ceil(args.report.costUsd * 100),
+        verifiersPassed: verify?.ok !== false && parsed.verdict !== 'fail',
+        independentReviewPassed: target.independent,
+        requesterRole: 'member',
+        isProposed: false,
+      },
+    });
+    route = decision.route;
+  } catch {
+    /* non-fatal policy routing when migrations/fixtures are partial */
+  }
+
   return {
     runId: args.runId,
     verdict: parsed.verdict,
@@ -343,6 +372,7 @@ export async function reviewRun(
     buildOutput: verify?.output ?? '',
     model: target.model,
     independent: target.independent,
+    route,
     createdAt: t,
   };
 }
