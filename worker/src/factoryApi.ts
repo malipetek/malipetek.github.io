@@ -49,6 +49,9 @@ import {
   resumeAutomationRun,
   type AutomationDag,
 } from './automations.ts';
+import { listConnectorCatalog, publishConnectorToCatalog } from './connectorCatalog.ts';
+import { defineClassification } from './governance.ts';
+import { handleAppMcpRequest, type McpRpcRequest } from './appMcp.ts';
 
 type FactoryUser = { id: string; email: string; role: string };
 type FactoryEnv = HonoEnv & { Variables: { factoryUser: FactoryUser } };
@@ -606,4 +609,84 @@ factoryApi.post('/factory/tenants/:tenantId/model-pins', async (c) => {
   } catch (err) {
     return c.json({ error: String((err as Error).message || 'pin_error') }, 400);
   }
+});
+
+/* ==================== Phase 4: Catalog, Classifications & Per-App MCP ==================== */
+
+factoryApi.get('/factory/tenants/:tenantId/connector-catalog', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'connector:read', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const catalog = await listConnectorCatalog(c.env, tenantId);
+  return c.json({ catalog });
+});
+
+factoryApi.post('/factory/tenants/:tenantId/connectors/:id/publish-catalog', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const connectorId = c.req.param('id');
+  const check = await requireGrant(c, tenantId, 'connector:publish', `connector:${connectorId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => ({}))) as { catalogSlug?: string } | null;
+  try {
+    const out = await publishConnectorToCatalog(c.env, {
+      tenantId,
+      connectorId,
+      catalogSlug: body?.catalogSlug,
+      actorId: c.get('factoryUser').id,
+    });
+    return c.json(out, 201);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'publish_error') }, 400);
+  }
+});
+
+factoryApi.post('/factory/tenants/:tenantId/classifications', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'governance:write', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as {
+    label?: string;
+    description?: string;
+    blockExternalWrite?: boolean;
+    requireApprovalOnEgress?: boolean;
+  } | null;
+  if (!body?.label) return c.json({ error: 'label_required' }, 400);
+  try {
+    const policy = await defineClassification(c.env, {
+      tenantId,
+      label: body.label,
+      description: body.description,
+      blockExternalWrite: body.blockExternalWrite,
+      requireApprovalOnEgress: body.requireApprovalOnEgress,
+    });
+    return c.json({ policy }, 201);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'classification_error') }, 400);
+  }
+});
+
+factoryApi.post('/factory/tenants/:tenantId/apps/:artifactId/mcp', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const artifactId = c.req.param('artifactId');
+  const user = c.get('factoryUser');
+  const grants = await resolvePrincipalGrants(c.env, tenantId, 'human', user.id);
+  const rpc = (await c.req.json().catch(() => null)) as McpRpcRequest | null;
+  if (!rpc || typeof rpc.method !== 'string') {
+    return c.json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'invalid_request' } }, 400);
+  }
+  const response = await handleAppMcpRequest(c.env, {
+    tenantId,
+    artifactId,
+    slot: c.req.query('slot') === 'preview' ? 'preview' : 'production',
+    principalType: 'mcp',
+    principalId: user.id,
+    callerGrants: grants,
+    runtimeAdapter: {
+      async invoke(req) {
+        return { ok: true, data: { artifactId: req.artifactId, operation: req.operation, input: req.input }, durationMs: 1 };
+      },
+    },
+    rpc,
+  });
+  return c.json(response);
 });

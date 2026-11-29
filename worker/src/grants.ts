@@ -53,10 +53,16 @@ type DbEnv = Pick<Env, 'DB'>;
 
 /* ——————————————————————— pure matching ——————————————————————— */
 
-/** '*' matches every operation; 'foo:*' matches any 'foo:'-prefixed op; else exact. */
+/** '*' matches every operation; 'foo:*' matches any 'foo:'-prefixed op; segment '*' matches one colon segment; else exact. */
 export function matchOperation(pattern: string, op: string): boolean {
   if (pattern === '*') return true;
   if (pattern.endsWith(':*')) return op.startsWith(pattern.slice(0, -1));
+  if (pattern.includes(':*:')) {
+    const pSegs = pattern.split(':');
+    const oSegs = op.split(':');
+    if (pSegs.length !== oSegs.length) return false;
+    return pSegs.every((seg, i) => seg === '*' || seg === oSegs[i]);
+  }
   return pattern === op;
 }
 
