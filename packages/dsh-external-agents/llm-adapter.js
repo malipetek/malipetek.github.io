@@ -556,14 +556,19 @@ export function chunkForUpdate(update, index = 0) {
       // but saying nothing is what made a long run look stalled: the UI showed
       // "working" with no evidence of it. A line in the reasoning channel is
       // visible, collapses with the agent's thinking, and is inert.
+      // The index is the caller's: a tool line belongs at the point in the run it
+      // happened, in a block of its own. A fixed offset put every tool line into
+      // the same block whatever the agent had said since, which reordered the
+      // run — the agent would say what it was about to do, run the tools, and the
+      // evidence landed in the thinking that preceded its own sentence.
       return typeof update.title === 'string' && update.title.trim().length > 0
-        ? { type: 'reasoning-delta', index: index + 2, text: `\n→ ${update.title.trim()}\n` }
+        ? { type: 'reasoning-delta', index, text: `\n→ ${update.title.trim()}\n` }
         : null;
     case 'tool_call_update':
       // Success is silent — a run of nine `shell → completed` lines says nothing
       // a reader wants. A failure is the one outcome worth surfacing.
       return update.status === 'failed'
-        ? { type: 'reasoning-delta', index: index + 2, text: '→ failed\n' }
+        ? { type: 'reasoning-delta', index, text: '→ failed\n' }
         : null;
     default:
       return null;
@@ -956,10 +961,34 @@ export class AcpModelAdapter {
     // case — and a message assembled from out-of-order blocks can render as
     // nothing at all, which reads as "it replied but I never saw it".
     const blocks = new Map();
+    /**
+     * Blocks are allocated in order and never reused.
+     *
+     * A turn from an external agent covers the whole of *its* loop — think, call
+     * a tool, think again — where a native run is one model request per step.
+     * Giving every step its own block is what stops the run reading as a single
+     * wall: the harness renders blocks in order, so each step becomes its own
+     * segment instead of everything growing inside two blocks for the turn.
+     */
+    let nextBlock = 0;
     const indexFor = (kind) => {
-      if (!blocks.has(kind)) blocks.set(kind, blocks.size);
+      if (!blocks.has(kind)) blocks.set(kind, nextBlock++);
       return blocks.get(kind);
     };
+    /** Start a new block of this kind, so the next delta does not continue the old one. */
+    const freshBlock = (kind) => {
+      const index = nextBlock++;
+      blocks.set(kind, index);
+      queue.push({ type: 'block-start', index, blockType: kind === 'reasoning' ? 'reasoning' : 'text' });
+      return index;
+    };
+    /**
+     * Whether the agent has moved on to a new step.
+     *
+     * A tool call ends the segment of work that asked for it; the next words are
+     * about something else, so they belong in a new block.
+     */
+    let stepBreak = false;
     let updateCount = 0;
     // One line per *distinct* tool, not per invocation: an agent that runs
     // `shell` twenty times reads as one line, because twenty identical lines
@@ -993,6 +1022,9 @@ export class AcpModelAdapter {
     const onUpdate = (update) => {
       updateCount += 1;
       if (update?.sessionUpdate === 'tool_call') {
+        // The step is over: both the tool line and whatever the agent says next
+        // start new blocks, in the order they happened.
+        stepBreak = true;
         const title = typeof update.title === 'string' ? update.title.trim() : '';
         if (title.length > 0) {
           // Bounded: a status needs the shape of the work, not its history.
@@ -1000,12 +1032,28 @@ export class AcpModelAdapter {
           if (notes.tools.length > 20) notes.tools.shift();
           const status = noteStatus();
           if (status !== null) queue.push(status);
+          // Its own block, so the run reads in the order it happened.
+          queue.push(chunkForUpdate(update, freshBlock('reasoning')));
         }
         if (title.length > 0 && title === lastToolTitle) return;
         lastToolTitle = title;
+        return;
+      }
+      if (update?.sessionUpdate === 'tool_call_update' && update.status === 'failed') {
+        // A failure belongs on the tool line it refers to, not in the prose that
+        // follows it.
+        const chunk = chunkForUpdate(update, indexFor('reasoning'));
+        if (chunk !== null) queue.push(chunk);
+        return;
       }
       const reasoning = update?.sessionUpdate === 'agent_thought_chunk';
-      const chunk = chunkForUpdate(update, indexFor(reasoning ? 'reasoning' : 'text'));
+      const kind = reasoning ? 'reasoning' : 'text';
+      // A step boundary only splits the channel that speaks next; the other one
+      // is untouched until it has something to say.
+      const speakable = update?.sessionUpdate === 'agent_message_chunk' || reasoning;
+      const index = speakable && stepBreak ? freshBlock(kind) : indexFor(kind);
+      if (speakable && stepBreak) stepBreak = false;
+      const chunk = chunkForUpdate(update, index);
       if (chunk !== null) queue.push(chunk);
     };
 
