@@ -1,0 +1,687 @@
+/*
+ * Phase 2 Track 2A — minimal internal-only Portal App runtime & artifact
+ * registry (P3, B1–B6, L3).
+ *
+ * B1 — an artifact is either a `portal_app` (runs on the internal chassis) or
+ *      an `external_target` (an adopted external system: registry row and
+ *      release provenance, no bundle, no chassis, no invocation path).
+ * B2 — portal apps are internal-only in v2: `visibility` is pinned to
+ *      'internal', every typed operation goes through the grant evaluator,
+ *      and the runtime adapter is always invoked with
+ *      `allowNetworkEgress: false`.
+ * B3 — preview and production are isolated slots: each holds its own release
+ *      pointer and its own per-slot storage key, so preview code can never
+ *      touch production state (or the other way around).
+ * B4 — app ↔ caller composition narrows permissions, never widens them: the
+ *      effective rule set is intersectGrants(appDeclared, caller).
+ * B5 — releases may only ship expand-and-contract migrations (CREATE TABLE,
+ *      CREATE INDEX, ALTER TABLE ... ADD COLUMN). Destructive DDL is rejected
+ *      deterministically so a code rollback can never strand live schema.
+ * B6 — external targets are first-class artifacts without a runtime chassis.
+ * L3 — one-step rollback: production can be pointed at any earlier release,
+ *      and the pre-migration R2 snapshot captured at promote time restores
+ *      its data.
+ *
+ * Every query scopes by tenant_id (A1); invocation fails closed on missing
+ * artifact, missing release, unknown operation, denied grant, open breaker
+ * or budget breach (P2/P10).
+ */
+import { decoder, now, randomToken, type Env } from './shared.ts';
+import { evaluateGrants, intersectGrants, type GrantRule, type PrincipalType } from './grants.ts';
+import { evaluateBudget, getBreakerState, recordMeterEvent } from './meter.ts';
+
+export type ArtifactMode = 'portal_app' | 'external_target';
+export type AppKind = 'web_ui' | 'api' | 'scheduled' | 'bot' | 'widget';
+export type AppSlot = 'preview' | 'production';
+
+export interface AppOperationDef {
+  name: string;
+  effect: 'read' | 'write-internal' | 'write-external';
+  inputSchema?: Record<string, unknown>;
+  description?: string;
+}
+
+export interface ArtifactRecord {
+  id: string;
+  tenantId: string;
+  projectId: string;
+  slug: string;
+  name: string;
+  mode: ArtifactMode;
+  appKind: AppKind | null;
+  visibility: 'internal';
+  manifest: Record<string, unknown>;
+  previewReleaseId: string | null;
+  productionReleaseId: string | null;
+  chassisVersion: string;
+  status: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ReleaseRecord {
+  id: string;
+  artifactId: string;
+  tenantId: string;
+  version: number;
+  sourceSha: string | null;
+  bundleR2Key: string | null;
+  schemaMigrations: string[];
+  operations: AppOperationDef[];
+  dependencies: string[];
+  snapshotR2Key: string | null;
+  status: string;
+  createdBy: string | null;
+  createdAt: number;
+}
+
+export interface AppRuntimeAdapter {
+  invoke(req: {
+    tenantId: string;
+    artifactId: string;
+    releaseId: string;
+    slot: AppSlot;
+    operation: string;
+    input: unknown;
+    bundleCode?: string | null;
+    storageKey: string;
+    allowNetworkEgress: false;
+  }): Promise<{ ok: boolean; data?: unknown; error?: string; durationMs?: number }>;
+}
+
+const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,48}$/;
+const APP_KINDS: AppKind[] = ['web_ui', 'api', 'scheduled', 'bot', 'widget'];
+/** The only chassis the v2 internal runtime ships. External targets get none. */
+const PORTAL_CHASSIS_VERSION = 'v1';
+const EXTERNAL_CHASSIS_VERSION = 'none';
+
+interface SqlRow {
+  [key: string]: unknown;
+}
+
+async function firstRow(env: Env, sql: string, params: (string | number | null)[]): Promise<SqlRow | null> {
+  return (await env.DB.prepare(sql).bind(...params).first()) as SqlRow | null;
+}
+
+async function allRows(env: Env, sql: string, params: (string | number | null)[]): Promise<SqlRow[]> {
+  const out = (await env.DB.prepare(sql).bind(...params).all()) as { results?: SqlRow[] };
+  return out.results ?? [];
+}
+
+function toArtifact(row: SqlRow): ArtifactRecord {
+  return {
+    id: String(row.id),
+    tenantId: String(row.tenant_id),
+    projectId: String(row.project_id),
+    slug: String(row.slug),
+    name: String(row.name),
+    mode: row.mode as ArtifactMode,
+    appKind: (row.app_kind as AppKind | null) ?? null,
+    visibility: 'internal',
+    manifest: JSON.parse(String(row.manifest_json ?? '{}')) as Record<string, unknown>,
+    previewReleaseId: (row.preview_release_id as string | null) ?? null,
+    productionReleaseId: (row.production_release_id as string | null) ?? null,
+    chassisVersion: String(row.chassis_version),
+    status: String(row.status),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+function toRelease(row: SqlRow): ReleaseRecord {
+  return {
+    id: String(row.id),
+    artifactId: String(row.artifact_id),
+    tenantId: String(row.tenant_id),
+    version: Number(row.version),
+    sourceSha: (row.source_sha as string | null) ?? null,
+    bundleR2Key: (row.bundle_r2_key as string | null) ?? null,
+    schemaMigrations: JSON.parse(String(row.schema_migrations_json ?? '[]')) as string[],
+    operations: JSON.parse(String(row.operations_json ?? '[]')) as AppOperationDef[],
+    dependencies: JSON.parse(String(row.dependencies_json ?? '[]')) as string[],
+    snapshotR2Key: (row.snapshot_r2_key as string | null) ?? null,
+    status: String(row.status),
+    createdBy: (row.created_by as string | null) ?? null,
+    createdAt: Number(row.created_at),
+  };
+}
+
+async function getRelease(
+  env: Env,
+  tenantId: string,
+  artifactId: string,
+  releaseId: string,
+): Promise<ReleaseRecord | null> {
+  const row = await firstRow(
+    env,
+    `SELECT * FROM artifact_releases WHERE id = ? AND artifact_id = ? AND tenant_id = ?`,
+    [releaseId, artifactId, tenantId],
+  );
+  return row ? toRelease(row) : null;
+}
+
+async function appendJournal(
+  env: Env,
+  args: {
+    tenantId: string;
+    artifactId: string;
+    event: string;
+    actorId?: string | null;
+    payload?: Record<string, unknown>;
+  },
+): Promise<void> {
+  await env.DB.prepare(
+    `INSERT INTO change_journal
+       (tenant_id, entity_type, entity_id, event, actor_type, actor_id, payload_json, created_at)
+     VALUES (?, 'artifact', ?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(
+      args.tenantId,
+      args.artifactId,
+      args.event,
+      args.actorId ? 'agent' : 'system',
+      args.actorId ?? null,
+      JSON.stringify(args.payload ?? {}),
+      now(),
+    )
+    .run();
+}
+
+/* ==================== B5: expand-and-contract migration gate ==================== */
+
+/**
+ * Destructive DDL patterns. These are rejected before the allowlist is even
+ * consulted, with a deterministic reason per statement, so code rollback can
+ * never break a live SQLite schema (B5).
+ */
+const DESTRUCTIVE_PATTERNS: [RegExp, string][] = [
+  [/\bDROP\s+TABLE\b/i, 'drop_table'],
+  [/\bDROP\s+COLUMN\b/i, 'drop_column'],
+  [/\bDROP\s+INDEX\b/i, 'drop_index'],
+  [/\bDROP\s+(VIEW|TRIGGER)\b/i, 'drop_object'],
+  [/\bTRUNCATE\b/i, 'truncate'],
+  [/\bDELETE\s+FROM\b/i, 'delete_from'],
+  [/\bALTER\s+TABLE\b[^;]*\bRENAME\b/i, 'alter_rename'],
+  [/\bALTER\s+TABLE\b[^;]*\bDROP\b/i, 'alter_drop'],
+];
+
+/** Expand-and-contract allowlist: new tables, new indexes, new columns only. */
+const ADDITIVE_PATTERN =
+  /^\s*(CREATE\s+TABLE\b|CREATE\s+(UNIQUE\s+)?INDEX\b|ALTER\s+TABLE\s+\S+\s+ADD\s+COLUMN\b)/i;
+
+export function validateAdditiveMigrations(sqlStatements: string[]): { ok: boolean; errors: string[] } {
+  const errors: string[] = [];
+  sqlStatements.forEach((statement, index) => {
+    const normalized = statement.replace(/--[^\n]*/g, '').trim();
+    if (!normalized) return;
+    const destructive = DESTRUCTIVE_PATTERNS.find(([pattern]) => pattern.test(normalized));
+    if (destructive) {
+      errors.push(`stmt[${index}]: ${destructive[1]} is destructive — only expand-and-contract migrations are allowed`);
+      return;
+    }
+    if (!ADDITIVE_PATTERN.test(normalized)) {
+      errors.push(
+        `stmt[${index}]: unsupported statement — only CREATE TABLE, CREATE INDEX and ALTER TABLE ... ADD COLUMN are allowed`,
+      );
+    }
+  });
+  return { ok: errors.length === 0, errors };
+}
+
+/* ==================== B1/B6: artifact & release lifecycle ==================== */
+
+export async function createArtifact(
+  env: Env,
+  input: {
+    tenantId: string;
+    projectId: string;
+    slug: string;
+    name: string;
+    mode: ArtifactMode;
+    appKind?: AppKind | null;
+    manifest?: Record<string, unknown>;
+    visibility?: string;
+  },
+): Promise<ArtifactRecord> {
+  if (!SLUG_RE.test(input.slug)) throw new Error(`invalid_slug: ${input.slug}`);
+  if (input.mode !== 'portal_app' && input.mode !== 'external_target') {
+    throw new Error(`invalid_mode: ${input.mode}`);
+  }
+  const visibility = input.visibility ?? 'internal';
+  let appKind: AppKind | null = null;
+  let chassisVersion = EXTERNAL_CHASSIS_VERSION;
+  if (input.mode === 'portal_app') {
+    // B2: portal apps are internal-only in v2 — public/external visibility is refused.
+    if (visibility !== 'internal') {
+      throw new Error(`unsupported_visibility: portal_app must be internal (got ${visibility})`);
+    }
+    if (!input.appKind || !APP_KINDS.includes(input.appKind)) {
+      throw new Error(`app_kind_required: portal_app needs one of ${APP_KINDS.join('|')}`);
+    }
+    appKind = input.appKind;
+    chassisVersion = PORTAL_CHASSIS_VERSION;
+  }
+  const id = `art_${randomToken().slice(0, 20)}`;
+  const t = now();
+  await env.DB.prepare(
+    `INSERT INTO artifacts
+       (id, tenant_id, project_id, slug, name, mode, app_kind, visibility,
+        manifest_json, chassis_version, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+  )
+    .bind(
+      id,
+      input.tenantId,
+      input.projectId,
+      input.slug,
+      input.name,
+      input.mode,
+      appKind,
+      visibility,
+      JSON.stringify(input.manifest ?? {}),
+      chassisVersion,
+      t,
+      t,
+    )
+    .run();
+  const created = await getArtifact(env, input.tenantId, id);
+  if (!created) throw new Error('artifact_insert_failed');
+  return created;
+}
+
+export async function listArtifacts(env: Env, tenantId: string, projectId?: string): Promise<ArtifactRecord[]> {
+  const rows = projectId
+    ? await allRows(
+        env,
+        `SELECT * FROM artifacts WHERE tenant_id = ? AND project_id = ? ORDER BY created_at, id`,
+        [tenantId, projectId],
+      )
+    : await allRows(env, `SELECT * FROM artifacts WHERE tenant_id = ? ORDER BY created_at, id`, [tenantId]);
+  return rows.map(toArtifact);
+}
+
+export async function getArtifact(env: Env, tenantId: string, artifactId: string): Promise<ArtifactRecord | null> {
+  const row = await firstRow(env, `SELECT * FROM artifacts WHERE id = ? AND tenant_id = ?`, [artifactId, tenantId]);
+  return row ? toArtifact(row) : null;
+}
+
+export async function stageRelease(
+  env: Env,
+  input: {
+    tenantId: string;
+    artifactId: string;
+    sourceSha?: string;
+    bundleCode?: string;
+    schemaMigrations?: string[];
+    operations?: AppOperationDef[];
+    dependencies?: string[];
+    createdBy?: string;
+    allowBreakingMigration?: boolean;
+  },
+): Promise<ReleaseRecord> {
+  const artifact = await getArtifact(env, input.tenantId, input.artifactId);
+  if (!artifact) throw new Error('not_found: artifact');
+
+  // B5: expand-and-contract only — a destructive migration makes a release
+  // undeployable because rolling its code back would strand live schema.
+  const gate = validateAdditiveMigrations(input.schemaMigrations ?? []);
+  if (!gate.ok && !input.allowBreakingMigration) {
+    throw new Error(`destructive_migration: ${gate.errors.join('; ')}`);
+  }
+
+  const head = await firstRow(
+    env,
+    `SELECT MAX(version) AS v FROM artifact_releases WHERE artifact_id = ?`,
+    [input.artifactId],
+  );
+  const version = (head?.v == null ? 0 : Number(head.v)) + 1;
+
+  let bundleR2Key: string | null = null;
+  if (input.bundleCode != null && env.FILES) {
+    bundleR2Key = `apps/${input.tenantId}/${input.artifactId}/v${version}.js`;
+    await env.FILES.put(bundleR2Key, input.bundleCode);
+  }
+
+  const id = `rel_${randomToken().slice(0, 20)}`;
+  await env.DB.prepare(
+    `INSERT INTO artifact_releases
+       (id, artifact_id, tenant_id, version, source_sha, bundle_r2_key,
+        schema_migrations_json, operations_json, dependencies_json,
+        snapshot_r2_key, status, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'staged', ?, ?)`,
+  )
+    .bind(
+      id,
+      input.artifactId,
+      input.tenantId,
+      version,
+      input.sourceSha ?? null,
+      bundleR2Key,
+      JSON.stringify(input.schemaMigrations ?? []),
+      JSON.stringify(input.operations ?? []),
+      JSON.stringify(input.dependencies ?? []),
+      input.createdBy ?? null,
+      now(),
+    )
+    .run();
+
+  await appendJournal(env, {
+    tenantId: input.tenantId,
+    artifactId: input.artifactId,
+    event: 'proposed',
+    actorId: input.createdBy,
+    payload: { releaseId: id, version },
+  });
+
+  const release = await getRelease(env, input.tenantId, input.artifactId, id);
+  if (!release) throw new Error('release_insert_failed');
+  return release;
+}
+
+/** B3: promote a release into the isolated preview slot only. */
+export async function deployToPreview(
+  env: Env,
+  input: { tenantId: string; artifactId: string; releaseId: string; actorId?: string },
+): Promise<void> {
+  const artifact = await getArtifact(env, input.tenantId, input.artifactId);
+  if (!artifact) throw new Error('not_found: artifact');
+  const release = await getRelease(env, input.tenantId, input.artifactId, input.releaseId);
+  if (!release) throw new Error('not_found: release');
+
+  await env.DB.prepare(
+    `UPDATE artifacts SET preview_release_id = ?, updated_at = ? WHERE id = ? AND tenant_id = ?`,
+  )
+    .bind(input.releaseId, now(), input.artifactId, input.tenantId)
+    .run();
+  await env.DB.prepare(
+    `UPDATE artifact_releases SET status = 'preview' WHERE id = ? AND artifact_id = ? AND tenant_id = ?`,
+  )
+    .bind(input.releaseId, input.artifactId, input.tenantId)
+    .run();
+  await appendJournal(env, {
+    tenantId: input.tenantId,
+    artifactId: input.artifactId,
+    event: 'released',
+    actorId: input.actorId,
+    payload: { slot: 'preview', releaseId: input.releaseId },
+  });
+}
+
+/**
+ * Persist the app's SQLite state to R2 (L3). The key is strictly namespaced
+ * under `apps/<tenant>/<artifact>/snapshots/` so restore can verify tenant
+ * isolation by prefix.
+ */
+export async function snapshotAppState(
+  env: Env,
+  input: {
+    tenantId: string;
+    artifactId: string;
+    slot: AppSlot;
+    dumpBytes: Uint8Array;
+    releaseId?: string;
+  },
+): Promise<{ snapshotKey: string; bytes: number }> {
+  if (!env.FILES) throw new Error('files_binding_required');
+  const artifact = await getArtifact(env, input.tenantId, input.artifactId);
+  if (!artifact) throw new Error('not_found: artifact');
+
+  const snapshotKey = `apps/${input.tenantId}/${input.artifactId}/snapshots/${input.slot}-${now()}-${randomToken().slice(0, 8)}.sqlite`;
+  await env.FILES.put(snapshotKey, input.dumpBytes);
+  if (input.releaseId) {
+    await env.DB.prepare(
+      `UPDATE artifact_releases SET snapshot_r2_key = ? WHERE id = ? AND artifact_id = ? AND tenant_id = ?`,
+    )
+      .bind(snapshotKey, input.releaseId, input.artifactId, input.tenantId)
+      .run();
+  }
+  return { snapshotKey, bytes: input.dumpBytes.byteLength };
+}
+
+/** Read a snapshot back — only from this artifact's own snapshot prefix (A1). */
+export async function restoreAppState(
+  env: Env,
+  input: { tenantId: string; artifactId: string; snapshotKey: string },
+): Promise<Uint8Array | null> {
+  if (!env.FILES) return null;
+  const prefix = `apps/${input.tenantId}/${input.artifactId}/snapshots/`;
+  if (!input.snapshotKey.startsWith(prefix)) return null;
+  const obj = await env.FILES.get(input.snapshotKey);
+  if (!obj) return null;
+  return new Uint8Array(await obj.arrayBuffer());
+}
+
+/** B3: promote a release into the production slot; optionally snapshot first (L3). */
+export async function promoteToProduction(
+  env: Env,
+  input: {
+    tenantId: string;
+    artifactId: string;
+    releaseId: string;
+    actorId?: string;
+    preMigrationSnapshot?: Uint8Array;
+  },
+): Promise<{ previousReleaseId: string | null; releaseId: string; snapshotKey: string | null }> {
+  const artifact = await getArtifact(env, input.tenantId, input.artifactId);
+  if (!artifact) throw new Error('not_found: artifact');
+  const release = await getRelease(env, input.tenantId, input.artifactId, input.releaseId);
+  if (!release) throw new Error('not_found: release');
+
+  // Capture the pre-migration state FIRST so a later rollback can restore it.
+  let snapshotKey: string | null = null;
+  if (input.preMigrationSnapshot && env.FILES) {
+    snapshotKey = (
+      await snapshotAppState(env, {
+        tenantId: input.tenantId,
+        artifactId: input.artifactId,
+        slot: 'production',
+        dumpBytes: input.preMigrationSnapshot,
+        releaseId: input.releaseId,
+      })
+    ).snapshotKey;
+  }
+
+  const previousReleaseId = artifact.productionReleaseId;
+  await env.DB.prepare(
+    `UPDATE artifacts SET production_release_id = ?, updated_at = ? WHERE id = ? AND tenant_id = ?`,
+  )
+    .bind(input.releaseId, now(), input.artifactId, input.tenantId)
+    .run();
+  await env.DB.prepare(
+    `UPDATE artifact_releases SET status = 'production' WHERE id = ? AND artifact_id = ? AND tenant_id = ?`,
+  )
+    .bind(input.releaseId, input.artifactId, input.tenantId)
+    .run();
+  await appendJournal(env, {
+    tenantId: input.tenantId,
+    artifactId: input.artifactId,
+    event: 'released',
+    actorId: input.actorId,
+    payload: { slot: 'production', releaseId: input.releaseId, previousReleaseId, snapshotKey },
+  });
+  return { previousReleaseId, releaseId: input.releaseId, snapshotKey };
+}
+
+/** L3: point production back at an earlier release in one step. */
+export async function rollbackProduction(
+  env: Env,
+  input: { tenantId: string; artifactId: string; targetReleaseId?: string; actorId?: string },
+): Promise<{ fromReleaseId: string; toReleaseId: string; snapshotKey: string | null }> {
+  const artifact = await getArtifact(env, input.tenantId, input.artifactId);
+  if (!artifact) throw new Error('not_found: artifact');
+  const currentReleaseId = artifact.productionReleaseId;
+  if (!currentReleaseId) throw new Error('no_production_release');
+
+  let target: ReleaseRecord | null = null;
+  if (input.targetReleaseId) {
+    target = await getRelease(env, input.tenantId, input.artifactId, input.targetReleaseId);
+  } else {
+    const row = await firstRow(
+      env,
+      `SELECT * FROM artifact_releases
+        WHERE artifact_id = ? AND tenant_id = ? AND id <> ?
+          AND status IN ('production', 'rolled_back', 'preview')
+        ORDER BY version DESC LIMIT 1`,
+      [input.artifactId, input.tenantId, currentReleaseId],
+    );
+    if (row) {
+      target = toRelease(row);
+    } else {
+      const current = await getRelease(env, input.tenantId, input.artifactId, currentReleaseId);
+      const fallback = await firstRow(
+        env,
+        `SELECT * FROM artifact_releases
+          WHERE artifact_id = ? AND tenant_id = ? AND version < ?
+          ORDER BY version DESC LIMIT 1`,
+        [input.artifactId, input.tenantId, current?.version ?? 0],
+      );
+      if (fallback) target = toRelease(fallback);
+    }
+  }
+  if (!target) throw new Error('no_rollback_target');
+
+  const fromRelease = await getRelease(env, input.tenantId, input.artifactId, currentReleaseId);
+  await env.DB.prepare(
+    `UPDATE artifact_releases SET status = 'rolled_back' WHERE id = ? AND artifact_id = ? AND tenant_id = ?`,
+  )
+    .bind(currentReleaseId, input.artifactId, input.tenantId)
+    .run();
+  await env.DB.prepare(
+    `UPDATE artifacts SET production_release_id = ?, updated_at = ? WHERE id = ? AND tenant_id = ?`,
+  )
+    .bind(target.id, now(), input.artifactId, input.tenantId)
+    .run();
+  const snapshotKey = fromRelease?.snapshotR2Key ?? target.snapshotR2Key ?? null;
+  await appendJournal(env, {
+    tenantId: input.tenantId,
+    artifactId: input.artifactId,
+    event: 'released',
+    actorId: input.actorId,
+    payload: {
+      slot: 'production',
+      rollback: true,
+      releaseId: target.id,
+      fromReleaseId: currentReleaseId,
+      snapshotKey,
+    },
+  });
+  return { fromReleaseId: currentReleaseId, toReleaseId: target.id, snapshotKey };
+}
+
+/* ==================== B2/B3/B4/I2/C6: typed RPC invocation ==================== */
+
+/**
+ * Invoke one declared operation on a portal app. Fails closed at every gate:
+ * tenant+mode+visibility, active release for the slot, declared operation,
+ * narrowed grant intersection, project breaker, serving-class budget (I2 —
+ * a spent *variable* budget can never block deterministic serving traffic).
+ * The adapter always gets `allowNetworkEgress: false` and a per-slot storage
+ * key so preview and production state can never mix (B3).
+ */
+export async function invokePortalAppOperation(
+  env: Env,
+  input: {
+    tenantId: string;
+    artifactId: string;
+    slot: AppSlot;
+    operation: string;
+    resource: string;
+    input: unknown;
+    principalType: PrincipalType;
+    principalId: string;
+    callerGrants: GrantRule[];
+    appDeclaredGrants?: GrantRule[];
+    runtimeAdapter: AppRuntimeAdapter;
+  },
+): Promise<{ ok: boolean; data?: unknown; error?: string; durationMs?: number }> {
+  const artifact = await getArtifact(env, input.tenantId, input.artifactId);
+  if (!artifact) return { ok: false, error: 'not_found:artifact' };
+  if (artifact.mode !== 'portal_app') return { ok: false, error: 'not_portal_app' };
+  if (artifact.visibility !== 'internal') return { ok: false, error: 'forbidden:non_internal_visibility' };
+
+  const releaseId = input.slot === 'preview' ? artifact.previewReleaseId : artifact.productionReleaseId;
+  if (!releaseId) return { ok: false, error: `no_active_release:${input.slot}` };
+  const release = await getRelease(env, input.tenantId, input.artifactId, releaseId);
+  if (!release) return { ok: false, error: 'not_found:release' };
+
+  const opDef = release.operations.find((op) => op.name === input.operation);
+  if (release.operations.length > 0 && !opDef) {
+    return { ok: false, error: `unknown_operation:${input.operation}` };
+  }
+
+  // B4: the effective rule set can only ever be narrower than the caller's.
+  const effective = input.appDeclaredGrants
+    ? intersectGrants(input.appDeclaredGrants, input.callerGrants)
+    : input.callerGrants;
+  const decision = evaluateGrants(effective, {
+    operation: `app:${input.operation}`,
+    resource: input.resource,
+  });
+  if (!decision.allowed) return { ok: false, error: `forbidden:${decision.reason ?? 'denied'}` };
+
+  // P10/I3: an open breaker on the project halts app traffic.
+  const breaker = await getBreakerState(env, 'project', artifact.projectId);
+  if (breaker) return { ok: false, error: `breaker_open:${breaker.tripKind}` };
+
+  // P10/I2: serving_compute ops answer only to serving/all-class budgets.
+  const budget = await evaluateBudget(env, {
+    tenantId: input.tenantId,
+    projectId: artifact.projectId,
+    category: 'serving_compute',
+  });
+  if (!budget.allowed) return { ok: false, error: `budget:${budget.action}` };
+
+  let bundleCode: string | null = null;
+  if (release.bundleR2Key && env.FILES) {
+    const obj = await env.FILES.get(release.bundleR2Key);
+    if (obj) bundleCode = decoder.decode(await obj.arrayBuffer());
+  }
+
+  const result = await input.runtimeAdapter.invoke({
+    tenantId: input.tenantId,
+    artifactId: input.artifactId,
+    releaseId,
+    slot: input.slot,
+    operation: input.operation,
+    input: input.input,
+    bundleCode,
+    storageKey: `${input.tenantId}:${input.artifactId}:${input.slot}`,
+    allowNetworkEgress: false,
+  });
+
+  // C6: audit every executed operation.
+  await env.DB.prepare(
+    `INSERT INTO operation_logs
+       (tenant_id, project_id, target_kind, target_id, operation, resource, effect,
+        trust_tier, classifications_json, principal_type, principal_id,
+        ok, duration_ms, cost_micro_usd, error, created_at)
+     VALUES (?, ?, 'portal_app', ?, ?, ?, ?, 'trusted', '[]', ?, ?, ?, ?, 0, ?, ?)`,
+  )
+    .bind(
+      input.tenantId,
+      artifact.projectId,
+      input.artifactId,
+      input.operation,
+      input.resource,
+      opDef?.effect ?? 'read',
+      input.principalType,
+      input.principalId,
+      result.ok ? 1 : 0,
+      Math.round(result.durationMs ?? 0),
+      result.error ?? null,
+      now(),
+    )
+    .run();
+
+  // I1: attribute the serving compute to tenant -> project -> principal.
+  await recordMeterEvent(env, {
+    tenantId: input.tenantId,
+    projectId: artifact.projectId,
+    principalId: input.principalId,
+    category: 'serving_compute',
+    units: 1,
+    costMicroUsd: 0,
+  });
+
+  return result;
+}

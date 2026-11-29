@@ -1,0 +1,169 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync, readdirSync } from 'node:fs';
+import { factoryApi } from '../src/factoryApi.ts';
+import { registerIngressEndpoint } from '../src/connectors.ts';
+import { encoder, sha256 } from '../src/shared.ts';
+
+async function hmacHex(secret: string, body: string): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', key, encoder.encode(body));
+  return 'sha256=' + [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function fixture() {
+  const sql = new DatabaseSync(':memory:');
+  for (const file of readdirSync(new URL('../migrations/', import.meta.url)).filter((f) => f.endsWith('.sql')).sort()) {
+    sql.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  }
+  const DB = {
+    prepare(query: string) {
+      let values: any[] = [];
+      const stmt = {
+        bind(...args: any[]) { values = args; return stmt; },
+        async first() { return sql.prepare(query).get(...values) ?? null; },
+        async all() { return { results: sql.prepare(query).all(...values) }; },
+        async run() {
+          const r = sql.prepare(query).run(...values);
+          return { meta: { changes: Number(r.changes) } };
+        },
+      };
+      return stmt;
+    },
+    async batch(statements: any[]) {
+      return Promise.all(statements.map((s) => s.run()));
+    },
+  };
+  const future = Math.floor(Date.now() / 1000) + 3600;
+  sql.exec(`
+    INSERT INTO users(id,email,role,created_at,verified_at) VALUES
+      ('owner-a','a@example.com','client',100,100),
+      ('owner-b','b@example.com','client',100,100);
+    INSERT INTO tenants(id,slug,name,owner_user_id,created_at,updated_at) VALUES
+      ('ten_a','ten-a','Tenant A','owner-a',100,100),
+      ('ten_b','ten-b','Tenant B','owner-b',100,100);
+    INSERT INTO tenant_memberships(tenant_id,user_id,role_id,created_at) VALUES
+      ('ten_a','owner-a','role_default_owner',100),
+      ('ten_b','owner-b','role_default_owner',100);
+    INSERT INTO projects(id,slug,name,owner_user_id,tenant_id,created_at) VALUES
+      ('proj-a','proj-a','Project A','owner-a','ten_a',100);
+  `);
+  sql.prepare(`INSERT INTO sessions(token_hash,user_id,expires_at,created_at) VALUES (?,?,?,100)`).run(await sha256('tok-a'), 'owner-a', future);
+  sql.prepare(`INSERT INTO sessions(token_hash,user_id,expires_at,created_at) VALUES (?,?,?,100)`).run(await sha256('tok-b'), 'owner-b', future);
+
+  const env = { DB, SECRETS_MASTER_KEY: 'k1:phase2-factory-api-test-key' } as any;
+  const req = (method: string, path: string, token?: string, body?: unknown) =>
+    factoryApi.request(
+      path,
+      {
+        method,
+        headers: {
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+          ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+        },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      },
+      env,
+    );
+  return { env, req };
+}
+
+test('factoryApi enforces session auth and cross-tenant zero-ambient-authority grants', async () => {
+  const { req } = await fixture();
+  assert.equal((await req('GET', '/factory/tenants/ten_a/artifacts')).status, 401);
+  // Tenant B owner has zero grants on Tenant A -> 403!
+  assert.equal((await req('GET', '/factory/tenants/ten_a/artifacts', 'tok-b')).status, 403);
+  assert.equal((await req('GET', '/factory/tenants/ten_a/artifacts', 'tok-a')).status, 200);
+});
+
+test('factoryApi end-to-end: artifact release/preview/promote, connector + vault binding, context lifecycle & journal', async () => {
+  const { req } = await fixture();
+
+  const created = await req('POST', '/factory/tenants/ten_a/artifacts', 'tok-a', {
+    projectId: 'proj-a',
+    slug: 'ops-dashboard',
+    name: 'Ops Dashboard',
+    mode: 'portal_app',
+    appKind: 'web_ui',
+  });
+  assert.equal(created.status, 201);
+  const { artifact } = (await created.json()) as any;
+
+  const staged = await req('POST', `/factory/tenants/ten_a/artifacts/${artifact.id}/releases`, 'tok-a', {
+    schemaMigrations: ['CREATE TABLE widgets (id TEXT PRIMARY KEY)'],
+    operations: [{ name: 'list', effect: 'read' }],
+  });
+  assert.equal(staged.status, 201);
+  const { release } = (await staged.json()) as any;
+
+  assert.equal((await req('POST', `/factory/tenants/ten_a/artifacts/${artifact.id}/preview`, 'tok-a', { releaseId: release.id })).status, 200);
+  assert.equal((await req('POST', `/factory/tenants/ten_a/artifacts/${artifact.id}/promote`, 'tok-a', { releaseId: release.id })).status, 200);
+
+  const journalRes = await req('GET', `/factory/tenants/ten_a/journal/artifact/${artifact.id}`, 'tok-a');
+  assert.equal(journalRes.status, 200);
+  assert.ok(((await journalRes.json()) as any).entries.length >= 3);
+
+  // Connector + sealed binding
+  const connRes = await req('POST', '/factory/tenants/ten_a/connectors', 'tok-a', {
+    slug: 'ledger-api',
+    name: 'Ledger API',
+    authKind: 'bearer',
+    baseUrl: 'https://api.ledger.example',
+    definition: { allowedHosts: ['api.ledger.example'], operations: [{ name: 'list', method: 'GET', pathTemplate: '/v1/items', effect: 'read' }] },
+  });
+  assert.equal(connRes.status, 201);
+  const { connector } = (await connRes.json()) as any;
+
+  const bindRes = await req('POST', '/factory/tenants/ten_a/bindings', 'tok-a', {
+    projectId: 'proj-a',
+    connectorId: connector.id,
+    label: 'Primary Ledger',
+    secrets: { token: 'super-secret-value' },
+  });
+  assert.equal(bindRes.status, 201);
+
+  // Context lifecycle over HTTP
+  const ctxRes = await req('POST', '/factory/tenants/ten_a/context', 'tok-a', {
+    projectId: 'proj-a',
+    kind: 'rule',
+    title: 'API rule',
+    body: 'Always paginate list responses.',
+  });
+  assert.equal(ctxRes.status, 201);
+  const { item } = (await ctxRes.json()) as any;
+  assert.equal((await req('POST', `/factory/tenants/ten_a/context/${item.id}/check`, 'tok-a')).status, 200);
+  assert.equal((await req('POST', `/factory/tenants/ten_a/context/${item.id}/promote`, 'tok-a')).status, 200);
+  const activeRes = await req('GET', '/factory/tenants/ten_a/context?projectId=proj-a', 'tok-a');
+  assert.equal(((await activeRes.json()) as any).items.length, 1);
+});
+
+test('factoryApi signed webhook ingress verifies vault-sealed HMAC secret', async () => {
+  const { env } = await fixture();
+  await registerIngressEndpoint(env, {
+    tenantId: 'ten_a',
+    projectId: 'proj-a',
+    kind: 'webhook',
+    slug: 'hook-ten-a',
+    secret: 'whsec_test_123',
+    targetOperation: 'ingest_event',
+  });
+  const payload = JSON.stringify({ event: 'created', id: 42 });
+  const bad = await factoryApi.request(
+    '/factory/ingress/webhook/hook-ten-a',
+    { method: 'POST', headers: { 'x-signature-256': 'sha256=deadbeef' }, body: payload },
+    env,
+  );
+  assert.equal(bad.status, 401);
+
+  const sig = await hmacHex('whsec_test_123', payload);
+  const ok = await factoryApi.request(
+    '/factory/ingress/webhook/hook-ten-a',
+    { method: 'POST', headers: { 'x-signature-256': sig }, body: payload },
+    env,
+  );
+  assert.equal(ok.status, 200);
+  const body = (await ok.json()) as any;
+  assert.equal(body.tenantId, 'ten_a');
+  assert.equal(body.trustTier, 'untrusted');
+});

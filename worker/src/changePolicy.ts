@@ -291,7 +291,7 @@ export async function saveReviewPolicy(
   const enabled = input.enabled ?? true;
   await env.DB.prepare(
     `INSERT INTO review_policies (id, tenant_id, project_id, priority, name, conditions_json, route, enabled, created_at, updated_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).bind(
     id,
     input.tenantId ?? null,
@@ -319,13 +319,13 @@ export async function listReviewPolicies(
   const rules: ReviewPolicyRule[] = [];
   if (scope.projectId) {
     const { results } = await env.DB.prepare(
-      `SELECT ${POLICY_COLUMNS} FROM review_policies WHERE project_id = ?1 ORDER BY priority ASC`,
+      `SELECT ${POLICY_COLUMNS} FROM review_policies WHERE project_id = ? ORDER BY priority ASC`,
     ).bind(scope.projectId).all<PolicyRow>();
     rules.push(...results.map(rowToRule));
   }
   if (scope.tenantId) {
     const { results } = await env.DB.prepare(
-      `SELECT ${POLICY_COLUMNS} FROM review_policies WHERE project_id IS NULL AND tenant_id = ?1 ORDER BY priority ASC`,
+      `SELECT ${POLICY_COLUMNS} FROM review_policies WHERE project_id IS NULL AND tenant_id = ? ORDER BY priority ASC`,
     ).bind(scope.tenantId).all<PolicyRow>();
     rules.push(...results.map(rowToRule));
   }
@@ -351,7 +351,7 @@ export async function appendJournal(
 ): Promise<number> {
   const result = await env.DB.prepare(
     `INSERT INTO change_journal (tenant_id, entity_type, entity_id, event, actor_type, actor_id, payload_json, created_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   ).bind(
     input.tenantId ?? null,
     input.entityType,
@@ -399,9 +399,9 @@ export async function listJournal(
   const { results } = await env.DB.prepare(
     `SELECT id, tenant_id, entity_type, entity_id, event, actor_type, actor_id, payload_json, created_at
        FROM change_journal
-      WHERE entity_type = ?1 AND entity_id = ?2
+      WHERE entity_type = ? AND entity_id = ?
       ORDER BY id DESC
-      LIMIT ?3`,
+      LIMIT ?`,
   ).bind(entityType, entityId, limit).all<JournalRow>();
   return results.reverse().map((row) => ({
     id: row.id,

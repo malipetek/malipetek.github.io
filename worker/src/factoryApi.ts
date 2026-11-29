@@ -1,0 +1,410 @@
+/*
+ * Software Factory Platform v3 — Control-Plane HTTP Router (/factory/*).
+ *
+ * Reuses the existing portal session authentication (`sessionUser` in portal.ts)
+ * and authorizes every tenant operation through Phase 1 `resolvePrincipalGrants`
+ * + `evaluateGrants` (D1 zero ambient authority, D4 deterministic enforcement).
+ * Public webhook ingress (`/factory/ingress/webhook/:slug`) verifies vault-sealed
+ * HMAC-SHA256 signatures via `verifyWebhookIngress` (C3).
+ */
+import { Hono } from 'hono';
+import { type HonoEnv } from './shared.ts';
+import { sessionUser } from './portal.ts';
+import { evaluateGrants, resolvePrincipalGrants } from './grants.ts';
+import {
+  activeContextForScope,
+  checkContextConflicts,
+  promoteContext,
+  proposeContext,
+  type ContextKind,
+  type ContextSource,
+} from './context.ts';
+import { listJournal, type JournalEntityType } from './changePolicy.ts';
+import {
+  createArtifact,
+  deployToPreview,
+  listArtifacts,
+  promoteToProduction,
+  rollbackProduction,
+  stageRelease,
+  type AppKind,
+  type ArtifactMode,
+} from './portalApps.ts';
+import {
+  approveAndExecuteQueuedWrite,
+  bindConnector,
+  registerConnector,
+  rejectQueuedWrite,
+  verifyWebhookIngress,
+  type ConnectorAuthKind,
+  type ConnectorDefinition,
+} from './connectors.ts';
+
+type FactoryUser = { id: string; email: string; role: string };
+type FactoryEnv = HonoEnv & { Variables: { factoryUser: FactoryUser } };
+
+export const factoryApi = new Hono<FactoryEnv>();
+
+/** Public generic ingress: signed inbound webhook (C3). Verified by vault-sealed HMAC secret. */
+factoryApi.post('/factory/ingress/webhook/:slug', async (c) => {
+  const slug = c.req.param('slug');
+  const rawBody = await c.req.text();
+  const sig = c.req.header('x-signature-256') ?? c.req.header('x-hub-signature-256') ?? '';
+  const verified = await verifyWebhookIngress(c.env, { slug, rawBody, signatureHeader: sig });
+  if (!verified.ok || !verified.endpoint) return c.json({ error: 'invalid_signature' }, 401);
+  return c.json({
+    ok: true,
+    tenantId: verified.endpoint.tenantId,
+    projectId: verified.endpoint.projectId,
+    targetArtifactId: verified.endpoint.targetArtifactId,
+    targetOperation: verified.endpoint.targetOperation,
+    trustTier: 'untrusted',
+  });
+});
+
+/** Every tenant control-plane route requires a live portal session (email OTP / magic link). */
+factoryApi.use('/factory/tenants/*', async (c, next) => {
+  const header = c.req.header('authorization') ?? '';
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  if (!token) return c.json({ error: 'unauthorized' }, 401);
+  const user = await sessionUser(c.env, token);
+  if (!user) return c.json({ error: 'unauthorized' }, 401);
+  c.set('factoryUser', { id: user.id, email: user.email, role: user.role });
+  return next();
+});
+
+async function requireGrant(
+  c: { env: HonoEnv['Bindings']; get(key: 'factoryUser'): FactoryUser },
+  tenantId: string,
+  operation: string,
+  resource: string,
+  extra?: { isProposed?: boolean },
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const user = c.get('factoryUser');
+  const grants = await resolvePrincipalGrants(c.env, tenantId, 'human', user.id);
+  const res = evaluateGrants(grants, { operation, resource, isProposed: extra?.isProposed });
+  if (!res.allowed) return { ok: false, reason: res.reason ?? 'denied' };
+  return { ok: true };
+}
+
+/* ==================== P3: Artifacts & Releases ==================== */
+
+factoryApi.get('/factory/tenants/:tenantId/artifacts', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'artifact:read', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const projectId = c.req.query('projectId') || undefined;
+  const artifacts = await listArtifacts(c.env, tenantId, projectId);
+  return c.json({ artifacts });
+});
+
+factoryApi.post('/factory/tenants/:tenantId/artifacts', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'artifact:write', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as {
+    projectId?: string;
+    slug?: string;
+    name?: string;
+    mode?: ArtifactMode;
+    appKind?: AppKind | null;
+    visibility?: string;
+    manifest?: Record<string, unknown>;
+  } | null;
+  if (!body?.projectId || !body.slug || !body.name || !body.mode) {
+    return c.json({ error: 'bad_request' }, 400);
+  }
+  try {
+    const artifact = await createArtifact(c.env, {
+      tenantId,
+      projectId: body.projectId,
+      slug: body.slug,
+      name: body.name,
+      mode: body.mode,
+      appKind: body.appKind,
+      visibility: body.visibility,
+      manifest: body.manifest,
+    });
+    return c.json({ artifact }, 201);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'artifact_error') }, 400);
+  }
+});
+
+factoryApi.post('/factory/tenants/:tenantId/artifacts/:id/releases', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const artifactId = c.req.param('id');
+  const check = await requireGrant(c, tenantId, 'artifact:release', `artifact:${artifactId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as {
+    sourceSha?: string;
+    bundleCode?: string;
+    schemaMigrations?: string[];
+    operations?: Array<{ name: string; effect: 'read' | 'write-internal' | 'write-external' }>;
+    dependencies?: string[];
+  } | null;
+  try {
+    const release = await stageRelease(c.env, {
+      tenantId,
+      artifactId,
+      sourceSha: body?.sourceSha,
+      bundleCode: body?.bundleCode,
+      schemaMigrations: body?.schemaMigrations,
+      operations: body?.operations,
+      dependencies: body?.dependencies,
+      createdBy: c.get('factoryUser').id,
+    });
+    return c.json({ release }, 201);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'release_error') }, 400);
+  }
+});
+
+factoryApi.post('/factory/tenants/:tenantId/artifacts/:id/preview', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const artifactId = c.req.param('id');
+  const check = await requireGrant(c, tenantId, 'artifact:deploy', `artifact:${artifactId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as { releaseId?: string } | null;
+  if (!body?.releaseId) return c.json({ error: 'release_id_required' }, 400);
+  try {
+    await deployToPreview(c.env, { tenantId, artifactId, releaseId: body.releaseId, actorId: c.get('factoryUser').id });
+    return c.json({ ok: true });
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'preview_error') }, 400);
+  }
+});
+
+factoryApi.post('/factory/tenants/:tenantId/artifacts/:id/promote', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const artifactId = c.req.param('id');
+  const check = await requireGrant(c, tenantId, 'artifact:promote', `artifact:${artifactId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as { releaseId?: string } | null;
+  if (!body?.releaseId) return c.json({ error: 'release_id_required' }, 400);
+  try {
+    const out = await promoteToProduction(c.env, {
+      tenantId,
+      artifactId,
+      releaseId: body.releaseId,
+      actorId: c.get('factoryUser').id,
+    });
+    return c.json(out);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'promote_error') }, 400);
+  }
+});
+
+factoryApi.post('/factory/tenants/:tenantId/artifacts/:id/rollback', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const artifactId = c.req.param('id');
+  const check = await requireGrant(c, tenantId, 'artifact:promote', `artifact:${artifactId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => ({}))) as { targetReleaseId?: string } | null;
+  try {
+    const out = await rollbackProduction(c.env, {
+      tenantId,
+      artifactId,
+      targetReleaseId: body?.targetReleaseId,
+      actorId: c.get('factoryUser').id,
+    });
+    return c.json(out);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'rollback_error') }, 400);
+  }
+});
+
+/* ==================== P4: Connectors & Queued Writes ==================== */
+
+factoryApi.post('/factory/tenants/:tenantId/connectors', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'connector:write', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as {
+    slug?: string;
+    name?: string;
+    authKind?: ConnectorAuthKind;
+    baseUrl?: string;
+    definition?: ConnectorDefinition;
+  } | null;
+  if (!body?.slug || !body.name || !body.authKind || !body.definition) {
+    return c.json({ error: 'bad_request' }, 400);
+  }
+  try {
+    const connectorId = await registerConnector(c.env, {
+      tenantId,
+      slug: body.slug,
+      name: body.name,
+      authKind: body.authKind,
+      baseUrl: body.baseUrl,
+      definition: body.definition,
+      createdBy: c.get('factoryUser').id,
+    });
+    return c.json({ connector: { id: connectorId, slug: body.slug, name: body.name } }, 201);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'connector_error') }, 400);
+  }
+});
+
+factoryApi.post('/factory/tenants/:tenantId/bindings', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'connector:bind', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as {
+    projectId?: string;
+    connectorId?: string;
+    label?: string;
+    secrets?: Record<string, string>;
+    config?: Record<string, unknown>;
+  } | null;
+  if (!body?.connectorId || !body.label) return c.json({ error: 'bad_request' }, 400);
+  try {
+    const bindingId = await bindConnector(c.env, {
+      tenantId,
+      projectId: body.projectId,
+      connectorId: body.connectorId,
+      label: body.label,
+      secrets: body.secrets,
+      config: body.config,
+      createdBy: c.get('factoryUser').id,
+    });
+    return c.json({ binding: { id: bindingId, connectorId: body.connectorId, label: body.label } }, 201);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'binding_error') }, 400);
+  }
+});
+
+factoryApi.get('/factory/tenants/:tenantId/queued-writes', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'connector:read', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const status = c.req.query('status') || 'pending';
+  const { results } = await c.env.DB.prepare(
+    `SELECT id, project_id, binding_id, operation, resource, mode, principal_type, principal_id, status, created_at
+       FROM queued_writes WHERE tenant_id = ? AND status = ? ORDER BY created_at DESC LIMIT 100`,
+  )
+    .bind(tenantId, status)
+    .all();
+  return c.json({ queuedWrites: results ?? [] });
+});
+
+factoryApi.post('/factory/tenants/:tenantId/queued-writes/:id/approve', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const queuedWriteId = c.req.param('id');
+  const check = await requireGrant(c, tenantId, 'connector:approve', `queued_write:${queuedWriteId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  try {
+    const out = await approveAndExecuteQueuedWrite(c.env, {
+      tenantId,
+      queuedWriteId,
+      actorId: c.get('factoryUser').id,
+    });
+    return c.json(out);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'approve_error') }, 400);
+  }
+});
+
+factoryApi.post('/factory/tenants/:tenantId/queued-writes/:id/reject', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const queuedWriteId = c.req.param('id');
+  const check = await requireGrant(c, tenantId, 'connector:approve', `queued_write:${queuedWriteId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => ({}))) as { reason?: string } | null;
+  try {
+    await rejectQueuedWrite(c.env, {
+      tenantId,
+      queuedWriteId,
+      actorId: c.get('factoryUser').id,
+      reason: body?.reason,
+    });
+    return c.json({ ok: true });
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'reject_error') }, 400);
+  }
+});
+
+/* ==================== P7: Context & P8: Journal ==================== */
+
+factoryApi.get('/factory/tenants/:tenantId/context', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'context:read', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const items = await activeContextForScope(c.env, {
+    tenantId,
+    projectId: c.req.query('projectId') || null,
+    artifactId: c.req.query('artifactId') || null,
+    kind: (c.req.query('kind') as ContextKind | undefined) || undefined,
+  });
+  return c.json({ items });
+});
+
+factoryApi.post('/factory/tenants/:tenantId/context', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'context:propose', `tenant:${tenantId}`, { isProposed: true });
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as {
+    projectId?: string;
+    artifactId?: string;
+    kind?: ContextKind;
+    title?: string;
+    body?: string;
+    source?: ContextSource;
+    supersedesId?: string;
+  } | null;
+  if (!body?.kind || !body.title || !body.body) return c.json({ error: 'bad_request' }, 400);
+  try {
+    const item = await proposeContext(c.env, {
+      tenantId,
+      projectId: body.projectId,
+      artifactId: body.artifactId,
+      kind: body.kind,
+      title: body.title,
+      body: body.body,
+      source: body.source,
+      supersedesId: body.supersedesId,
+      createdBy: c.get('factoryUser').id,
+    });
+    return c.json({ item }, 201);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'context_error') }, 400);
+  }
+});
+
+factoryApi.post('/factory/tenants/:tenantId/context/:id/check', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const id = c.req.param('id');
+  const check = await requireGrant(c, tenantId, 'context:check', `context:${id}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  try {
+    const result = await checkContextConflicts(c.env, id);
+    return c.json(result);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'check_error') }, 400);
+  }
+});
+
+factoryApi.post('/factory/tenants/:tenantId/context/:id/promote', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const id = c.req.param('id');
+  const check = await requireGrant(c, tenantId, 'context:promote', `context:${id}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  try {
+    const item = await promoteContext(c.env, id, c.get('factoryUser').id);
+    return c.json({ item });
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'promote_error') }, 400);
+  }
+});
+
+factoryApi.get('/factory/tenants/:tenantId/journal/:entityType/:entityId', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'change:read', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const entries = await listJournal(
+    c.env,
+    c.req.param('entityType') as JournalEntityType,
+    c.req.param('entityId'),
+  );
+  return c.json({ entries });
+});
