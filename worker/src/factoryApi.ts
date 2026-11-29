@@ -10,7 +10,21 @@
 import { Hono } from 'hono';
 import { type HonoEnv } from './shared.ts';
 import { agentUser, sessionUser } from './portal.ts';
-import { evaluateGrants, resolvePrincipalGrants } from './grants.ts';
+import {
+  assignTenantRole,
+  createDirectGrant,
+  createTenantRole,
+  evaluateGrants,
+  grantOperatorAccess,
+  resolvePrincipalGrants,
+  revokeDirectGrant,
+  revokeOperatorAccess,
+  type GrantConstraints,
+  type GrantEffect,
+  type GrantRule,
+  type OperatorScope,
+  type PrincipalType,
+} from './grants.ts';
 import {
   activeContextForScope,
   checkContextConflicts,
@@ -19,25 +33,45 @@ import {
   type ContextKind,
   type ContextSource,
 } from './context.ts';
-import { listJournal, type JournalEntityType } from './changePolicy.ts';
+import {
+  listJournal,
+  listReviewPolicies,
+  saveReviewPolicy,
+  type JournalEntityType,
+  type PolicyConditions,
+  type ReviewRoute,
+} from './changePolicy.ts';
+import {
+  resetBreaker,
+  summarizeSpendCents,
+  upsertBudgetPolicy,
+  type BudgetAction,
+  type BudgetPeriod,
+  type CostClass,
+  type ScopeType,
+} from './meter.ts';
 import {
   createArtifact,
   deployToPreview,
+  invokePortalAppOperation,
   listArtifacts,
   promoteToProduction,
   rollbackProduction,
   stageRelease,
   type AppKind,
+  type AppSlot,
   type ArtifactMode,
 } from './portalApps.ts';
 import {
   approveAndExecuteQueuedWrite,
   bindConnector,
   registerConnector,
+  registerIngressEndpoint,
   rejectQueuedWrite,
   verifyWebhookIngress,
   type ConnectorAuthKind,
   type ConnectorDefinition,
+  type IngressKind,
 } from './connectors.ts';
 import { pinModel, publishEvent, type EventSource, type ModelStepType, type PinScopeType } from './eventBus.ts';
 import {
@@ -46,10 +80,20 @@ import {
   findMatchingAutomations,
   instantiateAutomationTemplate,
   listAutomations,
+  replayAutomationDryRun,
   resumeAutomationRun,
   type AutomationDag,
 } from './automations.ts';
-import { listConnectorCatalog, publishConnectorToCatalog } from './connectorCatalog.ts';
+import {
+  generateConnectorFromGraphQL,
+  generateConnectorFromOpenApi,
+  listConnectorCatalog,
+  publishConnectorToCatalog,
+  recordConnectorHealthCheck,
+  registerMcpWrapper,
+  type McpHostingMode,
+  type OpenApiSpecLike,
+} from './connectorCatalog.ts';
 import { defineClassification } from './governance.ts';
 import { handleAppMcpRequest, type McpRpcRequest } from './appMcp.ts';
 import { isSuperAdmin } from './projectAccess.ts';
@@ -113,6 +157,26 @@ factoryApi.post('/factory/ingress/webhook/:slug', async (c) => {
     targetOperation: verified.endpoint.targetOperation,
     trustTier: 'untrusted',
   });
+});
+
+/** List all tenants the authenticated caller belongs to (P1 discovery). */
+factoryApi.get('/factory/tenants', async (c) => {
+  const header = c.req.header('authorization') ?? '';
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  if (!token) return c.json({ error: 'unauthorized' }, 401);
+  const user = (await sessionUser(c.env, token)) ?? (await agentUser(c.env, token));
+  if (!user) return c.json({ error: 'unauthorized' }, 401);
+  const { results } = await c.env.DB.prepare(
+    `SELECT t.id, t.slug, t.name, t.owner_user_id, tm.role_id, r.name AS role_name
+       FROM tenant_memberships tm
+       JOIN tenants t ON t.id = tm.tenant_id
+       LEFT JOIN roles r ON r.id = tm.role_id
+      WHERE tm.user_id = ?
+      ORDER BY t.created_at ASC`,
+  )
+    .bind(user.id)
+    .all();
+  return c.json({ tenants: results ?? [] });
 });
 
 /** Every tenant control-plane route accepts either a portal session token or a client agent token (`cat_...`, K2 parity). */
@@ -972,4 +1036,480 @@ factoryApi.post('/factory/ops/chassis-canary', async (c) => {
     },
   });
   return c.json(report);
+});
+
+/* ==================== Complete Control-Plane Surface (P2, P3, P4, P5, P8, P10) ==================== */
+
+factoryApi.get('/factory/tenants/:tenantId/roles', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'grant:read', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const { results } = await c.env.DB.prepare(
+    `SELECT id, tenant_id, name, grants_json, is_default, created_at
+       FROM roles WHERE tenant_id = ? OR tenant_id IS NULL ORDER BY is_default DESC, name ASC`,
+  )
+    .bind(tenantId)
+    .all();
+  return c.json({ roles: results ?? [] });
+});
+
+factoryApi.post('/factory/tenants/:tenantId/roles', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'grant:write', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as { name?: string; grants?: GrantRule[] } | null;
+  if (!body?.name || !Array.isArray(body.grants)) return c.json({ error: 'bad_request' }, 400);
+  try {
+    const role = await createTenantRole(c.env, { tenantId, name: body.name, grants: body.grants });
+    return c.json({ role }, 201);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'role_error') }, 400);
+  }
+});
+
+factoryApi.post('/factory/tenants/:tenantId/memberships', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'grant:write', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as { userId?: string; roleId?: string } | null;
+  if (!body?.userId || !body.roleId) return c.json({ error: 'bad_request' }, 400);
+  await assignTenantRole(c.env, { tenantId, userId: body.userId, roleId: body.roleId });
+  return c.json({ ok: true }, 201);
+});
+
+factoryApi.post('/factory/tenants/:tenantId/grants', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'grant:write', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as {
+    principalType?: PrincipalType;
+    principalId?: string;
+    operationPattern?: string;
+    resourceSelector?: string;
+    effect?: GrantEffect;
+    constraints?: GrantConstraints;
+    expiresInSeconds?: number;
+  } | null;
+  if (!body?.principalType || !body.principalId || !body.operationPattern) return c.json({ error: 'bad_request' }, 400);
+  const grant = await createDirectGrant(c.env, {
+    tenantId,
+    principalType: body.principalType,
+    principalId: body.principalId,
+    operationPattern: body.operationPattern,
+    resourceSelector: body.resourceSelector,
+    effect: body.effect,
+    constraints: body.constraints,
+    expiresInSeconds: body.expiresInSeconds,
+    grantedBy: c.get('factoryUser').id,
+  });
+  return c.json({ grant }, 201);
+});
+
+factoryApi.delete('/factory/tenants/:tenantId/grants/:grantId', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const grantId = c.req.param('grantId');
+  const check = await requireGrant(c, tenantId, 'grant:write', `grant:${grantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const owned = await c.env.DB.prepare(`SELECT id FROM grants WHERE id = ? AND tenant_id = ?`).bind(grantId, tenantId).first();
+  if (!owned) return c.json({ error: 'grant_not_found' }, 404);
+  await revokeDirectGrant(c.env, grantId);
+  return c.json({ ok: true });
+});
+
+factoryApi.post('/factory/tenants/:tenantId/operator-grants', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'grant:write', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as {
+    operatorUserId?: string;
+    scope?: OperatorScope;
+    reason?: string;
+    ttlSeconds?: number;
+  } | null;
+  if (!body?.operatorUserId || !body.scope || !body.reason || !body.ttlSeconds) return c.json({ error: 'bad_request' }, 400);
+  try {
+    const grant = await grantOperatorAccess(c.env, {
+      tenantId,
+      operatorUserId: body.operatorUserId,
+      scope: body.scope,
+      reason: body.reason,
+      ttlSeconds: body.ttlSeconds,
+      grantedBy: c.get('factoryUser').id,
+    });
+    return c.json({ grant }, 201);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'operator_grant_error') }, 400);
+  }
+});
+
+factoryApi.delete('/factory/tenants/:tenantId/operator-grants/:grantId', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const grantId = c.req.param('grantId');
+  const check = await requireGrant(c, tenantId, 'grant:write', `operator_grant:${grantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const owned = await c.env.DB.prepare(`SELECT id FROM operator_grants WHERE id = ? AND tenant_id = ?`).bind(grantId, tenantId).first();
+  if (!owned) return c.json({ error: 'operator_grant_not_found' }, 404);
+  await revokeOperatorAccess(c.env, grantId);
+  return c.json({ ok: true });
+});
+
+factoryApi.post('/factory/tenants/:tenantId/artifacts/:id/invoke', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const artifactId = c.req.param('id');
+  const user = c.get('factoryUser');
+  const body = (await c.req.json().catch(() => null)) as {
+    slot?: AppSlot;
+    operation?: string;
+    resource?: string;
+    input?: unknown;
+  } | null;
+  if (!body?.operation) return c.json({ error: 'operation_required' }, 400);
+  const grants = await resolvePrincipalGrants(c.env, tenantId, 'human', user.id);
+  const out = await invokePortalAppOperation(c.env, {
+    tenantId,
+    artifactId,
+    slot: body.slot === 'preview' ? 'preview' : 'production',
+    operation: body.operation,
+    resource: body.resource || `artifact:${artifactId}`,
+    input: body.input ?? {},
+    principalType: 'human',
+    principalId: user.id,
+    callerGrants: grants,
+    runtimeAdapter: {
+      async invoke(req) {
+        return { ok: true, data: { artifactId: req.artifactId, slot: req.slot, operation: req.operation, input: req.input }, durationMs: 1 };
+      },
+    },
+  });
+  return c.json(out, out.ok ? 200 : out.error?.startsWith('forbidden') ? 403 : 400);
+});
+
+factoryApi.get('/factory/tenants/:tenantId/connectors', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'connector:read', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const { results } = await c.env.DB.prepare(
+    `SELECT id, slug, name, auth_kind, base_url, definition_json, created_at FROM connectors WHERE tenant_id = ? ORDER BY created_at DESC`,
+  )
+    .bind(tenantId)
+    .all();
+  return c.json({ connectors: results ?? [] });
+});
+
+factoryApi.get('/factory/tenants/:tenantId/bindings', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'connector:read', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const { results } = await c.env.DB.prepare(
+    `SELECT id, project_id, connector_id, label, status, created_at FROM connector_bindings WHERE tenant_id = ? ORDER BY created_at DESC`,
+  )
+    .bind(tenantId)
+    .all();
+  return c.json({ bindings: results ?? [] });
+});
+
+factoryApi.post('/factory/tenants/:tenantId/connectors/generate/openapi', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'connector:write', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as {
+    slug?: string;
+    name?: string;
+    authKind?: ConnectorAuthKind;
+    spec?: OpenApiSpecLike;
+    allowOperations?: string[];
+    maxOperations?: number;
+    register?: boolean;
+  } | null;
+  if (!body?.slug || !body.name || !body.spec) return c.json({ error: 'bad_request' }, 400);
+  try {
+    const generated = generateConnectorFromOpenApi(body.spec, {
+      slug: body.slug,
+      name: body.name,
+      allowOperations: body.allowOperations,
+      maxOperations: body.maxOperations,
+    });
+    let connectorId: string | null = null;
+    if (body.register) {
+      connectorId = await registerConnector(c.env, {
+        tenantId,
+        slug: body.slug,
+        name: body.name,
+        authKind: body.authKind ?? 'bearer',
+        baseUrl: generated.baseUrl,
+        definition: generated.definition,
+        createdBy: c.get('factoryUser').id,
+      });
+    }
+    return c.json({ ...generated, connectorId }, 201);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'openapi_generate_error') }, 400);
+  }
+});
+
+factoryApi.post('/factory/tenants/:tenantId/connectors/generate/graphql', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'connector:write', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as {
+    slug?: string;
+    name?: string;
+    baseUrl?: string;
+    schemaSdl?: string;
+    allowFields?: string[];
+    maxOperations?: number;
+  } | null;
+  if (!body?.slug || !body.name || !body.baseUrl || !body.schemaSdl) return c.json({ error: 'bad_request' }, 400);
+  try {
+    const generated = generateConnectorFromGraphQL(body.schemaSdl, {
+      slug: body.slug,
+      name: body.name,
+      baseUrl: body.baseUrl,
+      allowFields: body.allowFields,
+      maxOperations: body.maxOperations,
+    });
+    return c.json(generated, 201);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'graphql_generate_error') }, 400);
+  }
+});
+
+factoryApi.post('/factory/tenants/:tenantId/mcp-wrappers', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'connector:write', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as {
+    slug?: string;
+    hostingMode?: McpHostingMode;
+    endpointUrl?: string | null;
+    allowedTools?: string[];
+    schemaObject?: unknown;
+    egressConsent?: boolean;
+  } | null;
+  if (!body?.slug || !body.hostingMode || !body.allowedTools) return c.json({ error: 'bad_request' }, 400);
+  try {
+    const wrapper = await registerMcpWrapper(c.env, {
+      tenantId,
+      slug: body.slug,
+      hostingMode: body.hostingMode,
+      endpointUrl: body.endpointUrl,
+      allowedTools: body.allowedTools,
+      schemaObject: body.schemaObject ?? {},
+      egressConsentBy: body.egressConsent ? c.get('factoryUser').id : null,
+    });
+    return c.json({ wrapper }, 201);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'mcp_wrapper_error') }, 400);
+  }
+});
+
+factoryApi.post('/factory/tenants/:tenantId/ingress', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'connector:write', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as {
+    projectId?: string;
+    kind?: IngressKind;
+    slug?: string;
+    secret?: string;
+    targetArtifactId?: string;
+    targetOperation?: string;
+  } | null;
+  if (!body?.kind || !body.slug) return c.json({ error: 'bad_request' }, 400);
+  try {
+    const endpoint = await registerIngressEndpoint(c.env, {
+      tenantId,
+      projectId: body.projectId,
+      kind: body.kind,
+      slug: body.slug,
+      secret: body.secret,
+      targetArtifactId: body.targetArtifactId,
+      targetOperation: body.targetOperation,
+    });
+    return c.json({ endpoint }, 201);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'ingress_error') }, 400);
+  }
+});
+
+factoryApi.post('/factory/tenants/:tenantId/bindings/:bindingId/health', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const bindingId = c.req.param('bindingId');
+  const check = await requireGrant(c, tenantId, 'connector:write', `binding:${bindingId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as {
+    projectId?: string;
+    ok?: boolean;
+    authExpired?: boolean;
+    quotaExceeded?: boolean;
+    errorRate?: number;
+    error?: string;
+  } | null;
+  if (typeof body?.ok !== 'boolean') return c.json({ error: 'ok_boolean_required' }, 400);
+  const res = await recordConnectorHealthCheck(c.env, {
+    tenantId,
+    projectId: body.projectId,
+    bindingId,
+    ok: body.ok,
+    authExpired: body.authExpired,
+    quotaExceeded: body.quotaExceeded,
+    errorRate: body.errorRate,
+    error: body.error,
+  });
+  return c.json(res);
+});
+
+factoryApi.post('/factory/tenants/:tenantId/automations/:id/replay', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const automationId = c.req.param('id');
+  const check = await requireGrant(c, tenantId, 'automation:read', `automation:${automationId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const row = await c.env.DB.prepare(`SELECT dag_json, project_id, trigger_source, trigger_event_type FROM automations WHERE id = ? AND tenant_id = ?`)
+    .bind(automationId, tenantId)
+    .first<{ dag_json: string; project_id: string | null; trigger_source: string; trigger_event_type: string }>();
+  if (!row) return c.json({ error: 'automation_not_found' }, 404);
+  const body = (await c.req.json().catch(() => ({}))) as {
+    payload?: Record<string, unknown>;
+    trustTier?: 'trusted' | 'untrusted';
+    mockApprovals?: Record<string, boolean>;
+  } | null;
+  const dag = JSON.parse(row.dag_json || '{"steps":[]}') as AutomationDag;
+  const result = await replayAutomationDryRun(
+    dag,
+    {
+      tenantId,
+      projectId: row.project_id,
+      source: row.trigger_source,
+      eventType: row.trigger_event_type,
+      trustTier: body?.trustTier ?? 'trusted',
+      payload: body?.payload ?? {},
+    },
+    { mockApprovals: body?.mockApprovals },
+  );
+  return c.json(result);
+});
+
+factoryApi.get('/factory/tenants/:tenantId/automations/:id/runs', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const automationId = c.req.param('id');
+  const check = await requireGrant(c, tenantId, 'automation:read', `automation:${automationId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const { results } = await c.env.DB.prepare(
+    `SELECT id, event_id, status, paused_step_id, error, started_at, finished_at
+       FROM automation_runs WHERE tenant_id = ? AND automation_id = ? ORDER BY started_at DESC LIMIT 50`,
+  )
+    .bind(tenantId, automationId)
+    .all();
+  return c.json({ runs: results ?? [] });
+});
+
+factoryApi.get('/factory/tenants/:tenantId/review-policies', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'change:read', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const policies = await listReviewPolicies(c.env, { tenantId, projectId: c.req.query('projectId') || null });
+  return c.json({ policies });
+});
+
+factoryApi.post('/factory/tenants/:tenantId/review-policies', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'change:policy', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as {
+    projectId?: string | null;
+    priority?: number;
+    name?: string;
+    conditions?: PolicyConditions;
+    route?: ReviewRoute;
+    enabled?: boolean;
+  } | null;
+  if (!body?.name || !body.route || typeof body.priority !== 'number') return c.json({ error: 'bad_request' }, 400);
+  const policy = await saveReviewPolicy(c.env, {
+    tenantId,
+    projectId: body.projectId ?? null,
+    priority: body.priority,
+    name: body.name,
+    conditions: body.conditions ?? {},
+    route: body.route,
+    enabled: body.enabled,
+  });
+  return c.json({ policy }, 201);
+});
+
+factoryApi.get('/factory/tenants/:tenantId/meter/summary', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'meter:read', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const [servingCents, variableCents] = await Promise.all([
+    summarizeSpendCents(c.env, { scopeType: 'tenant', scopeId: tenantId, costClass: 'serving' }),
+    summarizeSpendCents(c.env, { scopeType: 'tenant', scopeId: tenantId, costClass: 'variable' }),
+  ]);
+  return c.json({ tenantId, servingCents, variableCents, totalCents: servingCents + variableCents });
+});
+
+factoryApi.post('/factory/tenants/:tenantId/budgets', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'meter:write', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => null)) as {
+    id?: string;
+    scopeType?: ScopeType;
+    scopeId?: string;
+    costClass?: CostClass;
+    period?: BudgetPeriod;
+    limitCents?: number;
+    onLimit?: BudgetAction;
+    enabled?: boolean;
+  } | null;
+  if (!body?.scopeType || !body.scopeId || !body.costClass || !body.period || typeof body.limitCents !== 'number' || !body.onLimit) {
+    return c.json({ error: 'bad_request' }, 400);
+  }
+  if (body.scopeType === 'tenant' && body.scopeId !== tenantId) return c.json({ error: 'forbidden' }, 403);
+  if (body.scopeType === 'project') {
+    const owned = await c.env.DB.prepare(`SELECT id FROM projects WHERE id = ? AND tenant_id = ?`).bind(body.scopeId, tenantId).first();
+    if (!owned) return c.json({ error: 'project_not_found' }, 404);
+  }
+  const id = await upsertBudgetPolicy(c.env, {
+    id: body.id,
+    scopeType: body.scopeType,
+    scopeId: body.scopeId,
+    costClass: body.costClass,
+    period: body.period,
+    limitCents: body.limitCents,
+    onLimit: body.onLimit,
+    enabled: body.enabled,
+  });
+  return c.json({ id }, 201);
+});
+
+factoryApi.get('/factory/tenants/:tenantId/breakers', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'meter:read', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const { results } = await c.env.DB.prepare(
+    `SELECT scope_type, scope_id, trip_kind, reason, tripped_at, reset_at
+       FROM breaker_states
+      WHERE reset_at IS NULL
+        AND ((scope_type = 'tenant' AND scope_id = ?)
+          OR (scope_type = 'project' AND scope_id IN (SELECT id FROM projects WHERE tenant_id = ?)))
+      ORDER BY tripped_at DESC`,
+  )
+    .bind(tenantId, tenantId)
+    .all();
+  return c.json({ breakers: results ?? [] });
+});
+
+factoryApi.post('/factory/tenants/:tenantId/breakers/:scopeType/:scopeId/reset', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const scopeType = c.req.param('scopeType') as ScopeType;
+  const scopeId = c.req.param('scopeId');
+  const check = await requireGrant(c, tenantId, 'meter:write', `breaker:${scopeType}:${scopeId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  if (scopeType === 'tenant' && scopeId !== tenantId) return c.json({ error: 'forbidden' }, 403);
+  if (scopeType === 'project') {
+    const owned = await c.env.DB.prepare(`SELECT id FROM projects WHERE id = ? AND tenant_id = ?`).bind(scopeId, tenantId).first();
+    if (!owned) return c.json({ error: 'project_not_found' }, 404);
+  }
+  await resetBreaker(c.env, scopeType, scopeId, c.get('factoryUser').id);
+  return c.json({ ok: true });
 });

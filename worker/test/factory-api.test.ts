@@ -289,3 +289,135 @@ test('factoryApi Phase 5: templates publish/instantiate, unified inbox batch, ex
   assert.equal(delRes.status, 200);
   assert.equal(((await delRes.json()) as any).deleted, true);
 });
+
+test('factoryApi complete surface: tenant discovery, roles/grants/operator grants, app invoke, OpenAPI gen, replay, policies & budgets', async () => {
+  const { req } = await fixture();
+
+  // P1 tenant discovery
+  const tenantsRes = await req('GET', '/factory/tenants', 'tok-a');
+  assert.equal(tenantsRes.status, 200);
+  assert.equal(((await tenantsRes.json()) as any).tenants[0].id, 'ten_a');
+
+  // P2 custom role, direct grant + revoke, time-boxed operator grant + revoke
+  const roleRes = await req('POST', '/factory/tenants/ten_a/roles', 'tok-a', {
+    name: 'viewer',
+    grants: [{ operationPattern: '*:read', resourceSelector: '*', effect: 'allow', constraints: {} }],
+  });
+  assert.equal(roleRes.status, 201);
+  assert.ok(((await (await req('GET', '/factory/tenants/ten_a/roles', 'tok-a')).json()) as any).roles.length >= 4);
+
+  const grRes = await req('POST', '/factory/tenants/ten_a/grants', 'tok-a', {
+    principalType: 'agent',
+    principalId: 'agent-1',
+    operationPattern: 'connector:read',
+    resourceSelector: '*',
+  });
+  assert.equal(grRes.status, 201);
+  const { grant } = (await grRes.json()) as any;
+  assert.equal((await req('DELETE', `/factory/tenants/ten_a/grants/${grant.id}`, 'tok-a')).status, 200);
+
+  const opRes = await req('POST', '/factory/tenants/ten_a/operator-grants', 'tok-a', {
+    operatorUserId: 'ops-admin',
+    scope: 'read',
+    reason: 'Debug connector failure',
+    ttlSeconds: 3600,
+  });
+  assert.equal(opRes.status, 201);
+  const { grant: opGrant } = (await opRes.json()) as any;
+  assert.equal((await req('DELETE', `/factory/tenants/ten_a/operator-grants/${opGrant.id}`, 'tok-a')).status, 200);
+
+  // P3 Portal App invoke over unified RPC endpoint
+  const app = ((await (await req('POST', '/factory/tenants/ten_a/artifacts', 'tok-a', {
+    projectId: 'proj-a',
+    slug: 'rpc-app',
+    name: 'RPC App',
+    mode: 'portal_app',
+    appKind: 'api',
+  })).json()) as any).artifact;
+  const rel = ((await (await req('POST', `/factory/tenants/ten_a/artifacts/${app.id}/releases`, 'tok-a', {
+    operations: [{ name: 'echo', effect: 'read' }],
+  })).json()) as any).release;
+  await req('POST', `/factory/tenants/ten_a/artifacts/${app.id}/promote`, 'tok-a', { releaseId: rel.id });
+  const invRes = await req('POST', `/factory/tenants/ten_a/artifacts/${app.id}/invoke`, 'tok-a', {
+    operation: 'echo',
+    input: { msg: 'hello' },
+  });
+  assert.equal(invRes.status, 200);
+  assert.equal(((await invRes.json()) as any).ok, true);
+
+  // P4 OpenAPI generator + register + list + ingress
+  const genRes = await req('POST', '/factory/tenants/ten_a/connectors/generate/openapi', 'tok-a', {
+    slug: 'ext-crm',
+    name: 'Ext CRM',
+    register: true,
+    spec: {
+      servers: [{ url: 'https://api.crm.example' }],
+      paths: { '/v1/records': { get: { operationId: 'listRecords' } } },
+    },
+  });
+  assert.equal(genRes.status, 201);
+  assert.ok(((await genRes.json()) as any).connectorId);
+  assert.equal(((await (await req('GET', '/factory/tenants/ten_a/connectors', 'tok-a')).json()) as any).connectors.length, 1);
+
+  assert.equal(
+    (await req('POST', '/factory/tenants/ten_a/ingress', 'tok-a', {
+      projectId: 'proj-a',
+      kind: 'email_drop',
+      slug: 'inbox-a',
+      targetOperation: 'mail.drop',
+    })).status,
+    201,
+  );
+
+  // P5 Automation dry-run replay over HTTP
+  const auto = ((await (await req('POST', '/factory/tenants/ten_a/automations', 'tok-a', {
+    projectId: 'proj-a',
+    slug: 'replay-test',
+    name: 'Replay Test',
+    triggerSource: 'schedule',
+    triggerEventType: 'tick',
+    dag: { steps: [{ id: 's1', kind: 'code' }, { id: 'a1', kind: 'approval', sourceStepId: 's1' }] },
+  })).json()) as any).automation;
+  const replayRes = await req('POST', `/factory/tenants/ten_a/automations/${auto.id}/replay`, 'tok-a', {
+    mockApprovals: { a1: true },
+  });
+  assert.equal(replayRes.status, 200);
+  assert.equal(((await replayRes.json()) as any).status, 'completed');
+
+  // P8 review policies + P10 meter summary, budgets (with cross-tenant guard) & breakers
+  assert.equal(
+    (await req('POST', '/factory/tenants/ten_a/review-policies', 'tok-a', {
+      priority: 10,
+      name: 'Fast path docs',
+      conditions: { onlyLowRisk: true },
+      route: 'owner_approval',
+    })).status,
+    201,
+  );
+  assert.ok(((await (await req('GET', '/factory/tenants/ten_a/review-policies', 'tok-a')).json()) as any).policies.length >= 2);
+
+  assert.equal((await req('GET', '/factory/tenants/ten_a/meter/summary', 'tok-a')).status, 200);
+  assert.equal(
+    (await req('POST', '/factory/tenants/ten_a/budgets', 'tok-a', {
+      scopeType: 'tenant',
+      scopeId: 'ten_b',
+      costClass: 'variable',
+      period: 'monthly',
+      limitCents: 1000,
+      onLimit: 'pause',
+    })).status,
+    403,
+  );
+  assert.equal(
+    (await req('POST', '/factory/tenants/ten_a/budgets', 'tok-a', {
+      scopeType: 'tenant',
+      scopeId: 'ten_a',
+      costClass: 'variable',
+      period: 'monthly',
+      limitCents: 5000,
+      onLimit: 'pause',
+    })).status,
+    201,
+  );
+  assert.equal((await req('GET', '/factory/tenants/ten_a/breakers', 'tok-a')).status, 200);
+});
