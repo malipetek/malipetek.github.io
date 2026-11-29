@@ -34,14 +34,15 @@ import { evaluateBudget, getBreakerState } from './meter.ts';
 
 /**
  * What a ticket has cost so far, in cents, as SQL over `t` — the same rounding
- * as `priceOf` (time and AI each rounded up to the cent). Bind HOURLY_USD as ?6.
+ * as `priceOf` (time and AI each rounded up to the cent). Bind HOURLY_USD at the
+ * SQL placeholder inside the expression.
  *
  * A first preview's budget caps the AI run only: its limit is `first_preview`,
  * and Ali's time on it is not billed, so the time part is left out.
  */
 const SPENT_CENTS_SQL = `(CASE WHEN t.first_preview = 1
   THEN (t.ai_micro_usd + 9999) / 10000
-  ELSE (t.human_seconds * ?6 * 100 + 3599) / 3600 + (t.ai_micro_usd + 9999) / 10000 END)`;
+  ELSE (t.human_seconds * ? * 100 + 3599) / 3600 + (t.ai_micro_usd + 9999) / 10000 END)`;
 
 /** The budget left, in cents, or null when the client set none. */
 export function budgetLeft(item: {
@@ -336,6 +337,20 @@ export interface NodeRow {
   offline_alerted_at: number | null;
 }
 
+/** Project slugs a scoped credential may act on, intersected with the folders this physical node reports. */
+async function slugsInProjectScope(env: Env, slugs: string[], allowedProjectIds: string[] | null): Promise<string[]> {
+  if (allowedProjectIds === null) return slugs;
+  if (!slugs.length || !allowedProjectIds.length) return [];
+  const { results } = await env.DB.prepare(
+    `SELECT id, slug FROM projects WHERE slug IN (${slugs.map(() => '?').join(',')})`,
+  )
+    .bind(...slugs)
+    .all<{ id: string; slug: string }>();
+  const allowed = new Set(allowedProjectIds);
+  const visible = new Set((results ?? []).filter((row) => allowed.has(row.id)).map((row) => row.slug));
+  return slugs.filter((slug) => visible.has(slug));
+}
+
 /**
  * Record a heartbeat and renew the leases of the runs the node says it holds.
  *
@@ -345,8 +360,23 @@ export interface NodeRow {
  *
  * @returns whether the node is draining, and which of its runs to stop.
  */
-export async function heartbeat(env: Env, node: NodeReport, running: number[]) {
+export async function heartbeat(
+  env: Env,
+  node: NodeReport,
+  running: number[],
+  allowedProjectIds: string[] | null = null,
+) {
   const t = now();
+  const visibleSlugs = await slugsInProjectScope(env, node.slugs, allowedProjectIds);
+  const runScopeClause = allowedProjectIds !== null
+    ? `AND r.ticket_id IN (SELECT t.id FROM tickets t WHERE t.project_id IN (SELECT value FROM json_each(?)))`
+    : '';
+  // SQLite accepts an UPDATE target alias but does not resolve alias-qualified
+  // outer columns in its WHERE clause, so the update form stays unqualified.
+  const updateRunScopeClause = allowedProjectIds !== null
+    ? `AND ticket_id IN (SELECT t.id FROM tickets t WHERE t.project_id IN (SELECT value FROM json_each(?)))`
+    : '';
+  const runScopeBinds = allowedProjectIds !== null ? [JSON.stringify(allowedProjectIds)] : [];
   const statements = [
     env.DB.prepare(
       `INSERT INTO nodes (id, hostname, os, capabilities, executors, slugs, slots, version, health, last_seen_at, created_at)
@@ -370,23 +400,24 @@ export async function heartbeat(env: Env, node: NodeReport, running: number[]) {
     ),
   ];
   // A node holding a project's folder has cloned it: an old clone failure no longer applies.
-  if (node.slugs.length) {
+  if (visibleSlugs.length) {
     statements.push(
       env.DB.prepare(
         `UPDATE projects SET repo_error = NULL
           WHERE repo_error IS NOT NULL AND repo IS NOT NULL AND repo <> ''
-            AND slug IN (${node.slugs.map(() => '?').join(',')})`,
-      ).bind(...node.slugs),
+            AND slug IN (${visibleSlugs.map(() => '?').join(',')})`,
+      ).bind(...visibleSlugs),
     );
   }
   const ids = running.filter((id) => Number.isInteger(id) && id > 0).slice(0, 16);
   if (ids.length) {
     statements.push(
       env.DB.prepare(
-        `UPDATE ticket_runs SET lease_expires_at = ?
+        `UPDATE ticket_runs AS r SET lease_expires_at = ?
           WHERE node_id = ? AND status = 'running' AND cancel_requested = 0
-            AND id IN (${ids.map(() => '?').join(',')})`,
-      ).bind(t + LEASE_SECONDS, node.id, ...ids),
+            AND id IN (${ids.map(() => '?').join(',')})
+            ${updateRunScopeClause}`,
+      ).bind(t + LEASE_SECONDS, node.id, ...ids, ...runScopeBinds),
     );
   }
   await env.DB.batch(statements);
@@ -394,68 +425,89 @@ export async function heartbeat(env: Env, node: NodeReport, running: number[]) {
   const [row, cancelled, lost] = await Promise.all([
     env.DB.prepare('SELECT draining, overrides FROM nodes WHERE id = ?').bind(node.id).first<{ draining: number; overrides: string }>(),
     env.DB.prepare(
-      `SELECT id FROM ticket_runs WHERE node_id = ? AND status = 'running' AND cancel_requested = 1`,
+      `SELECT r.id FROM ticket_runs r
+        WHERE r.node_id = ? AND r.status = 'running' AND r.cancel_requested = 1
+          ${runScopeClause}`,
     )
-      .bind(node.id)
+      .bind(node.id, ...runScopeBinds)
       .all<{ id: number }>(),
     // Runs the node thinks it holds but the queue no longer gives it: stop them.
     ids.length
       ? env.DB.prepare(
-          `SELECT id FROM ticket_runs WHERE id IN (${ids.map(() => '?').join(',')})
-             AND (node_id IS NOT ? OR status <> 'running')`,
+          `SELECT r.id FROM ticket_runs r
+            WHERE r.id IN (${ids.map(() => '?').join(',')})
+              AND (r.node_id IS NOT ? OR r.status <> 'running')
+              ${runScopeClause}`,
         )
-          .bind(...ids, node.id)
+          .bind(...ids, node.id, ...runScopeBinds)
           .all<{ id: number }>()
       : Promise.resolve({ results: [] as { id: number }[] }),
   ]);
   // Work the admin asked to land on its main line, for the projects this node
   // holds. The node does the git; the Worker has no repo credentials.
-  const { results: land } = node.slugs.length
+  const { results: land } = visibleSlugs.length
     ? await env.DB.prepare(
         `SELECT t.id AS ticket_id, t.kind, p.slug
            FROM tickets t JOIN projects p ON p.id = t.project_id
           WHERE t.land_requested_at IS NOT NULL AND t.status <> 'in_progress'
-            AND p.slug IN (${node.slugs.map(() => '?').join(',')})
+            AND p.slug IN (${visibleSlugs.map(() => '?').join(',')})
           ORDER BY t.land_requested_at LIMIT 5`,
       )
-        .bind(...node.slugs)
+        .bind(...visibleSlugs)
         .all<{ ticket_id: number; kind: string; slug: string }>()
     : { results: [] as { ticket_id: number; kind: string; slug: string }[] };
   // A client's agent asked for a preview build of the change it sent, on a
   // hosted-site project this node holds. The node applies the files, pushes,
   // builds and deploys — same result contract as land.
-  const { results: builds } = node.slugs.length
+  const { results: builds } = visibleSlugs.length
     ? await env.DB.prepare(
         `SELECT t.id AS ticket_id, p.slug, s.slug AS site
            FROM tickets t JOIN projects p ON p.id = t.project_id
            JOIN sites s ON s.project_id = p.id AND s.is_primary = 1 AND s.state = 'ready'
-          WHERE t.build_requested_at IS NOT NULL AND p.slug IN (${node.slugs.map(() => '?').join(',')})
+          WHERE t.build_requested_at IS NOT NULL AND p.slug IN (${visibleSlugs.map(() => '?').join(',')})
           ORDER BY t.build_requested_at LIMIT 5`,
       )
-        .bind(...node.slugs)
+        .bind(...visibleSlugs)
         .all<{ ticket_id: number; slug: string; site: string }>()
     : { results: [] as { ticket_id: number; slug: string; site: string }[] };
   // Previews Ali asked to rebuild, for sites this node holds. Taken here, so
   // one node builds each request.
-  const { results: rebuilds } = node.slugs.length
+  const { results: rebuilds } = visibleSlugs.length
     ? await env.DB.prepare(
         `UPDATE sites SET rebuild_requested_at = NULL
           WHERE rebuild_requested_at IS NOT NULL AND state = 'ready'
-            AND project_id IN (SELECT id FROM projects WHERE slug IN (${node.slugs.map(() => '?').join(',')}))
+            AND project_id IN (SELECT id FROM projects WHERE slug IN (${visibleSlugs.map(() => '?').join(',')}))
           RETURNING slug AS site, (SELECT slug FROM projects WHERE id = sites.project_id) AS slug`,
       )
-        .bind(...node.slugs)
+        .bind(...visibleSlugs)
         .all<{ site: string; slug: string }>()
     : { results: [] as { site: string; slug: string }[] };
   // A fingerprint of the project list: when it changes (a project, a repo, a
   // repo to make) the node re-reads /node/projects now instead of in ten minutes.
-  const shape = await env.DB.prepare(
-    `SELECT count(*) AS n,
-            coalesce(sum(repo IS NOT NULL AND repo <> ''), 0) AS repos,
-            coalesce(sum(repo_wanted = 1 AND repo_error IS NULL AND (repo IS NULL OR repo = '')), 0) AS wanted,
-            (SELECT count(*) FROM sites WHERE state = 'allocating') AS allocating
-       FROM projects`,
-  ).first<{ n: number; repos: number; wanted: number; allocating: number }>();
+  // The project-list fingerprint must describe only what this credential may
+  // see: a scoped token's /node/projects is filtered, so its change signal is too.
+  const shape = await (async () => {
+    if (allowedProjectIds !== null) {
+      if (!allowedProjectIds.length) return { n: 0, repos: 0, wanted: 0, allocating: 0 };
+      const inScope = allowedProjectIds.map(() => '?').join(',');
+      return env.DB.prepare(
+        `SELECT count(*) AS n,
+                coalesce(sum(repo IS NOT NULL AND repo <> ''), 0) AS repos,
+                coalesce(sum(repo_wanted = 1 AND repo_error IS NULL AND (repo IS NULL OR repo = '')), 0) AS wanted,
+                (SELECT count(*) FROM sites s WHERE s.state = 'allocating' AND s.project_id IN (${inScope})) AS allocating
+           FROM projects WHERE id IN (${inScope})`,
+      )
+        .bind(...allowedProjectIds, ...allowedProjectIds)
+        .first<{ n: number; repos: number; wanted: number; allocating: number }>();
+    }
+    return env.DB.prepare(
+      `SELECT count(*) AS n,
+              coalesce(sum(repo IS NOT NULL AND repo <> ''), 0) AS repos,
+              coalesce(sum(repo_wanted = 1 AND repo_error IS NULL AND (repo IS NULL OR repo = '')), 0) AS wanted,
+              (SELECT count(*) FROM sites WHERE state = 'allocating') AS allocating
+         FROM projects`,
+    ).first<{ n: number; repos: number; wanted: number; allocating: number }>();
+  })();
 
   return {
     projects: shape ? `${shape.n}:${shape.repos}:${shape.wanted}:${shape.allocating}` : '',
@@ -590,7 +642,11 @@ export interface NodeClaim {
  *
  * @returns the claim, or null with a reason a human can read.
  */
-export async function claimForNode(env: Env, nodeId: string): Promise<{ claim: NodeClaim | null; reason?: string }> {
+export async function claimForNode(
+  env: Env,
+  nodeId: string,
+  allowedProjectIds: string[] | null = null,
+): Promise<{ claim: NodeClaim | null; reason?: string }> {
   await reapExpired(env);
   const node = await env.DB.prepare('SELECT * FROM nodes WHERE id = ?').bind(nodeId).first<NodeRow>();
   if (!node) return { claim: null, reason: 'unknown_node' };
@@ -599,6 +655,14 @@ export async function claimForNode(env: Env, nodeId: string): Promise<{ claim: N
     .bind(nodeId)
     .first<{ n: number }>();
   if ((busy?.n ?? 0) >= node.slots) return { claim: null, reason: 'no_free_slot' };
+
+  // A project-scoped node credential narrows the physical node's folder list:
+  // holding folders for two tenants on one machine never lets its token cross
+  // from one project into the other. null keeps the legacy/unscoped behavior.
+  const scoped = allowedProjectIds !== null;
+  if (scoped && allowedProjectIds.length === 0) return { claim: null, reason: 'project_scope_excluded' };
+  const scopeClause = scoped ? `AND p.id IN (SELECT value FROM json_each(?))` : '';
+  const scopeBinds = scoped ? [JSON.stringify(allowedProjectIds)] : [];
 
   const t = now();
 
@@ -609,13 +673,14 @@ export async function claimForNode(env: Env, nodeId: string): Promise<{ claim: N
        FROM tickets t JOIN projects p ON p.id = t.project_id
       WHERE t.status = 'approved'
         AND t.proposed = 0
-        AND p.slug IN (SELECT value FROM json_each(?1))
+        AND p.slug IN (SELECT value FROM json_each(?))
         AND NOT EXISTS (SELECT 1 FROM json_each(t.requires) r
-                         WHERE r.value NOT IN (SELECT value FROM json_each(?2)))
-        AND (t.executor IS NULL OR t.executor IN (SELECT value FROM json_each(?3)))
+                         WHERE r.value NOT IN (SELECT value FROM json_each(?)))
+        AND (t.executor IS NULL OR t.executor IN (SELECT value FROM json_each(?)))
+        ${scopeClause}
       ORDER BY t.priority DESC, t.updated_at LIMIT 20`,
   )
-    .bind(node.slugs, node.capabilities, node.executors)
+    .bind(node.slugs, node.capabilities, node.executors, ...scopeBinds)
     .all<{ id: number; project_id: string; monthly_budget_cents: number | null }>();
   const excluded = new Set<number>();
   let capBlocked = false;
@@ -682,17 +747,17 @@ export async function claimForNode(env: Env, nodeId: string): Promise<{ claim: N
         SELECT t.id FROM tickets t JOIN projects p ON p.id = t.project_id
          WHERE t.status = 'approved'
            AND t.proposed = 0
-           AND p.slug IN (SELECT value FROM json_each(?2))
+           AND p.slug IN (SELECT value FROM json_each(?))
            AND NOT EXISTS (SELECT 1 FROM json_each(t.requires) r
-                            WHERE r.value NOT IN (SELECT value FROM json_each(?3)))
-           AND (t.executor IS NULL OR t.executor IN (SELECT value FROM json_each(?4)))
+                            WHERE r.value NOT IN (SELECT value FROM json_each(?)))
+           AND (t.executor IS NULL OR t.executor IN (SELECT value FROM json_each(?)))
            AND (t.budget_cents IS NULL OR ${SPENT_CENTS_SQL} < t.budget_cents)
+           ${scopeClause}
            ${exclusion}
          ORDER BY t.priority DESC, t.updated_at LIMIT 1)
       RETURNING id, kind, executor, budget_cents, human_seconds, ai_micro_usd, first_preview`,
   )
-    // ?5 is unused; SPENT_CENTS_SQL reads the rate as ?6.
-    .bind(t, node.slugs, node.capabilities, node.executors, null, HOURLY_USD)
+    .bind(t, node.slugs, node.capabilities, node.executors, HOURLY_USD, ...scopeBinds)
     .first<{
       id: number;
       kind: string;
@@ -703,9 +768,31 @@ export async function claimForNode(env: Env, nodeId: string): Promise<{ claim: N
       first_preview: number;
     }>();
   if (!picked) {
+    // A scoped credential polling a machine that only has out-of-scope work is
+    // an authorization rejection, not merely an empty queue. The claim route
+    // turns this reason into 403; unscoped and legacy callers never see it.
+    const scopeExcluded = scoped
+      ? Boolean(
+          await env.DB.prepare(
+            `SELECT 1 FROM tickets t JOIN projects p ON p.id = t.project_id
+              WHERE t.status = 'approved' AND t.proposed = 0
+                AND p.slug IN (SELECT value FROM json_each(?))
+                AND p.id NOT IN (SELECT value FROM json_each(?))
+              LIMIT 1`,
+          )
+            .bind(node.slugs, scopeBinds[0])
+            .first(),
+        )
+      : false;
     return {
       claim: null,
-      reason: capBlocked ? 'monthly_budget_reached' : loopHit.length ? 'loop_broken' : 'nothing_eligible',
+      reason: capBlocked
+        ? 'monthly_budget_reached'
+        : loopHit.length
+          ? 'loop_broken'
+          : scopeExcluded
+            ? 'project_scope_excluded'
+            : 'nothing_eligible',
     };
   }
 

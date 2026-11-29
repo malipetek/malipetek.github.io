@@ -83,47 +83,127 @@ function parseScopes(raw: string | null): string[] {
  * SHA-256 hash is stored. nodeId is normalized so case and stray space never
  * fork one machine into two identities.
  */
+export interface NodeTokenRecord {
+  id: string;
+  nodeId: string;
+  tenantId: string | null;
+  projectIds: string[] | null;
+  label: string | null;
+  createdAt: number;
+  lastUsedAt: number | null;
+  expiresAt: number | null;
+  revokedAt: number | null;
+}
+
+type NodeTokenRow = {
+  id: string;
+  node_id: string;
+  tenant_id: string | null;
+  allowed_project_ids: string | null;
+  label: string | null;
+  created_at: number;
+  last_used_at: number | null;
+  expires_at: number | null;
+  revoked_at: number | null;
+};
+
+function nodeTokenRecord(row: NodeTokenRow): NodeTokenRecord {
+  return {
+    id: row.id,
+    nodeId: row.node_id,
+    tenantId: row.tenant_id,
+    projectIds: parseProjectIds(row.allowed_project_ids),
+    label: row.label,
+    createdAt: row.created_at,
+    lastUsedAt: row.last_used_at,
+    expiresAt: row.expires_at,
+    revokedAt: row.revoked_at,
+  };
+}
+
 export async function mintNodeToken(
   env: NodeAuthEnv,
   opts: {
     nodeId: string;
+    tenantId?: string | null;
+    projectIds?: string[] | null;
+    label?: string | null;
+    expiresAt?: number | null;
     allowedProjectIds?: string[] | null;
     scopes?: string[];
     expiresInSeconds?: number | null;
     createdBy?: string | null;
   },
-): Promise<{ id: string; token: string; nodeId: string; allowedProjectIds: string[] | null; expiresAt: number | null }> {
+): Promise<{
+  id: string;
+  token: string;
+  nodeId: string;
+  tenantId: string | null;
+  projectIds: string[] | null;
+  allowedProjectIds: string[] | null;
+  label: string | null;
+  createdAt: number;
+  expiresAt: number | null;
+}> {
   const nodeId = normalizeNodeId(opts.nodeId);
   if (!nodeId) throw new Error('node_id_required');
   const id = `nt_${randomToken()}`;
   const token = `${NODE_TOKEN_PREFIX}${randomToken()}`;
-  const allowedProjectIds = opts.allowedProjectIds ?? null;
-  const expiresAt = opts.expiresInSeconds == null ? null : now() + opts.expiresInSeconds;
+  const projectIds = opts.projectIds ?? opts.allowedProjectIds ?? null;
+  const tenantId = opts.tenantId?.trim() || null;
+  const label = opts.label?.trim() || null;
+  const expiresAt = opts.expiresAt ?? (opts.expiresInSeconds == null ? null : now() + opts.expiresInSeconds);
+  const createdAt = now();
   await env.DB.prepare(
-    `INSERT INTO node_tokens (id, node_id, token_hash, allowed_project_ids, scopes, created_by, expires_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO node_tokens
+       (id, node_id, token_hash, tenant_id, allowed_project_ids, label, scopes, created_by, expires_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       id,
       nodeId,
       await sha256(token),
-      allowedProjectIds === null ? null : JSON.stringify(allowedProjectIds),
+      tenantId,
+      projectIds === null ? null : JSON.stringify(projectIds),
+      label,
       JSON.stringify(opts.scopes ?? ['node']),
       opts.createdBy ?? null,
       expiresAt,
-      now(),
+      createdAt,
     )
     .run();
-  return { id, token, nodeId, allowedProjectIds, expiresAt };
+  return {
+    id,
+    token,
+    nodeId,
+    tenantId,
+    projectIds,
+    allowedProjectIds: projectIds,
+    label,
+    createdAt,
+    expiresAt,
+  };
+}
+
+/** List every token minted for one node, newest first, with hashes omitted. */
+export async function listNodeTokens(env: NodeAuthEnv, nodeId: string): Promise<NodeTokenRecord[]> {
+  const normalized = normalizeNodeId(nodeId);
+  const { results } = await env.DB.prepare(
+    `SELECT id, node_id, tenant_id, allowed_project_ids, label, created_at, last_used_at, expires_at, revoked_at
+       FROM node_tokens WHERE node_id = ? ORDER BY created_at DESC`,
+  )
+    .bind(normalized)
+    .all<NodeTokenRow>();
+  return (results ?? []).map(nodeTokenRecord);
 }
 
 /** Revoke one node credential by its row id. True when a live token died. */
-export async function revokeNodeToken(env: NodeAuthEnv, tokenId: string): Promise<boolean> {
-  const result = await env.DB.prepare(
-    `UPDATE node_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`,
-  )
-    .bind(now(), tokenId)
-    .run();
+export async function revokeNodeToken(env: NodeAuthEnv, tokenId: string, nodeId?: string): Promise<boolean> {
+  const sql = nodeId
+    ? `UPDATE node_tokens SET revoked_at = ? WHERE id = ? AND node_id = ? AND revoked_at IS NULL`
+    : `UPDATE node_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`;
+  const params = nodeId ? [now(), tokenId, normalizeNodeId(nodeId)] : [now(), tokenId];
+  const result = await env.DB.prepare(sql).bind(...params).run();
   return (result.meta.changes ?? 0) > 0;
 }
 

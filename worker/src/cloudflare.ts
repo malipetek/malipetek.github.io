@@ -21,6 +21,8 @@ import {
   type FactoryQueueMessage,
 } from './factoryRuntime.ts';
 
+export { FactoryAutomationWorkflow, PortalAppStateDO } from './factoryCloudflare.ts';
+
 /**
  * The five-minute watchdog.
  *
@@ -81,8 +83,12 @@ export default {
         // Watchmen file capped, deduplicated proposals once per UTC day per
         // project; the Friday digest mails owners once per ISO week. Neither
         // may ever affect the other cron jobs.
-        runProjectWatchmen(env).catch((error) => console.error('watchmen_failed', error)),
-        sendWeeklyDigests(env).catch((error) => console.error('digest_failed', error)),
+        (env as Env & { SF_V3_REPLACE_LEGACY_CRON?: string }).SF_V3_REPLACE_LEGACY_CRON === '1'
+          ? Promise.resolve()
+          : runProjectWatchmen(env).catch((error) => console.error('watchmen_failed', error)),
+        (env as Env & { SF_V3_REPLACE_LEGACY_CRON?: string }).SF_V3_REPLACE_LEGACY_CRON === '1'
+          ? Promise.resolve()
+          : sendWeeklyDigests(env).catch((error) => console.error('digest_failed', error)),
         // Software Factory v3: scheduled P5 automations and pending P6 event drain.
         runScheduledAutomations(env).catch((error) => console.error('factory_schedule_failed', error)),
       ]),

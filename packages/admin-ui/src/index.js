@@ -4,3 +4,4 @@ export { BoardView, ListView, InboxView } from './board.jsx';
 export { FleetView, ClientsView, SettingsView } from './fleet.jsx';
 export { MarketingView } from './marketing.jsx';
 export { SeoView } from './seo.jsx';
+export { FactoryOpsView } from './factory-ops.jsx';

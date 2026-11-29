@@ -55,7 +55,17 @@ export type BrokerRegistry = ReadonlyMap<BrokerId, AuthBroker>;
 
 /* ============================== C1: definitions ============================== */
 
-export type ConnectorAuthKind = 'none' | 'api_key' | 'bearer' | 'basic' | 'oauth_broker' | 'webhook_hmac';
+export const CONNECTOR_AUTH_KINDS = [
+  'none',
+  'api_key',
+  'bearer',
+  'basic',
+  'oauth_native',
+  'oauth_broker',
+  'hmac_webhook',
+  'email_drop',
+] as const;
+export type ConnectorAuthKind = (typeof CONNECTOR_AUTH_KINDS)[number];
 export type OperationEffect = 'read' | 'write-internal' | 'write-external';
 export type TrustTier = 'trusted' | 'untrusted';
 export type ConnectorMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -282,6 +292,13 @@ export async function registerConnector(
   },
 ): Promise<string> {
   if (!SLUG.test(input.slug)) throw new Error(`Invalid connector slug: ${input.slug}`);
+  if (!CONNECTOR_AUTH_KINDS.includes(input.authKind)) {
+    throw new Error(`Invalid connector authKind: ${String(input.authKind)}. Expected one of: ${CONNECTOR_AUTH_KINDS.join(', ')}`);
+  }
+  if (input.tenantId == null) {
+    const existing = await firstRow(env, `SELECT id FROM connectors WHERE tenant_id IS NULL AND slug = ?`, [input.slug]);
+    if (existing) throw new Error(`Shared catalog connector slug already exists: ${input.slug}`);
+  }
   const definition = input.definition;
   if (!Array.isArray(definition.operations) || definition.operations.length === 0) {
     throw new Error('Connector definition must declare at least one operation');

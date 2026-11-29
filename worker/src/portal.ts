@@ -172,6 +172,7 @@ import {
   verifySlackSignature,
   type ProjectRole,
 } from './frontline.ts';
+import { publishEvent, type EventSource, type EventTrustTier } from './eventBus.ts';
 
 // Kept exported from here for the modules that already import them from the
 // portal; the implementations live in shared.ts.
@@ -221,6 +222,115 @@ export type PortalEnv = HonoEnv & { Variables: { user: User; viaAgent: boolean }
 type Ctx = Context<PortalEnv>;
 
 /* ——————————————————————— helpers ——————————————————————— */
+
+type FactoryEventsEnv = Env & { FACTORY_EVENTS_QUEUE?: { send(msg: unknown): Promise<void> } };
+
+async function publishOrganicEvent(
+  env: Env,
+  input: {
+    tenantId: string;
+    projectId: string | null;
+    source: EventSource;
+    eventType: 'feedback.submitted' | 'notes.dropped';
+    trustTier?: EventTrustTier;
+    idempotencyKey: string;
+    payload: Record<string, unknown>;
+  },
+): Promise<boolean> {
+  try {
+    await publishEvent(env, {
+      tenantId: input.tenantId,
+      projectId: input.projectId,
+      source: input.source,
+      eventType: input.eventType,
+      trustTier: input.trustTier,
+      idempotencyKey: input.idempotencyKey,
+      payload: input.payload,
+      queue: (env as FactoryEventsEnv).FACTORY_EVENTS_QUEUE,
+    });
+    return true;
+  } catch (error) {
+    console.warn('p6_event_publish_failed', input.eventType, String(error));
+    return false;
+  }
+}
+
+export async function publishFeedbackSubmittedEvent(
+  env: Env,
+  args: {
+    tenantId: string;
+    projectId: string | null;
+    ticketId: number;
+    messageId: number;
+    userId: string;
+    vote: 1 | -1 | 0;
+    messageBody?: string | null;
+  },
+): Promise<boolean> {
+  try {
+    return await publishOrganicEvent(env, {
+      tenantId: args.tenantId,
+      projectId: args.projectId,
+      source: 'feedback',
+      eventType: 'feedback.submitted',
+      idempotencyKey: `feedback:${args.ticketId}:${args.messageId}:${args.userId}:${args.vote}`,
+      payload: {
+        ticketId: args.ticketId,
+        messageId: args.messageId,
+        userId: args.userId,
+        vote: args.vote,
+        note: (args.messageBody ?? '').slice(0, 1000) || null,
+      },
+    });
+  } catch (error) {
+    console.warn('p6_event_publish_failed', 'feedback.submitted', String(error));
+    return false;
+  }
+}
+
+export async function publishNotesDroppedEvent(
+  env: Env,
+  args: {
+    tenantId: string;
+    projectId: string;
+    title?: string | null;
+    transcript: string;
+    createdTicketIds?: number[];
+  },
+): Promise<boolean> {
+  try {
+    const contentHash = await sha256(`${args.projectId}\n${args.title ?? ''}\n${args.transcript}`);
+    return await publishOrganicEvent(env, {
+      tenantId: args.tenantId,
+      projectId: args.projectId,
+      source: 'file',
+      eventType: 'notes.dropped',
+      trustTier: 'trusted',
+      idempotencyKey: `notes:${args.projectId}:${contentHash}`,
+      payload: {
+        title: args.title || null,
+        text: args.transcript,
+        createdTicketIds: args.createdTicketIds ?? [],
+      },
+    });
+  } catch (error) {
+    console.warn('p6_event_publish_failed', 'notes.dropped', String(error));
+    return false;
+  }
+}
+
+async function projectTenantId(env: Env, projectId: string | null): Promise<string | null> {
+  if (!projectId) return null;
+  try {
+    const row = await env.DB.prepare('SELECT tenant_id FROM projects WHERE id = ?')
+      .bind(projectId)
+      .first<{ tenant_id: string | null }>();
+    return row?.tenant_id ?? null;
+  } catch (error) {
+    console.warn('p6_tenant_lookup_failed', String(error));
+    return null;
+  }
+}
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -2945,11 +3055,23 @@ portal.post('/portal/tickets/:id/messages/:messageId/feedback', async (c) => {
   const body = await readJson<{ vote?: unknown }>(c);
   const vote = body?.vote;
   if (vote !== 1 && vote !== -1 && vote !== 0) return reply(c, { error: 'bad_vote' }, 400);
-  const message = await c.env.DB.prepare('SELECT id FROM ticket_messages WHERE id = ? AND ticket_id = ? AND internal = 0')
+  const message = await c.env.DB.prepare('SELECT id, body FROM ticket_messages WHERE id = ? AND ticket_id = ? AND internal = 0')
     .bind(messageId, ticket.id)
-    .first();
+    .first<{ id: number; body: string }>();
   if (!message) return reply(c, { error: 'not_found' }, 404);
   await c.env.DB.prepare('UPDATE ticket_messages SET feedback = ? WHERE id = ?').bind(vote === 0 ? null : vote, messageId).run();
+  const tenantId = await projectTenantId(c.env, ticket.project_id);
+  if (tenantId) {
+    await publishFeedbackSubmittedEvent(c.env, {
+      tenantId,
+      projectId: ticket.project_id,
+      ticketId: ticket.id,
+      messageId,
+      userId: c.get('user').id,
+      vote,
+      messageBody: message.body,
+    });
+  }
   return reply(c, { ok: true, feedback: vote || null });
 });
 
@@ -2970,11 +3092,14 @@ async function fileMeetingProposals(c: Ctx, projectId: string) {
     .first<{ name: string; owner_user_id: string | null; created_by: string | null; protected_areas: string | null }>();
   if (!project) return reply(c, { error: 'not_found' }, 404);
   const protectedAreas = parseProtectedAreas(project.protected_areas);
+  const tenantId = await projectTenantId(env, projectId);
   const proposals = await extractMeetingProposals(env, {
     projectName: project.name,
     transcript,
     meetingTitle: title || undefined,
     protectedAreas,
+    tenantId,
+    projectId,
   });
   const created: { id: number; title: string; summary: string }[] = [];
   const t = now();
@@ -3001,6 +3126,15 @@ async function fileMeetingProposals(c: Ctx, projectId: string) {
     if (!inserted) continue;
     await postMessage(env, inserted.id, 'client', `“${p.quote}”\n\n${p.summary}`, false, [], t);
     created.push({ id: inserted.id, title: ticketTitle, summary: p.summary });
+  }
+  if (tenantId) {
+    await publishNotesDroppedEvent(env, {
+      tenantId,
+      projectId,
+      title: title || null,
+      transcript,
+      createdTicketIds: created.map((ticket) => ticket.id),
+    });
   }
   return reply(c, { ok: true, count: created.length, tickets: created }, 201);
 }

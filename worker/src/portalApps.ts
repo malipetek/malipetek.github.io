@@ -26,7 +26,7 @@
  * artifact, missing release, unknown operation, denied grant, open breaker
  * or budget breach (P2/P10).
  */
-import { decoder, now, randomToken, type Env } from './shared.ts';
+import { decoder, encoder, now, randomToken, type Env } from './shared.ts';
 import { evaluateGrants, intersectGrants, type GrantRule, type PrincipalType } from './grants.ts';
 import { evaluateBudget, getBreakerState, recordMeterEvent } from './meter.ts';
 
@@ -87,6 +87,239 @@ export interface AppRuntimeAdapter {
     storageKey: string;
     allowNetworkEgress: false;
   }): Promise<{ ok: boolean; data?: unknown; error?: string; durationMs?: number }>;
+}
+
+
+type ProductionAppEnv = Env & {
+  TENANT_WORKERS?: WorkerLoader;
+  APP_STATE?: DurableObjectNamespace;
+};
+
+export interface ProductionAppRuntimeAdapter extends AppRuntimeAdapter {
+  /** Honest binding readiness: both the dynamic loader and per-slot state DO are present. */
+  runtimeBound: boolean;
+  exportState(storageKey: string): Promise<Uint8Array>;
+  restoreState(storageKey: string, bytes: Uint8Array): Promise<void>;
+}
+
+function runtimeUnavailable(reason: string, durationMs = 0) {
+  return { ok: false, error: `runtime_unavailable:${reason}`, durationMs };
+}
+
+function appStateStub(env: ProductionAppEnv, storageKey: string): unknown | null {
+  const ns = env.APP_STATE as DurableObjectNamespace | undefined;
+  if (!ns) return null;
+  return ns.get(ns.idFromName(storageKey)) as unknown;
+}
+
+/** ESM runner installed next to the tenant bundle inside the zero-egress dynamic worker. */
+export function portalAppDynamicRunnerSource(): string {
+  return `import * as appModule from './app.js';
+
+function stateFacade(raw) {
+  if (!raw) return null;
+  return {
+    get: (key) => raw.getStateValue(key),
+    set: (key, value) => raw.setStateValue(key, value),
+    delete: (key) => raw.deleteStateValue(key),
+    export: () => raw.exportState(),
+    import: (bytes) => raw.importState(bytes),
+  };
+}
+
+function pickOperation(module, operation) {
+  const target = module.default ?? module;
+  if (target && typeof target.invoke === 'function') {
+    return (operation, input, context) => target.invoke(operation, input, context);
+  }
+  if (target && operation && typeof target[operation] === 'function') return target[operation].bind(target);
+  if (typeof module[operation] === 'function') return module[operation];
+  return null;
+}
+
+export default {
+  async fetch(request, env) {
+    try {
+      const payload = await request.json();
+      const context = {
+        tenantId: env.TENANT_ID,
+        artifactId: env.ARTIFACT_ID,
+        releaseId: env.RELEASE_ID,
+        slot: env.SLOT,
+        storageKey: env.STORAGE_KEY,
+        state: stateFacade(env.APP_STATE),
+        allowNetworkEgress: false,
+      };
+      const operation = pickOperation(appModule, payload.operation);
+      if (!operation) {
+        if (payload.operation === '__chassis_health__') {
+          return Response.json({
+            ok: true,
+            data: {
+              healthy: true,
+              loaded: true,
+              runtimeBound: true,
+              targetChassisVersion: payload.input && payload.input.targetChassisVersion ? payload.input.targetChassisVersion : null,
+            },
+          });
+        }
+        return Response.json({ ok: false, error: 'operation_not_exported' }, { status: 500 });
+      }
+      const data = await operation(payload.operation, payload.input, context);
+      return Response.json({ ok: true, data: data === undefined ? null : data });
+    } catch (error) {
+      return Response.json({ ok: false, error: String((error && error.message) || error).slice(0, 300) }, { status: 500 });
+    }
+  },
+};
+`;
+}
+
+async function releaseRuntimeRow(
+  env: Env,
+  artifactId: string,
+  releaseId: string,
+): Promise<{ bundleR2Key: string | null; manifestValid: boolean; operationsValid: boolean } | null> {
+  const row = await env.DB.prepare(
+    `SELECT r.bundle_r2_key, r.operations_json, a.manifest_json
+       FROM artifact_releases r
+       JOIN artifacts a ON a.id = r.artifact_id
+      WHERE r.id = ? AND r.artifact_id = ?`,
+  )
+    .bind(releaseId, artifactId)
+    .first<{ bundle_r2_key: string | null; operations_json: string; manifest_json: string }>();
+  if (!row) return null;
+  let manifestValid = false;
+  let operationsValid = false;
+  try {
+    const manifest = JSON.parse(row.manifest_json || '{}') as unknown;
+    manifestValid = Boolean(manifest && typeof manifest === 'object' && !Array.isArray(manifest));
+  } catch {
+    manifestValid = false;
+  }
+  try {
+    operationsValid = Array.isArray(JSON.parse(row.operations_json || '[]'));
+  } catch {
+    operationsValid = false;
+  }
+  return { bundleR2Key: row.bundle_r2_key ?? null, manifestValid, operationsValid };
+}
+
+/**
+ * Production Portal App runtime adapter. Apps execute only inside a dynamic
+ * worker loaded with `globalOutbound: null`; state is the per-(artifact,slot)
+ * APP_STATE Durable Object passed back over RPC. When either runtime binding is
+ * absent this adapter fails explicitly — it never echoes input as a fake success.
+ */
+export function createProductionAppRuntimeAdapter(
+  env: ProductionAppEnv,
+  options: { workerLoader?: WorkerLoader; appState?: DurableObjectNamespace } = {},
+): ProductionAppRuntimeAdapter {
+  const loader = options.workerLoader ?? env.TENANT_WORKERS;
+  const stateNamespace = options.appState ?? env.APP_STATE;
+  const runtimeBound = Boolean(loader && stateNamespace);
+  const runtimeEnv: ProductionAppEnv = { ...env, TENANT_WORKERS: loader, APP_STATE: stateNamespace };
+
+  return {
+    runtimeBound,
+
+    async exportState(storageKey) {
+      const ns = stateNamespace;
+      if (!ns) throw new Error('runtime_unavailable:app_state_not_bound');
+      const stub = ns.get(ns.idFromName(storageKey)) as unknown as { exportState(): Promise<Uint8Array> };
+      return stub.exportState();
+    },
+
+    async restoreState(storageKey, bytes) {
+      const ns = stateNamespace;
+      if (!ns) throw new Error('runtime_unavailable:app_state_not_bound');
+      const stub = ns.get(ns.idFromName(storageKey)) as unknown as { importState(bytes: Uint8Array): Promise<void> };
+      await stub.importState(bytes);
+    },
+
+    async invoke(req) {
+      const started = Date.now();
+      if (!loader) return runtimeUnavailable('dynamic_worker_loader_not_bound', Date.now() - started);
+      if (!stateNamespace) return runtimeUnavailable('app_state_not_bound', Date.now() - started);
+      if (!env.FILES) return runtimeUnavailable('files_binding_not_bound', Date.now() - started);
+
+      const release = await releaseRuntimeRow(env, req.artifactId, req.releaseId);
+      if (!release) return { ok: false, error: 'runtime_unavailable:release_not_found', durationMs: Date.now() - started };
+      if (!release.manifestValid || !release.operationsValid) {
+        return { ok: false, error: 'runtime_unavailable:manifest_invalid', durationMs: Date.now() - started, data: { runtimeBound: true } };
+      }
+      if (!release.bundleR2Key) {
+        return { ok: false, error: 'runtime_unavailable:bundle_key_missing', durationMs: Date.now() - started, data: { runtimeBound: true } };
+      }
+      const object = await env.FILES.get(release.bundleR2Key);
+      if (!object) {
+        return { ok: false, error: 'runtime_unavailable:bundle_missing_in_r2', durationMs: Date.now() - started, data: { runtimeBound: true } };
+      }
+      const bundleCode = decoder.decode(await object.arrayBuffer());
+      const state = appStateStub(runtimeEnv, req.storageKey);
+      if (!state) return runtimeUnavailable('app_state_not_bound', Date.now() - started);
+
+      const workerName = `portal-app:${req.artifactId}:${req.slot}:${req.releaseId}`.replace(/[^a-zA-Z0-9:_-]/g, '-');
+      try {
+        const worker = loader.get(workerName, () => ({
+          compatibilityDate: '2026-09-01',
+          mainModule: 'runner.js',
+          modules: {
+            'runner.js': portalAppDynamicRunnerSource(),
+            'app.js': bundleCode,
+          },
+          env: {
+            TENANT_ID: req.tenantId,
+            ARTIFACT_ID: req.artifactId,
+            RELEASE_ID: req.releaseId,
+            SLOT: req.slot,
+            STORAGE_KEY: req.storageKey,
+            APP_STATE: state,
+          },
+          globalOutbound: null,
+        }));
+        const entrypoint = worker.getEntrypoint() as Fetcher;
+        const response = await entrypoint.fetch(
+          new Request('https://portal-app-runtime.internal/invoke', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ operation: req.operation, input: req.input ?? null }),
+          }),
+        );
+        const body = (await response.json().catch(() => null)) as { ok?: boolean; data?: unknown; error?: string } | null;
+        const durationMs = Date.now() - started;
+        if (!response.ok || body?.ok !== true) {
+          return {
+            ok: false,
+            error: body?.error ?? `dynamic_app_http_${response.status}`,
+            durationMs,
+            data: req.operation === '__chassis_health__' ? { runtimeBound: true } : undefined,
+          };
+        }
+        let data = body.data;
+        if (req.operation === '__chassis_health__') {
+          data = {
+            ...(data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : { value: data ?? null }),
+            runtimeBound: true,
+            bundleR2Key: release.bundleR2Key,
+          };
+        }
+        return { ok: true, data, durationMs };
+      } catch (err) {
+        return {
+          ok: false,
+          error: `runtime_unavailable:dynamic_worker_invoke_failed:${String((err as Error).message || err).slice(0, 160)}`,
+          durationMs: Date.now() - started,
+          data: req.operation === '__chassis_health__' ? { runtimeBound: true } : undefined,
+        };
+      }
+    },
+  };
+}
+
+/** Test/development helper for constructing an isolated worker descriptor without importing runtime-only types. */
+export function encodePortalAppStateSnapshot(rows: Array<{ key: string; value: unknown }>): Uint8Array {
+  return encoder.encode(JSON.stringify({ version: 1, rows }));
 }
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,48}$/;

@@ -343,8 +343,135 @@ export async function offboardTenant(
 
 /* ==================== L2: Cross-Tenant Ops View ==================== */
 
+async function safeCount(env: Pick<Env, 'DB'>, sql: string, params: (string | number)[] = []): Promise<number | null> {
+  try {
+    const row = await env.DB.prepare(sql).bind(...params).first<{ n: number }>();
+    return Number(row?.n ?? 0);
+  } catch {
+    return null;
+  }
+}
+
+async function runnerHealthSummary(env: Pick<Env, 'DB'>) {
+  const t = now();
+  const activeWindowSec = 15 * 60;
+  const [registeredNodes, activeNodes, drainingNodes, totalTokens, activeTokens, expiredTokens, revokedTokens] =
+    await Promise.all([
+      safeCount(env, `SELECT COUNT(*) AS n FROM nodes`),
+      safeCount(env, `SELECT COUNT(*) AS n FROM nodes WHERE last_seen_at >= ?`, [t - activeWindowSec]),
+      safeCount(env, `SELECT COUNT(*) AS n FROM nodes WHERE draining = 1`),
+      safeCount(env, `SELECT COUNT(*) AS n FROM node_tokens`),
+      safeCount(env, `SELECT COUNT(*) AS n FROM node_tokens WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`, [t]),
+      safeCount(env, `SELECT COUNT(*) AS n FROM node_tokens WHERE revoked_at IS NULL AND expires_at IS NOT NULL AND expires_at <= ?`, [t]),
+      safeCount(env, `SELECT COUNT(*) AS n FROM node_tokens WHERE revoked_at IS NOT NULL`),
+    ]);
+  const nodesAvailable = registeredNodes !== null;
+  const tokensAvailable = totalTokens !== null;
+  const registered = registeredNodes ?? 0;
+  const active = activeNodes ?? 0;
+  return {
+    available: nodesAvailable || tokensAvailable,
+    nodesAvailable,
+    tokensAvailable,
+    registeredNodes: registered,
+    activeNodeTokens: activeTokens ?? 0,
+    nodes: {
+      registered,
+      active,
+      stale: Math.max(0, registered - active),
+      draining: drainingNodes ?? 0,
+    },
+    tokens: {
+      total: totalTokens ?? 0,
+      active: activeTokens ?? 0,
+      expired: expiredTokens ?? 0,
+      revoked: revokedTokens ?? 0,
+    },
+  };
+}
+
+function budgetPeriodStart(period: string, tSec: number): number | null {
+  if (period === 'total') return null;
+  const date = new Date(tSec * 1000);
+  if (period === 'daily') return Math.floor(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()) / 1000);
+  return Math.floor(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1) / 1000);
+}
+
+async function spendForPolicyCents(
+  env: Pick<Env, 'DB'>,
+  policy: { scope_type: string; scope_id: string; cost_class: string; period: string },
+  tSec: number,
+): Promise<number | null> {
+  const scopeColumn: Record<string, string> = {
+    tenant: 'tenant_id',
+    project: 'project_id',
+    change: 'change_id',
+    automation: 'automation_id',
+  };
+  const column = scopeColumn[policy.scope_type];
+  if (!column) return null;
+  const where = [`${column} = ?`, 'billable = 1', 'platform_fault = 0'];
+  const params: (string | number)[] = [policy.scope_id];
+  if (policy.cost_class === 'serving') where.push(`category = 'serving_compute'`);
+  else if (policy.cost_class === 'variable') where.push(`category != 'serving_compute'`);
+  const since = budgetPeriodStart(policy.period, tSec);
+  if (since !== null) {
+    where.push('created_at >= ?');
+    params.push(since);
+  }
+  try {
+    const row = await env.DB.prepare(
+      `SELECT COALESCE(SUM(cost_micro_usd), 0) AS micro FROM meter_events WHERE ${where.join(' AND ')}`,
+    )
+      .bind(...params)
+      .first<{ micro: number }>();
+    return Math.ceil(Number(row?.micro ?? 0) / 10000);
+  } catch {
+    return null;
+  }
+}
+
+async function budgetHitsSummary(env: Pick<Env, 'DB'>) {
+  type PolicyRow = {
+    id: string;
+    scope_type: string;
+    scope_id: string;
+    cost_class: string;
+    period: string;
+    limit_cents: number;
+    on_limit: string;
+  };
+  let policies: PolicyRow[] = [];
+  try {
+    const res = await env.DB.prepare(
+      `SELECT id, scope_type, scope_id, cost_class, period, limit_cents, on_limit
+         FROM budget_policies WHERE enabled = 1 ORDER BY created_at ASC`,
+    ).all<PolicyRow>();
+    policies = res.results ?? [];
+  } catch {
+    return [];
+  }
+  const t = now();
+  const hits = [];
+  for (const policy of policies) {
+    const spentCents = await spendForPolicyCents(env, policy, t);
+    if (spentCents === null || spentCents < Number(policy.limit_cents)) continue;
+    hits.push({
+      id: policy.id,
+      scopeType: policy.scope_type,
+      scopeId: policy.scope_id,
+      costClass: policy.cost_class,
+      period: policy.period,
+      spentCents,
+      limitCents: Number(policy.limit_cents),
+      onLimit: policy.on_limit,
+    });
+  }
+  return hits;
+}
+
 export async function getCrossTenantOpsView(env: Pick<Env, 'DB'>) {
-  const [failingAutos, unhealthyConns, openBreakers, deadLetters, pendingReviews] = await Promise.all([
+  const [failingAutos, unhealthyConns, openBreakers, deadLetters, pendingReviews, runnerHealth, budgetHits] = await Promise.all([
     env.DB.prepare(
       `SELECT id, tenant_id, automation_id, status, error, started_at
          FROM automation_runs WHERE status IN ('failed', 'halted')
@@ -371,6 +498,8 @@ export async function getCrossTenantOpsView(env: Pick<Env, 'DB'>) {
          (SELECT COUNT(*) FROM queued_writes WHERE status = 'pending') AS pending_writes,
          (SELECT COUNT(*) FROM automation_runs WHERE status = 'waiting_approval') AS paused_automations`,
     ).first<{ tickets_in_review: number; pending_writes: number; paused_automations: number }>(),
+    runnerHealthSummary(env),
+    budgetHitsSummary(env),
   ]);
 
   return {
@@ -384,6 +513,8 @@ export async function getCrossTenantOpsView(env: Pick<Env, 'DB'>) {
       pendingWrites: pendingReviews?.pending_writes ?? 0,
       pausedAutomations: pendingReviews?.paused_automations ?? 0,
     },
+    runnerHealth,
+    budgetHits,
   };
 }
 

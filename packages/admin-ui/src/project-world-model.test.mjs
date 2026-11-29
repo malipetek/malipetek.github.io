@@ -16,9 +16,11 @@ import assert from 'node:assert/strict';
 import * as model from './project-world-model.mjs';
 import {
   DEFAULT_ISO,
+  FLOOR_BOUNDS,
   ISO_COS,
   ISO_SIN,
   JOURNEY_STATION_KEYS,
+  PLATE_TYPE,
   STALL_MS,
   STATION_ORDER,
   cablesFor,
@@ -27,6 +29,9 @@ import {
   isoBox,
   journeyFor,
   operatorTicketCounts,
+  plateCollisions,
+  plateLayout,
+  stationBounds,
   stationForCheck,
   stationsFor,
   tx,
@@ -615,5 +620,97 @@ describe('admin operator extras & probe omission', () => {
     );
     assert.equal(untimed.agent.meta.needsYou, 0);
     assert.equal(untimed.agent.meta.stalled, null);
+  });
+});
+
+describe('plateLayout() and plateCollisions() — legible, non-truncating, zero-overlap plates', () => {
+  it('never truncates long hostnames, repo slugs, or pending check labels in shortStatus', () => {
+    const longHost = 'sub.very-long-bakery-storefront.example.com';
+    const longRepo = 'long-organization-name/neighbourhood-bakery-storefront';
+    const stations = stationsFor({
+      project: {
+        id: 'p-long',
+        repo: `https://github.com/${longRepo}`,
+      },
+      sites: [
+        {
+          id: 's1',
+          state: 'ready',
+          host: 'cloudflare',
+          customDomain: `https://${longHost}`,
+          previewDeploy: 'd2',
+          productionDeploy: 'd1',
+        },
+      ],
+      tickets: [
+        { id: 1, project_id: 'p-long', status: 'review' },
+        { id: 2, project_id: 'p-long', status: 'new' },
+      ],
+    });
+    const map = byKey(stations);
+    assert.equal(map.hosting.shortStatus, longHost);
+    assert.equal(map.code.shortStatus, longRepo);
+    assert.ok(!map.hosting.shortStatus.includes('…'));
+    assert.ok(!map.code.shortStatus.includes('…'));
+  });
+
+  it('produces zero plate↔plate or plate↔station collisions and contains all plates, stations, and floor corners in viewBox', () => {
+    assert.ok(PLATE_TYPE.name >= 11 && PLATE_TYPE.status >= 11, 'SVG plate type sizes must meet the 11px floor');
+
+    const scenarios = [
+      stationsFor({ project: { id: 'p-empty', kind: 'existing' }, sites: [], tickets: [] }),
+      stationsFor({
+        project: { id: 'p-rich', repo: 'https://github.com/sugarwolf/bakery-site' },
+        sites: [
+          {
+            id: 's1',
+            state: 'ready',
+            host: 'cloudflare',
+            customDomain: 'https://sugarwolfbakery.com',
+            previewDeploy: 'd2',
+            productionDeploy: 'd1',
+          },
+        ],
+        tickets: [{ id: 1, project_id: 'p-rich', status: 'in_progress' }],
+      }),
+      stationsFor({
+        project: { id: 'p-long', repo: 'https://github.com/very-long-org-slug/even-longer-repository-name-here' },
+        sites: [
+          {
+            id: 's1',
+            state: 'ready',
+            host: 'cloudflare',
+            customDomain: 'https://storefront.very-long-domain-name.example.co.uk',
+            previewDeploy: 'd2',
+            productionDeploy: 'd1',
+          },
+        ],
+        tickets: [{ id: 1, project_id: 'p-long', status: 'review' }],
+      }),
+    ];
+
+    for (const stations of scenarios) {
+      const layout = plateLayout(stations);
+      assert.deepEqual(plateCollisions(layout), [], 'expected zero collisions');
+      const vb = layout.viewBox;
+      for (const s of stations) {
+        const p = layout.plates[s.key];
+        const b = stationBounds(s.key);
+        assert.ok(p.x >= vb.x && p.x + p.w <= vb.x + vb.w, `${s.key} plate X outside viewBox`);
+        assert.ok(p.y >= vb.y && p.y + p.h <= vb.y + vb.h, `${s.key} plate Y outside viewBox`);
+        assert.ok(b.x >= vb.x && b.x + b.w <= vb.x + vb.w, `${s.key} station X outside viewBox`);
+        assert.ok(b.y >= vb.y && b.y + b.h <= vb.y + vb.h, `${s.key} station Y outside viewBox`);
+      }
+      for (const [fx, fy] of [
+        [FLOOR_BOUNDS.minX, FLOOR_BOUNDS.minY],
+        [FLOOR_BOUNDS.maxX, FLOOR_BOUNDS.minY],
+        [FLOOR_BOUNDS.maxX, FLOOR_BOUNDS.maxY],
+        [FLOOR_BOUNDS.minX, FLOOR_BOUNDS.maxY],
+      ]) {
+        const pt = iso(fx, fy, 0);
+        assert.ok(pt.x >= vb.x && pt.x <= vb.x + vb.w, 'floor X outside viewBox');
+        assert.ok(pt.y >= vb.y && pt.y <= vb.y + vb.h, 'floor Y outside viewBox');
+      }
+    }
   });
 });

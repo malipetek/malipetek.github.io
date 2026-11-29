@@ -4,6 +4,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
 import { factoryApi } from '../src/factoryApi.ts';
 import { registerIngressEndpoint } from '../src/connectors.ts';
+import { CLIENT_TOOLS, callClientTool } from '../src/clientTools.ts';
+import { sealProjectSecret } from '../src/projectAccess.ts';
+import { seal as sealToken } from '../src/cfaccess.ts';
 import { encoder, sha256 } from '../src/shared.ts';
 
 async function hmacHex(secret: string, body: string): Promise<string> {
@@ -55,7 +58,42 @@ async function fixture() {
   sql.prepare(`INSERT INTO sessions(token_hash,user_id,expires_at,created_at) VALUES (?,?,?,100)`).run(await sha256('tok-b'), 'owner-b', future);
   sql.prepare(`INSERT INTO sessions(token_hash,user_id,expires_at,created_at) VALUES (?,?,?,100)`).run(await sha256('tok-admin'), 'ops-admin', future);
 
-  const env = { DB, SECRETS_MASTER_KEY: 'k1:phase2-factory-api-test-key' } as any;
+  const r2 = new Map<string, Uint8Array>();
+  const FILES = {
+    async put(key: string, value: string | Uint8Array) {
+      r2.set(key, typeof value === 'string' ? new TextEncoder().encode(value) : value);
+    },
+    async get(key: string) {
+      const bytes = r2.get(key);
+      return bytes ? { async arrayBuffer() { return bytes.slice().buffer; } } : null;
+    },
+    async delete(key: string) { r2.delete(key); },
+  };
+  const state = new Map<string, unknown>();
+  const stateStub = {
+    async exportState() {
+      return new TextEncoder().encode(JSON.stringify({ version: 1, rows: [...state.entries()].map(([key, value]) => ({ key, value })) }));
+    },
+    async importState() {},
+    async setStateValue(key: string, value: unknown) { state.set(key, value); return { ok: true }; },
+    async getStateValue(key: string) { return state.get(key) ?? null; },
+    async deleteStateValue(key: string) { return { deleted: state.delete(key) }; },
+  };
+  const APP_STATE = { idFromName: (name: string) => name, get: () => stateStub };
+  const TENANT_WORKERS = {
+    get(_id: string, getCode: () => unknown) {
+      getCode();
+      return {
+        getEntrypoint: () => ({
+          async fetch(request: Request) {
+            const payload = (await request.json().catch(() => ({}))) as { operation?: string; input?: unknown };
+            return Response.json({ ok: true, data: { operation: payload.operation ?? 'run', input: payload.input ?? null } });
+          },
+        }),
+      };
+    },
+  };
+  const env = { DB, FILES, APP_STATE, TENANT_WORKERS, SECRETS_MASTER_KEY: 'k1:phase2-factory-api-test-key' } as any;
   const req = (method: string, path: string, token?: string, body?: unknown) =>
     factoryApi.request(
       path,
@@ -69,7 +107,7 @@ async function fixture() {
       },
       env,
     );
-  return { env, req };
+  return { sql, env, req };
 }
 
 test('factoryApi enforces session auth and cross-tenant zero-ambient-authority grants', async () => {
@@ -207,7 +245,9 @@ test('factoryApi Phase 3: template instantiation, event dispatch, approval pause
     note: 'Looks good',
   });
   assert.equal(resumed.status, 200);
-  assert.equal(((await resumed.json()) as any).status, 'completed');
+  const resumedBody = (await resumed.json()) as any;
+  assert.equal(resumedBody.status, 'failed');
+  assert.match(resumedBody.error ?? '', /connector_binding_required/);
 
   const pin = await req('POST', '/factory/tenants/ten_a/model-pins', 'tok-a', {
     scopeType: 'tenant',
@@ -335,6 +375,7 @@ test('factoryApi complete surface: tenant discovery, roles/grants/operator grant
     appKind: 'api',
   })).json()) as any).artifact;
   const rel = ((await (await req('POST', `/factory/tenants/ten_a/artifacts/${app.id}/releases`, 'tok-a', {
+    bundleCode: 'export default { async echo(input) { return input; } };',
     operations: [{ name: 'echo', effect: 'read' }],
   })).json()) as any).release;
   await req('POST', `/factory/tenants/ten_a/artifacts/${app.id}/promote`, 'tok-a', { releaseId: rel.id });
@@ -376,7 +417,7 @@ test('factoryApi complete surface: tenant discovery, roles/grants/operator grant
     name: 'Replay Test',
     triggerSource: 'schedule',
     triggerEventType: 'tick',
-    dag: { steps: [{ id: 's1', kind: 'code' }, { id: 'a1', kind: 'approval', sourceStepId: 's1' }] },
+    dag: { steps: [{ id: 's1', kind: 'code', handler: 'reliability_probe' }, { id: 'a1', kind: 'approval', sourceStepId: 's1' }] },
   })).json()) as any).automation;
   const replayRes = await req('POST', `/factory/tenants/ten_a/automations/${auto.id}/replay`, 'tok-a', {
     mockApprovals: { a1: true },
@@ -420,4 +461,105 @@ test('factoryApi complete surface: tenant discovery, roles/grants/operator grant
     201,
   );
   assert.equal((await req('GET', '/factory/tenants/ten_a/breakers', 'tok-a')).status, 200);
+});
+
+test('factoryApi super-admin node token ops mint once, list without hashes, and revoke', async () => {
+  const { req } = await fixture();
+  const expiresAt = Math.floor(Date.now() / 1000) + 7200;
+
+  assert.equal((await req('POST', '/factory/ops/nodes/mac-a/tokens', undefined, {})).status, 401);
+  assert.equal((await req('POST', '/factory/ops/nodes/mac-a/tokens', 'tok-a', {})).status, 403);
+
+  const mintedRes = await req('POST', '/factory/ops/nodes/Mac-A/tokens', 'tok-admin', {
+    tenantId: 'ten_a',
+    projectIds: ['proj-a'],
+    label: 'Primary runner',
+    expiresAt,
+  });
+  assert.equal(mintedRes.status, 201);
+  const minted = (await mintedRes.json()) as any;
+  assert.ok(minted.token.startsWith('ntk_'));
+  assert.equal(minted.record.nodeId, 'mac-a');
+  assert.equal(minted.record.tenantId, 'ten_a');
+  assert.deepEqual(minted.record.projectIds, ['proj-a']);
+  assert.equal(minted.record.label, 'Primary runner');
+  assert.equal(minted.record.expiresAt, expiresAt);
+  assert.equal(minted.record.tokenHash, undefined);
+
+  const listedRes = await req('GET', '/factory/ops/nodes/mac-a/tokens', 'tok-admin');
+  assert.equal(listedRes.status, 200);
+  const listed = (await listedRes.json()) as any;
+  assert.equal(listed.tokens.length, 1);
+  assert.equal(listed.tokens[0].id, minted.record.id);
+  assert.equal(JSON.stringify(listed).includes(minted.token), false);
+  assert.equal(JSON.stringify(listed).includes('tokenHash'), false);
+  assert.equal(JSON.stringify(listed).includes('token_hash'), false);
+
+  const revokedRes = await req('DELETE', `/factory/ops/nodes/mac-a/tokens/${minted.record.id}`, 'tok-admin');
+  assert.equal(revokedRes.status, 200);
+  assert.equal(((await revokedRes.json()) as any).revoked, true);
+  const after = (await (await req('GET', '/factory/ops/nodes/mac-a/tokens', 'tok-admin')).json()) as any;
+  assert.ok(after.tokens[0].revokedAt > 0);
+});
+
+test('factoryApi super-admin vault rewrap endpoint reseals legacy project and Cloudflare ciphertexts', async () => {
+  const { sql, env, req } = await fixture();
+  const legacyEnv = { SESSION_SECRET: 'legacy-session' } as any;
+  const projectCipher = await sealProjectSecret(legacyEnv, 'proj-a', 'LEGACY_KEY', 'project-secret-value');
+  const accessCipher = await sealToken(legacyEnv, 'cloudflare-access-value');
+  env.SESSION_SECRET = 'legacy-session';
+
+  sql.prepare(`INSERT INTO project_secrets(project_id,name,value_enc,updated_at) VALUES (?,?,?,100)`).run(
+    'proj-a',
+    'LEGACY_KEY',
+    projectCipher,
+  );
+  sql.prepare(
+    `INSERT INTO cloudflare_connections(user_id,accounts,scopes,access_enc,refresh_enc,created_at,updated_at)
+     VALUES (?,?,?,?,NULL,100,100)`,
+  ).run('owner-a', '[]', '', accessCipher);
+
+  assert.equal((await req('POST', '/factory/ops/vault/rewrap', 'tok-a', {})).status, 403);
+  const res = await req('POST', '/factory/ops/vault/rewrap', 'tok-admin', {});
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { scanned: 2, rewrapped: 2, alreadyCurrent: 0, failed: 0 });
+
+  const projectRow = sql.prepare(`SELECT value_enc FROM project_secrets WHERE project_id = 'proj-a' AND name = 'LEGACY_KEY'`).get() as any;
+  const connectionRow = sql.prepare(`SELECT access_enc FROM cloudflare_connections WHERE user_id = 'owner-a'`).get() as any;
+  assert.match(projectRow.value_enc, /^v2\.k1\./);
+  assert.match(connectionRow.access_enc, /^v2\.k1\./);
+});
+
+test('K2 MCP factory tenant, meter, breaker, template, and export tools are typed and call the same routes', async () => {
+  const { sql, env } = await fixture();
+  for (const name of ['factory_tenants', 'factory_meter', 'factory_breakers', 'factory_templates', 'factory_export']) {
+    const tool = CLIENT_TOOLS.find((candidate) => candidate.name === name);
+    assert.ok(tool, `${name} is registered`);
+    assert.equal(tool.readOnly, true);
+    assert.equal(tool.inputSchema.type, 'object');
+  }
+
+  const catToken = 'cat_wave2a_mcp_parity_token';
+  sql.prepare(`INSERT INTO agent_tokens(token_hash,user_id,label,created_at) VALUES (?,?,?,100)`).run(
+    await sha256(catToken),
+    'owner-a',
+    'Wave 2A MCP Test',
+  );
+
+  const tenants = (await callClientTool(env, undefined as any, catToken, 'factory_tenants', {})) as any;
+  assert.equal(tenants.tenants[0].id, 'ten_a');
+
+  const meter = (await callClientTool(env, undefined as any, catToken, 'factory_meter', { tenant_id: 'ten_a' })) as any;
+  assert.equal(meter.tenantId, 'ten_a');
+  assert.equal(meter.totalCents, 0);
+
+  const breakers = (await callClientTool(env, undefined as any, catToken, 'factory_breakers', { tenant_id: 'ten_a' })) as any;
+  assert.deepEqual(breakers.breakers, []);
+
+  const templates = (await callClientTool(env, undefined as any, catToken, 'factory_templates', { tenant_id: 'ten_a' })) as any;
+  assert.ok(Array.isArray(templates.templates));
+
+  const exported = (await callClientTool(env, undefined as any, catToken, 'factory_export', { tenant_id: 'ten_a' })) as any;
+  assert.equal(exported.formatVersion, 'sf-v3-export-1');
+  assert.equal(exported.tenant.id, 'ten_a');
 });

@@ -16,7 +16,7 @@ import { createConfirmAsk } from './confirm-ask.mjs';
 import { startSuperagent } from '../superagent-start.mjs';
 import { pickedDirectory } from '../picked-directory.mjs';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ClientPage, ProjectPage, TicketPage } from '../../admin-ui/src/index.js';
+import { ClientPage, FactoryOpsView, ProjectPage, TicketPage } from '../../admin-ui/src/index.js';
 import { TaskModal, ProjectModal } from '../../admin-ui/src/app.jsx';
 import { openLocalProject } from '../native-project.mjs';
 import { sidebarTicketLabel, sidebarRunShortcut } from './sidebar-presentation.mjs';
@@ -987,6 +987,7 @@ function apply(ctx) {
     { id: 'admin-seo', label: 'SEO', hint: 'audit, rankings, citations' },
     { id: 'admin-clients', label: 'Clients', hint: 'people, projects, invites' },
     { id: 'admin-fleet', label: 'Fleet', hint: 'nodes, queue, runs' },
+    { id: 'admin-factory', label: 'Factory operations', hint: 'cross-tenant health, breakers, chassis canary' },
     { id: 'admin-settings', label: 'Settings', hint: 'queue, portal, marketing, SEO' },
     { id: 'projects', label: 'Projects', hint: 'the workspace projects' },
     { id: 'plugins', label: 'Plugins', hint: 'installed Harness plugins' },
@@ -1381,6 +1382,10 @@ function apply(ctx) {
 
   function FleetEntryIcon(props) {
     return <Icon name="fleet" size={props?.size ?? 16} />;
+  }
+
+  function FactoryEntryIcon(props) {
+    return <Icon name="pulse" size={props?.size ?? 16} />;
   }
 
   function SettingsEntryIcon(props) {
@@ -2206,7 +2211,7 @@ function apply(ctx) {
   /* ————— PTech Admin: the native surfaces ————— */
 
   /**
-   * The native admin experience: one Inbox home, native Work/Fleet/Settings
+   * The native admin experience: one Inbox home, native Work/Fleet/Factory/Settings
    * and Marketing/SEO desks, and a ticket strip that lives in the run's own chat.
    */
 
@@ -2473,6 +2478,7 @@ function apply(ctx) {
   const CLIENTS_PANEL = 'admin-clients';
   const PROJECTS_PANEL = 'admin-projects';
   const FLEET_PANEL = 'admin-fleet';
+  const FACTORY_PANEL = 'admin-factory';
   const SETTINGS_PANEL = 'admin-settings';
 
   const ticketLabel = (ticket) => ticket?.title_en || ticket?.title || '(untitled)';
@@ -3282,6 +3288,7 @@ function apply(ctx) {
     if (target === 'marketing') { ctx.layout?.selectPanel?.(MARKETING_PANEL); return; }
     if (target === 'seo') { ctx.layout?.selectPanel?.(SEO_PANEL); return; }
     if (target === 'fleet' || target === 'health') { ctx.layout?.selectPanel?.(FLEET_PANEL); return; }
+    if (target === 'factory') { ctx.layout?.selectPanel?.(FACTORY_PANEL); return; }
     // `settings#marketing` etc.: the section rides settings-link's handoff.
     if (isSettingsKey(target)) { openSettings(() => ctx.layout?.selectPanel?.(SETTINGS_PANEL), settingsSection(target) ?? undefined); }
   }
@@ -3392,7 +3399,7 @@ function apply(ctx) {
 
   /**
    * Native host wrapper for shared `admin-ui` views (Work, Marketing, SEO,
-   * Fleet, Settings): supplies `AdminContext`, confirms, modals and toasts
+   * Fleet, Factory, Settings): supplies `AdminContext`, confirms, modals and toasts
    * directly on the stage with zero outer activity bar, tabs or explorer.
    */
   function DeskPage({ children, withData = false, allowSignedOut = false }) {
@@ -3455,6 +3462,10 @@ function apply(ctx) {
 
   function FleetPage() {
     return <DeskPage withData><FleetView /></DeskPage>;
+  }
+
+  function FactoryPage() {
+    return <DeskPage withData><FactoryOpsView /></DeskPage>;
   }
 
   function SettingsPage() {
@@ -3712,6 +3723,7 @@ function apply(ctx) {
    *   ptech-admin://marketing   the Marketing desk
    *   ptech-admin://fleet       the Fleet & health desk
    *   ptech-admin://health      the Fleet & health desk
+   *   ptech-admin://factory     the Factory operations desk
    *   ptech-admin://settings    the Settings desk
    *   ptech-admin://auth?code=  finish a portal sign-in started in the browser
    *
@@ -3799,6 +3811,11 @@ function apply(ctx) {
       ctx.layout?.selectPanel?.(FLEET_PANEL);
       return true;
     }
+    if (route === 'factory') {
+      handledDeepLink = true;
+      ctx.layout?.selectPanel?.(FACTORY_PANEL);
+      return true;
+    }
     if (route === 'settings') {
       handledDeepLink = true;
       openSettings(() => ctx.layout?.selectPanel?.(SETTINGS_PANEL), (target ? settingsSection(`settings#${target}`) : null) ?? undefined);
@@ -3828,8 +3845,8 @@ function apply(ctx) {
   ctx.inject(['locale'], (localeCtx) => {
     localeCtx.effect(() => localeCtx.locale.register(NAMESPACE, { en: DICTIONARY }), 'admin: locale namespace');
   });
-  // Inbox is the default main page; Work, Marketing, SEO, Fleet and Settings
-  // mount natively through DeskPage with no outer shell-in-shell chrome.
+  // Inbox is the default main page; Work, Marketing, SEO, Fleet, Factory and
+  // Settings mount natively through DeskPage with no outer shell-in-shell chrome.
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: HOME_PANEL, locale: NAMESPACE }, InboxPage));
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: WORK_PANEL, locale: NAMESPACE }, WorkPage));
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: MARKETING_PANEL, locale: NAMESPACE }, MarketingPage));
@@ -3838,6 +3855,7 @@ function apply(ctx) {
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: CLIENTS_PANEL, locale: NAMESPACE }, ClientsPage));
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PROJECTS_PANEL, locale: NAMESPACE }, ProjectsPage));
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: FLEET_PANEL, locale: NAMESPACE }, FleetPage));
+  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: FACTORY_PANEL, locale: NAMESPACE }, FactoryPage));
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: SETTINGS_PANEL, locale: NAMESPACE }, SettingsPage));
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: HOME_PANEL, order: 11, label: 'Inbox' }, InboxEntryIcon));
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: SUPERAGENT_PANEL, order: 11.5, label: 'Superagent' }, SuperagentEntryIcon));
@@ -3847,6 +3865,7 @@ function apply(ctx) {
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: CLIENTS_PANEL, order: 14.5, label: 'Clients' }, ClientsEntryIcon));
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PROJECTS_PANEL, order: 12.5, label: 'Projects' }, ProjectsEntryIcon));
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: FLEET_PANEL, order: 15, label: 'Fleet' }, FleetEntryIcon));
+  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: FACTORY_PANEL, order: 15.5, label: 'Factory operations' }, FactoryEntryIcon));
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: SETTINGS_PANEL, order: 16, label: 'Settings' }, SettingsEntryIcon));
   ctx.inject(['conversation'], (scope) => {
     nativeConversation = scope.conversation;

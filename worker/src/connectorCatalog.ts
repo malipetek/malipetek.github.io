@@ -10,6 +10,8 @@ import { now, randomToken, sha256, type Env } from './shared.ts';
 import {
   validateOutboundUrl,
   type AuthBroker,
+  type BrokerId,
+  type BrokerRegistry,
   type ConnectorDefinition,
   type ConnectorOperationDef,
 } from './connectors.ts';
@@ -447,6 +449,169 @@ export function createHttpOAuthBrokerAdapter(config: {
       }
     },
   };
+}
+
+
+/* ==================== C4: production broker registry ==================== */
+
+type ProductionBrokerEnv = Pick<Env, 'DB'> & {
+  NANGO_SECRET_KEY?: string;
+  NANGO_BASE_URL?: string;
+  PIPEDREAM_CLIENT_ID?: string;
+  PIPEDREAM_CLIENT_SECRET?: string;
+  PIPEDREAM_PROJECT_ID?: string;
+  PIPEDREAM_PROJECT_ENVIRONMENT?: string;
+  PIPEDREAM_API_BASE?: string;
+};
+
+/** Pipedream Connect broker using workspace client-credentials OAuth and project-scoped connected accounts. */
+export function createPipedreamAuthBrokerAdapter(config: {
+  clientId: string;
+  clientSecret: string;
+  projectId: string;
+  environment?: string;
+  apiBase?: string;
+  fetchImpl?: typeof fetch;
+}): AuthBroker {
+  const base = (config.apiBase ?? 'https://api.pipedream.com').replace(/\/+$/, '');
+  const projectPath = `${base}/v1/connect/${encodeURIComponent(config.projectId)}`;
+  const doFetch = config.fetchImpl ?? fetch;
+  const environment = config.environment ?? 'production';
+  let serverToken: { token: string; expiresAt: number } | null = null;
+
+  async function serverAccessToken(forceRefresh = false): Promise<{ token: string; expiresAt: number }> {
+    if (!forceRefresh && serverToken && serverToken.expiresAt - 60 > now()) return serverToken;
+    const res = await doFetch(`${base}/v1/oauth/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({
+        grant_type: 'client_credentials',
+        client_id: config.clientId,
+        client_secret: config.clientSecret,
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) throw new Error(`pipedream_oauth_failed:${res.status}`);
+    const data = (await res.json()) as { access_token?: string; expires_in?: number };
+    if (!data.access_token) throw new Error('pipedream_missing_server_token');
+    serverToken = { token: data.access_token, expiresAt: now() + Math.max(60, Number(data.expires_in ?? 3600)) };
+    return serverToken;
+  }
+
+  async function authorizedFetch(path: string, init: RequestInit = {}): Promise<Response> {
+    const token = await serverAccessToken();
+    return doFetch(path, {
+      ...init,
+      headers: {
+        ...(init.headers as Record<string, string> | undefined),
+        authorization: `Bearer ${token.token}`,
+        'x-pd-environment': environment,
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      signal: init.signal ?? AbortSignal.timeout(10_000),
+    });
+  }
+
+  return {
+    id: 'pipedream',
+    async connectUrl({ tenantId, provider, scopes }) {
+      const res = await authorizedFetch(`${projectPath}/tokens`, {
+        method: 'POST',
+        body: JSON.stringify({
+          external_user_id: tenantId,
+          scopes: scopes ?? [],
+        }),
+      });
+      if (!res.ok) throw new Error(`pipedream_connect_token_failed:${res.status}`);
+      const data = (await res.json()) as { connect_link_url?: string };
+      if (!data.connect_link_url) throw new Error('pipedream_missing_connect_link');
+      const url = new URL(data.connect_link_url);
+      if (provider && !url.searchParams.has('app')) url.searchParams.set('app', provider);
+      return url.toString();
+    },
+    async handleCallback() {
+      throw new Error('pipedream_connect_callback_requires_connect_webhook');
+    },
+    async getAccessToken({ grantId }) {
+      const res = await authorizedFetch(
+        `${projectPath}/accounts/${encodeURIComponent(grantId)}?include_credentials=true`,
+        { method: 'GET' },
+      );
+      if (!res.ok) throw new Error(`pipedream_account_read_failed:${res.status}`);
+      const payload = (await res.json()) as {
+        data?: { credentials?: Record<string, unknown> };
+        credentials?: Record<string, unknown>;
+      };
+      const credentials = payload.data?.credentials ?? payload.credentials ?? {};
+      const token =
+        (credentials.oauth_access_token as string | undefined) ??
+        (credentials.access_token as string | undefined) ??
+        ((credentials.oauth as Record<string, unknown> | undefined)?.access_token as string | undefined);
+      if (!token) throw new Error('pipedream_missing_account_access_token');
+      const rawExpiry = credentials.expires_at ?? credentials.expires_in;
+      const expiresAt =
+        typeof rawExpiry === 'number'
+          ? rawExpiry > 10_000_000_000
+            ? Math.floor(rawExpiry / 1000)
+            : rawExpiry > now()
+              ? rawExpiry
+              : now() + rawExpiry
+          : typeof rawExpiry === 'string' && !Number.isNaN(Date.parse(rawExpiry))
+            ? Math.floor(Date.parse(rawExpiry) / 1000)
+            : now() + 3600;
+      return { accessToken: token, expiresAt };
+    },
+    async revoke({ grantId }) {
+      const res = await authorizedFetch(`${projectPath}/accounts/${encodeURIComponent(grantId)}`, { method: 'DELETE' });
+      if (!res.ok && res.status !== 404) throw new Error(`pipedream_revoke_failed:${res.status}`);
+    },
+    async health({ tenantId, grantId }) {
+      try {
+        const token = await this.getAccessToken({ tenantId, grantId, forceRefresh: false });
+        return { ok: true, scopes: [], expiresAt: token.expiresAt };
+      } catch {
+        return { ok: false, scopes: [], expiresAt: 0 };
+      }
+    },
+  };
+}
+
+/**
+ * Production AuthBroker registry assembled strictly from configured env secrets.
+ * Missing provider credentials mean no broker entry — connector invocation then
+ * fails explicitly instead of falling back to a pretend auth path.
+ */
+export function createProductionAuthBrokerRegistry(
+  env: ProductionBrokerEnv,
+  options: { fetchImpl?: typeof fetch } = {},
+): BrokerRegistry {
+  const registry = new Map<BrokerId, AuthBroker>();
+  if (env.NANGO_SECRET_KEY) {
+    registry.set(
+      'nango',
+      createHttpOAuthBrokerAdapter({
+        id: 'nango',
+        apiBase: env.NANGO_BASE_URL ?? 'https://api.nango.dev',
+        apiKey: env.NANGO_SECRET_KEY,
+        fetchImpl: options.fetchImpl,
+      }),
+    );
+  }
+  if (env.PIPEDREAM_CLIENT_ID && env.PIPEDREAM_CLIENT_SECRET && env.PIPEDREAM_PROJECT_ID) {
+    registry.set(
+      'pipedream',
+      createPipedreamAuthBrokerAdapter({
+        clientId: env.PIPEDREAM_CLIENT_ID,
+        clientSecret: env.PIPEDREAM_CLIENT_SECRET,
+        projectId: env.PIPEDREAM_PROJECT_ID,
+        environment: env.PIPEDREAM_PROJECT_ENVIRONMENT,
+        apiBase: env.PIPEDREAM_API_BASE,
+        fetchImpl: options.fetchImpl,
+      }),
+    );
+  }
+  return registry;
 }
 
 /* ==================== C8: Connector Health -> P6 Events ==================== */

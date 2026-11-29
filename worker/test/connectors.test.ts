@@ -243,6 +243,50 @@ test('registerConnector validates slug and requires allow-listed hosts for HTTP 
   assert.equal(row.status, 'active');
 });
 
+test('registerConnector rejects invalid authKind values with a clear validation error', async () => {
+  const { sql, env } = fixture();
+  seedTenant(sql, TENANT);
+  await assert.rejects(
+    registerConnector(env, {
+      tenantId: TENANT,
+      slug: 'bad-auth',
+      name: 'Bad Auth',
+      authKind: 'webhook_hmac' as never,
+      definition: DEF,
+    }),
+    /Invalid connector authKind: webhook_hmac\. Expected one of: none, api_key, bearer, basic, oauth_native, oauth_broker, hmac_webhook, email_drop/,
+  );
+});
+
+test('shared catalog connector slugs are unique even though tenant_id is NULL', async () => {
+  const { sql, env } = fixture();
+  await registerConnector(env, {
+    slug: 'shared-records',
+    name: 'Shared Records',
+    authKind: 'none',
+    definition: DEF,
+  });
+  await assert.rejects(
+    registerConnector(env, {
+      slug: 'shared-records',
+      name: 'Shared Records Again',
+      authKind: 'none',
+      definition: DEF,
+    }),
+    /Shared catalog connector slug already exists/,
+  );
+  assert.throws(
+    () =>
+      sql
+        .prepare(
+          `INSERT INTO connectors (id, tenant_id, slug, name, auth_kind, definition_json, status, created_at, updated_at)
+           VALUES ('direct-shared-dupe', NULL, 'shared-records', 'Direct', 'none', '{}', 'active', 1, 1)`,
+        )
+        .run(),
+    /UNIQUE constraint failed/,
+  );
+});
+
 /* ——————————————————— read ops & vault auth ——————————————————— */
 
 test('read op executes with vault-injected bearer; plaintext secret never reaches D1', async () => {

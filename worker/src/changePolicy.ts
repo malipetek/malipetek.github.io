@@ -34,6 +34,10 @@ export interface ChangeFacts {
   estimatedCostCents: number;
   verifiersPassed: boolean;
   independentReviewPassed: boolean;
+  /** Whether the reviewer was cross-family. Undefined falls back to independentReviewPassed for older callers. */
+  independentReview?: boolean;
+  /** Whether this change class requires cross-family review before release. */
+  requiresIndependentReview?: boolean;
   requesterRole: string;
   isProposed: boolean;
 }
@@ -50,6 +54,8 @@ export interface PolicyConditions {
   minCostCents?: number;
   verifiersPassed?: boolean;
   independentReviewPassed?: boolean;
+  independentReview?: boolean;
+  requiresIndependentReview?: boolean;
   requesterRoles?: string[];
   isProposed?: boolean;
 }
@@ -69,6 +75,8 @@ export interface PolicyDecision {
   matchedRuleName: string;
   /** True when the guardrail escalated a configured auto_release route. */
   safetyOverride: boolean;
+  /** Stable machine-readable reason when a hard guardrail decided the route. */
+  reasonCode?: string;
   reason: string;
 }
 
@@ -148,6 +156,8 @@ function matchesConditions(conditions: PolicyConditions, facts: ChangeFacts): bo
   if (conditions.minCostCents !== undefined && facts.estimatedCostCents < conditions.minCostCents) return false;
   if (conditions.verifiersPassed !== undefined && conditions.verifiersPassed !== facts.verifiersPassed) return false;
   if (conditions.independentReviewPassed !== undefined && conditions.independentReviewPassed !== facts.independentReviewPassed) return false;
+  if (conditions.independentReview !== undefined && conditions.independentReview !== (facts.independentReview ?? facts.independentReviewPassed)) return false;
+  if (conditions.requiresIndependentReview !== undefined && conditions.requiresIndependentReview !== facts.requiresIndependentReview) return false;
   if (conditions.requesterRoles !== undefined && !conditions.requesterRoles.includes(facts.requesterRole)) return false;
   if (conditions.isProposed !== undefined && conditions.isProposed !== facts.isProposed) return false;
   return true;
@@ -208,6 +218,21 @@ export function evaluateReviewPolicy(rules: ReviewPolicyRule[], facts: ChangeFac
       matchedRuleName: matched.name,
       safetyOverride: true,
       reason: `Rule "${matched.name}" routes to auto_release, but ${violations.join(' and ')}; overridden to owner and operator review.`,
+    };
+  }
+  // E5 hard gate: auto-release always requires evidence that an independent
+  // cross-family reviewer saw the diff. A same-family reviewer, a missing
+  // reviewer, or older callers that only say the independent check failed all
+  // fail closed here; no configured policy can waive it.
+  const independentReview = facts.independentReview ?? facts.independentReviewPassed;
+  if (independentReview === false) {
+    return {
+      route: 'operator_review',
+      matchedRuleId: matched.id,
+      matchedRuleName: matched.name,
+      safetyOverride: true,
+      reasonCode: 'independent_review_required',
+      reason: `Rule "${matched.name}" routes to auto_release, but independent_review_required: independent review did not pass or was not cross-family; overridden to operator review.`,
     };
   }
   if (!facts.verifiersPassed || !facts.independentReviewPassed) {
@@ -446,6 +471,7 @@ export async function routeChange(
       matchedRuleId: decision.matchedRuleId,
       matchedRuleName: decision.matchedRuleName,
       safetyOverride: decision.safetyOverride,
+      reasonCode: decision.reasonCode ?? null,
       reason: decision.reason,
       facts: input.facts,
     },

@@ -66,7 +66,31 @@ async function fixture() {
   const catB = 'cat_tenant_b_agent_token_1234567890';
   sql.prepare(`INSERT INTO agent_tokens(token_hash,user_id,label,created_at) VALUES (?,?,?,100)`).run(await sha256(catB), 'owner-b', 'B Agent');
 
-  const env = { DB, FILES, SECRETS_MASTER_KEY: 'k1:e2e-master-vault-secret' } as any;
+  const state = new Map<string, unknown>();
+  const stateStub = {
+    async exportState() {
+      return new TextEncoder().encode(JSON.stringify({ version: 1, rows: [...state.entries()].map(([key, value]) => ({ key, value })) }));
+    },
+    async importState() {},
+    async setStateValue(key: string, value: unknown) { state.set(key, value); return { ok: true }; },
+    async getStateValue(key: string) { return state.get(key) ?? null; },
+    async deleteStateValue(key: string) { return { deleted: state.delete(key) }; },
+  };
+  const APP_STATE = { idFromName: (name: string) => name, get: () => stateStub };
+  const TENANT_WORKERS = {
+    get(_id: string, getCode: () => unknown) {
+      getCode();
+      return {
+        getEntrypoint: () => ({
+          async fetch(request: Request) {
+            const payload = (await request.json().catch(() => ({}))) as { operation?: string; input?: unknown };
+            return Response.json({ ok: true, data: { operation: payload.operation ?? 'run', input: payload.input ?? null } });
+          },
+        }),
+      };
+    },
+  };
+  const env = { DB, FILES, APP_STATE, TENANT_WORKERS, SECRETS_MASTER_KEY: 'k1:e2e-master-vault-secret' } as any;
   const req = (method: string, path: string, token?: string, body?: unknown) =>
     factoryApi.request(
       path,

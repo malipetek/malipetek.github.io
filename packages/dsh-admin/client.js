@@ -1103,8 +1103,8 @@ var __awPlugin = (() => {
     useEffect(() => {
       const root = ref.current;
       const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      const first = (focus ? root?.querySelector(focus) : null) ?? root?.querySelector(".aw-modal__body :is(input:not(:disabled):not([type=hidden]), textarea:not(:disabled), select:not(:disabled))") ?? root?.querySelector(".aw-modal__foot button:not(:disabled)") ?? root;
-      first?.focus();
+      const first2 = (focus ? root?.querySelector(focus) : null) ?? root?.querySelector(".aw-modal__body :is(input:not(:disabled):not([type=hidden]), textarea:not(:disabled), select:not(:disabled))") ?? root?.querySelector(".aw-modal__foot button:not(:disabled)") ?? root;
+      first2?.focus();
       return () => opener?.focus?.();
     }, []);
     useEffect(() => {
@@ -1917,7 +1917,7 @@ ${block(Object.entries(TOKENS))}
     state,
     error,
     onRetry,
-    empty,
+    empty: empty2,
     skeletonRows = 6,
     className
   }) {
@@ -1984,9 +1984,9 @@ ${block(Object.entries(TOKENS))}
     }
     if (status === "ready" && rows.length === 0) {
       return /* @__PURE__ */ jsx("div", { className: cx2("ui-table-wrap", className), children: /* @__PURE__ */ jsxs("div", { className: "ui-table__note", role: "status", children: [
-        /* @__PURE__ */ jsx("strong", { children: empty?.title ?? "Nothing here yet" }),
-        empty?.hint ?? null,
-        empty?.action ? /* @__PURE__ */ jsx("div", { children: empty.action }) : null
+        /* @__PURE__ */ jsx("strong", { children: empty2?.title ?? "Nothing here yet" }),
+        empty2?.hint ?? null,
+        empty2?.action ? /* @__PURE__ */ jsx("div", { children: empty2.action }) : null
       ] }) });
     }
     const loading = status === "loading";
@@ -2676,14 +2676,14 @@ ${block(Object.entries(TOKENS))}
     for (const g of groups) for (const t of g.items) at.set(t, ids.push(t.id) - 1);
     for (const r of failed) at.set(r, ids.push(r.ticket_id) - 1);
     const nav = useRowNav(ids.length, (i) => openTicket(ids[i]));
-    const empty = groups.every((g) => !g.items.length) && !n.offline.length;
+    const empty2 = groups.every((g) => !g.items.length) && !n.offline.length;
     const total = groups.reduce((a, g) => a + g.items.length, 0);
     return /* @__PURE__ */ jsxs("div", { className: "aw-view aw-inbox", children: [
       /* @__PURE__ */ jsx(
         PageHeader,
         {
           title: "Needs you",
-          subtitle: empty ? "Nothing is waiting on you. Agents are on it." : `${total} ${total === 1 ? "item needs" : "items need"} you.`
+          subtitle: empty2 ? "Nothing is waiting on you. Agents are on it." : `${total} ${total === 1 ? "item needs" : "items need"} you.`
         }
       ),
       data.access?.superAdmin && n.offline.length ? /* @__PURE__ */ jsxs("div", { className: "aw-inbox__offline", children: [
@@ -2708,7 +2708,7 @@ ${block(Object.entries(TOKENS))}
           }) })
         ] }, g.key) : null
       ),
-      empty && !failed.length ? /* @__PURE__ */ jsx(
+      empty2 && !failed.length ? /* @__PURE__ */ jsx(
         EmptyState,
         {
           icon: "check",
@@ -3586,11 +3586,11 @@ ${String(text)}` : String(text);
       const haystack = [project.name, project.slug, ...clients.flatMap((c) => [c.email, c.name])].map(norm).join(" ");
       if (q && !q.split(/\s+/).every((word) => haystack.includes(word))) continue;
       const mine = clients.find((c) => own && norm(c.email) === own);
-      const first = mine ?? [...clients].sort((a, b) => clientLabel(a).localeCompare(clientLabel(b)))[0];
-      const others = clients.length - (first ? 1 : 0);
+      const first2 = mine ?? [...clients].sort((a, b) => clientLabel(a).localeCompare(clientLabel(b)))[0];
+      const others = clients.length - (first2 ? 1 : 0);
       const item = { id: project.id, name: project.name || project.slug || "Untitled project", slug: project.slug ?? null, hint: others > 0 ? `+${others} client${others === 1 ? "" : "s"}` : null };
-      if (!first) add("none", "No client", false).items.push(item);
-      else add(`c:${norm(first.email) || first.id}`, clientLabel(first), Boolean(mine)).items.push(item);
+      if (!first2) add("none", "No client", false).items.push(item);
+      else add(`c:${norm(first2.email) || first2.id}`, clientLabel(first2), Boolean(mine)).items.push(item);
     }
     return [...groups.values()].sort((a, b) => {
       if (a.own !== b.own) return a.own ? -1 : 1;
@@ -4800,8 +4800,8 @@ ${String(text)}` : String(text);
   }
   function clientsLabel(clients) {
     if (!clients?.length) return "No client";
-    const first = clients[0].name || clients[0].email || "Client";
-    return clients.length === 1 ? first : `${first} +${clients.length - 1}`;
+    const first2 = clients[0].name || clients[0].email || "Client";
+    return clients.length === 1 ? first2 : `${first2} +${clients.length - 1}`;
   }
 
   // packages/admin-ui/src/health.jsx
@@ -5746,10 +5746,10 @@ ${SITE_LINK}` : SITE_LINK;
     e.preventDefault();
     close();
   };
-  function ResourceNote({ resource, label, empty, hint, action, variant = "rows", rows = 3 }) {
+  function ResourceNote({ resource, label, empty: empty2, hint, action, variant = "rows", rows = 3 }) {
     if (resource.error) return /* @__PURE__ */ jsx(ErrorNote, { error: resource.error, onRetry: resource.reload });
     if (resource.loading) return /* @__PURE__ */ jsx(Skeleton, { label, variant, rows });
-    return empty ? /* @__PURE__ */ jsx(EmptyState, { title: empty, hint, action }) : null;
+    return empty2 ? /* @__PURE__ */ jsx(EmptyState, { title: empty2, hint, action }) : null;
   }
   function SplitPane({ inspector, onClose, children }) {
     return /* @__PURE__ */ jsxs("div", { className: "ui-split", children: [
@@ -10896,7 +10896,7 @@ ${SITE_LINK}` : SITE_LINK;
     },
     { key: "projects", header: "Projects", numeric: true, render: (n) => /* @__PURE__ */ jsx("span", { title: n.slugs.join(", ") || "No projects yet", children: n.slugs.length }) }
   ];
-  function RunsTable({ runs, label, empty }) {
+  function RunsTable({ runs, label, empty: empty2 }) {
     const { openTicket } = useAdmin();
     return /* @__PURE__ */ jsx(
       DataTable,
@@ -10904,7 +10904,7 @@ ${SITE_LINK}` : SITE_LINK;
         label,
         rows: runs,
         onOpen: (r) => openTicket(r.ticket_id),
-        empty,
+        empty: empty2,
         columns: [
           { key: "title", header: "Title", render: (r) => /* @__PURE__ */ jsx(TicketLink2, { id: r.ticket_id, children: r.title }) },
           { key: "id", header: "#", mono: true, fit: true, render: (r) => `#${r.ticket_id}` },
@@ -12359,6 +12359,629 @@ ${SITE_LINK}` : SITE_LINK;
           section === "account" ? /* @__PURE__ */ jsx(AccountSettings, {}) : null
         ] })
       ] })
+    ] });
+  }
+
+  // packages/admin-ui/src/factory-ops-model.mjs
+  var CONNECTOR_STATUS_LABEL = Object.freeze({
+    healthy: "Healthy",
+    degraded: "Degraded",
+    auth_expired: "Auth expired",
+    quota_exceeded: "Quota exceeded",
+    unknown: "Unknown"
+  });
+  var BREAKER_KIND_LABEL = Object.freeze({
+    cycle_count: "Cycle limit",
+    repeated_failure: "Repeated failure",
+    spend_velocity: "Spend velocity"
+  });
+  var AUTOMATION_STATUS_LABEL = Object.freeze({
+    failed: "Failed",
+    halted: "Halted",
+    waiting_approval: "Waiting for approval",
+    running: "Running",
+    completed: "Completed"
+  });
+  var first = (...values) => values.find((value) => value !== void 0);
+  var listOf2 = (value) => Array.isArray(value) ? value : [];
+  var number = (value) => Number(value ?? 0);
+  var plural4 = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+  function humanizeIdentifier(value) {
+    const text = String(value ?? "").trim();
+    if (!text) return "Unknown";
+    return text.replace(/[._-]+/g, " ").replace(/\s+/g, " ");
+  }
+  function formatConnectorStatus(status) {
+    return CONNECTOR_STATUS_LABEL[status] ?? "Needs attention";
+  }
+  function formatBreakerKind(tripKind) {
+    return BREAKER_KIND_LABEL[tripKind] ?? "Circuit tripped";
+  }
+  function formatAutomationStatus(status) {
+    return AUTOMATION_STATUS_LABEL[status] ?? "Needs attention";
+  }
+  function normalizeFailingAutomation(row) {
+    if (!row || typeof row !== "object") return null;
+    const status = first(row.status, "failed");
+    return {
+      ...row,
+      id: String(row.id ?? ""),
+      tenantId: first(row.tenantId, row.tenant_id, ""),
+      automationId: first(row.automationId, row.automation_id, ""),
+      status,
+      statusLabel: formatAutomationStatus(status),
+      error: first(row.error, ""),
+      startedAt: first(row.startedAt, row.started_at, null)
+    };
+  }
+  function normalizeConnectorHealth(row) {
+    if (!row || typeof row !== "object") return null;
+    const status = first(row.status, "unknown");
+    return {
+      ...row,
+      bindingId: first(row.bindingId, row.binding_id, ""),
+      tenantId: first(row.tenantId, row.tenant_id, ""),
+      status,
+      statusLabel: formatConnectorStatus(status),
+      errorRate: number(first(row.errorRate, row.error_rate, 0)),
+      lastError: first(row.lastError, row.last_error, ""),
+      lastCheckedAt: first(row.lastCheckedAt, row.last_checked_at, null)
+    };
+  }
+  function normalizeOpenBreaker(row) {
+    if (!row || typeof row !== "object") return null;
+    const scopeType = first(row.scopeType, row.scope_type, "");
+    const scopeId = first(row.scopeId, row.scope_id, "");
+    const tenantId = first(row.tenantId, row.tenant_id, scopeType === "tenant" ? scopeId : "");
+    const tripKind = first(row.tripKind, row.trip_kind, "");
+    return {
+      ...row,
+      tenantId,
+      scopeType,
+      scopeId,
+      tripKind,
+      kindLabel: formatBreakerKind(tripKind),
+      scopeLabel: `${humanizeIdentifier(scopeType)} ${scopeId}`,
+      reason: first(row.reason, ""),
+      trippedAt: first(row.trippedAt, row.tripped_at, null),
+      canReset: Boolean(tenantId && scopeType && scopeId),
+      key: `${tenantId}:${scopeType}:${scopeId}`
+    };
+  }
+  function normalizeDeadLetterEvent(row) {
+    if (!row || typeof row !== "object") return null;
+    return {
+      ...row,
+      id: String(row.id ?? ""),
+      tenantId: first(row.tenantId, row.tenant_id, ""),
+      source: first(row.source, ""),
+      eventType: first(row.eventType, row.event_type, ""),
+      eventLabel: humanizeIdentifier(first(row.eventType, row.event_type, "event")),
+      attempts: number(row.attempts),
+      lastError: first(row.lastError, row.last_error, ""),
+      createdAt: first(row.createdAt, row.created_at, null)
+    };
+  }
+  function normalizeBudgetAlert(row) {
+    if (!row || typeof row !== "object") return null;
+    const spent = number(first(row.spentCents, row.spent_cents, row.amountCents, row.amount_cents, 0));
+    const limit = number(first(row.limitCents, row.limit_cents, 0));
+    return {
+      ...row,
+      id: String(first(row.id, `${first(row.tenantId, row.tenant_id, "")}:${first(row.scopeType, row.scope_type, "")}:${first(row.scopeId, row.scope_id, "")}`)),
+      tenantId: first(row.tenantId, row.tenant_id, ""),
+      scopeType: first(row.scopeType, row.scope_type, ""),
+      scopeId: first(row.scopeId, row.scope_id, ""),
+      costClass: first(row.costClass, row.cost_class, "variable"),
+      period: first(row.period, "monthly"),
+      spentCents: spent,
+      limitCents: limit,
+      ratio: limit > 0 ? spent / limit : 0,
+      onLimit: first(row.onLimit, row.on_limit, "notify"),
+      hit: Boolean(first(row.hit, row.breached, limit > 0 && spent >= limit)),
+      createdAt: first(row.createdAt, row.created_at, row.trippedAt, row.tripped_at, null)
+    };
+  }
+  function budgetRows(raw) {
+    const direct = first(raw?.budgetAlerts, raw?.budgetHits, raw?.budgets, []);
+    if (Array.isArray(direct)) return direct;
+    if (Array.isArray(direct?.alerts)) return direct.alerts;
+    if (Array.isArray(direct?.hits)) return direct.hits;
+    return [];
+  }
+  var emptyRunnerHealth = () => ({
+    total: 0,
+    healthy: 0,
+    degraded: 0,
+    offline: 0,
+    sandboxed: 0,
+    registeredNodes: 0,
+    activeNodes: 0,
+    staleNodes: 0,
+    drainingNodes: 0,
+    totalTokens: 0,
+    activeTokens: 0,
+    activeNtkTokens: 0,
+    expiredTokens: 0,
+    revokedTokens: 0,
+    available: false,
+    nodesAvailable: false,
+    tokensAvailable: false,
+    issueCount: 0,
+    label: "No runner data"
+  });
+  function summarizeRunnerHealth(input) {
+    if (!input) return emptyRunnerHealth();
+    if (!Array.isArray(input) && typeof input === "object") {
+      if (Array.isArray(input.nodes)) return summarizeRunnerHealth(input.nodes);
+      const nodeGroup = input.nodes && typeof input.nodes === "object" ? input.nodes : {};
+      const tokenGroup = input.tokens && typeof input.tokens === "object" ? input.tokens : {};
+      const hasNestedNodes = Object.keys(nodeGroup).length > 0;
+      const registeredNodes = number(first(input.registeredNodes, input.registered_nodes, nodeGroup.registered, input.total, input.count, 0));
+      const activeNodes = number(first(input.activeNodes, input.active_nodes, nodeGroup.active, input.healthy, input.online, input.ok, 0));
+      const staleNodes = number(first(input.staleNodes, input.stale_nodes, nodeGroup.stale, input.offline, input.down, input.stale, hasNestedNodes ? Math.max(0, registeredNodes - activeNodes) : 0));
+      const drainingNodes = number(first(input.drainingNodes, input.draining_nodes, nodeGroup.draining, input.draining, input.degraded, input.busy, input.warning, 0));
+      const totalTokens = number(first(input.totalTokens, input.total_tokens, tokenGroup.total, 0));
+      const activeTokens = number(first(input.activeNtkTokens, input.active_ntk_tokens, input.activeNodeTokens, input.active_node_tokens, tokenGroup.active, 0));
+      const expiredTokens = number(first(input.expiredTokens, input.expired_tokens, tokenGroup.expired, 0));
+      const revokedTokens = number(first(input.revokedTokens, input.revoked_tokens, tokenGroup.revoked, 0));
+      const total = registeredNodes || number(first(input.total, input.count, 0));
+      const healthy2 = Math.max(0, activeNodes || Math.max(0, total - staleNodes - drainingNodes));
+      const degraded2 = drainingNodes || number(first(input.degraded, input.busy, input.warning, 0));
+      const offline2 = staleNodes || number(first(input.offline, input.down, input.stale, 0));
+      const sandboxed2 = number(first(input.sandboxed, input.sandboxCount, input.sandbox_count, input.isolated, 0));
+      const issueCount = number(first(input.issueCount, input.issue_count, input.issues, degraded2 + offline2));
+      return {
+        total,
+        healthy: healthy2,
+        degraded: degraded2,
+        offline: offline2,
+        sandboxed: sandboxed2,
+        registeredNodes: registeredNodes || total,
+        activeNodes: activeNodes || healthy2,
+        staleNodes: offline2,
+        drainingNodes: degraded2,
+        totalTokens,
+        activeTokens,
+        activeNtkTokens: activeTokens,
+        expiredTokens,
+        revokedTokens,
+        available: Boolean(first(input.available, true)),
+        nodesAvailable: Boolean(first(input.nodesAvailable, input.nodes_available, true)),
+        tokensAvailable: Boolean(first(input.tokensAvailable, input.tokens_available, true)),
+        issueCount,
+        label: total ? plural4(total, "runner") : "No runner data"
+      };
+    }
+    const rows = listOf2(input);
+    const healthOf = (row) => row.health && typeof row.health === "object" ? row.health : {};
+    const sandboxInfo = (row) => {
+      const raw = healthOf(row).sandbox;
+      return raw && typeof raw === "object" ? raw : {};
+    };
+    const isOffline = (row) => row.online === false || ["offline", "down", "stale", "dead"].includes(String(row.status ?? row.state ?? "").toLowerCase());
+    const isDegraded = (row) => {
+      const health = healthOf(row);
+      const sandbox = sandboxInfo(row);
+      return row.draining === true || ["degraded", "busy", "warning", "error"].includes(String(row.status ?? row.state ?? "").toLowerCase()) || row.sandboxOk === false || row.sandbox_ok === false || health.sandboxOk === false || health.sandbox_ok === false || sandbox.ok === false || sandbox.available === false;
+    };
+    const offline = rows.filter(isOffline).length;
+    const degraded = rows.filter((row) => !isOffline(row) && isDegraded(row)).length;
+    const hasSandbox = (row) => {
+      const health = healthOf(row);
+      const sandbox = sandboxInfo(row);
+      return row.sandboxed === true || row.sandbox === true || row.kind === "sandbox" || Array.isArray(row.capabilities) && row.capabilities.includes("sandbox") || health.sandbox === true || health.sandboxed === true || health.sandboxOk === true || health.sandbox_ok === true || sandbox.ok === true || sandbox.available === true || sandbox.enabled === true;
+    };
+    const sandboxed = rows.filter(hasSandbox).length;
+    const healthy = Math.max(0, rows.length - offline - degraded);
+    return {
+      ...emptyRunnerHealth(),
+      total: rows.length,
+      healthy,
+      degraded,
+      offline,
+      sandboxed,
+      available: true,
+      nodesAvailable: true,
+      registeredNodes: rows.length,
+      activeNodes: healthy,
+      staleNodes: offline,
+      drainingNodes: degraded,
+      issueCount: offline + degraded,
+      label: rows.length ? plural4(rows.length, "runner") : "No runner data"
+    };
+  }
+  function summarizeFactoryOpsHealth(raw) {
+    const failingAutomations = listOf2(raw?.failingAutomations).map(normalizeFailingAutomation).filter(Boolean);
+    const unhealthyConnectors = listOf2(raw?.unhealthyConnectors).map(normalizeConnectorHealth).filter(Boolean);
+    const openBreakers = listOf2(raw?.openBreakers).map(normalizeOpenBreaker).filter(Boolean);
+    const deadLetterEvents = listOf2(raw?.deadLetterEvents).map(normalizeDeadLetterEvent).filter(Boolean);
+    const budgetAlerts = budgetRows(raw).map(normalizeBudgetAlert).filter(Boolean);
+    const runnerHealth = summarizeRunnerHealth(first(raw?.runnerHealth, raw?.runnerSandboxHealth, raw?.runners, raw?.nodes, null));
+    const review = raw?.reviewQueue ?? {};
+    const reviewQueue = {
+      ticketsInReview: number(first(review.ticketsInReview, review.tickets_in_review, 0)),
+      pendingWrites: number(first(review.pendingWrites, review.pending_writes, 0)),
+      pausedAutomations: number(first(review.pausedAutomations, review.paused_automations, 0))
+    };
+    const totalAlerts = failingAutomations.length + unhealthyConnectors.length + openBreakers.length + deadLetterEvents.length + budgetAlerts.length + runnerHealth.issueCount;
+    return {
+      checkedAt: raw?.checkedAt ?? raw?.checked_at ?? null,
+      totalAlerts,
+      tone: totalAlerts > 0 ? "bad" : "ok",
+      failingAutomations,
+      unhealthyConnectors,
+      openBreakers,
+      deadLetterEvents,
+      budgetAlerts,
+      runnerHealth,
+      reviewQueue
+    };
+  }
+  function normalizeCanaryResult(row) {
+    if (!row || typeof row !== "object") return null;
+    const data = row.data && typeof row.data === "object" ? row.data : {};
+    const ok = Boolean(first(row.pass, row.ok, row.healthy, !row.error));
+    return {
+      artifactId: String(first(row.artifactId, row.artifact_id, row.id, "")),
+      tenantId: String(first(row.tenantId, row.tenant_id, "")),
+      slug: String(first(row.slug, row.name, row.artifactId, row.artifact_id, row.id, "app")),
+      pass: ok,
+      error: first(row.error, ""),
+      runtimeBound: first(row.runtimeBound, row.runtime_bound, data.runtimeBound, data.runtime_bound, null) === null ? null : Boolean(first(row.runtimeBound, row.runtime_bound, data.runtimeBound, data.runtime_bound)),
+      durationMs: number(first(row.durationMs, row.duration_ms, 0))
+    };
+  }
+  function summarizeChassisCanary(raw) {
+    const direct = first(raw?.results, raw?.apps, raw?.checks, null);
+    const failures = listOf2(raw?.failures).map((row) => normalizeCanaryResult({ ...row, pass: false })).filter(Boolean);
+    const results = Array.isArray(direct) ? direct.map(normalizeCanaryResult).filter(Boolean) : failures;
+    const checkedCount = number(first(raw?.checkedCount, raw?.checked_count, results.length));
+    const failureCount = number(first(raw?.failureCount, raw?.failure_count, failures.length || results.filter((row) => !row.pass).length));
+    const runtimeBoundActive = Boolean(
+      first(raw?.runtimeBound, raw?.runtime_bound, results.length ? results.some((row) => row.runtimeBound) : false)
+    );
+    const rows = results.map((row) => ({ ...row, runtimeBound: row.runtimeBound ?? runtimeBoundActive }));
+    return {
+      pass: Boolean(first(raw?.pass, failureCount === 0)),
+      targetChassisVersion: first(raw?.targetChassisVersion, raw?.target_chassis_version, "latest"),
+      checkedCount,
+      failureCount,
+      passedCount: Math.max(0, checkedCount - failureCount),
+      failures: failures.map((row) => ({ ...row, runtimeBound: row.runtimeBound ?? runtimeBoundActive })),
+      results: rows,
+      runtimeBoundActive
+    };
+  }
+
+  // packages/admin-ui/src/factory-ops.jsx
+  var isoWhen = (value) => {
+    if (!value) return "\u2014";
+    const date = typeof value === "number" ? new Date(value < 1e12 ? value * 1e3 : value) : new Date(value);
+    return Number.isNaN(date.getTime()) ? "\u2014" : date.toLocaleString();
+  };
+  var pct4 = (value) => `${Math.round(value * 100)}%`;
+  var empty = (title, hint) => ({ title, hint });
+  var idKey = (prefix) => (row, index) => row.id || row.key || `${prefix}-${index}`;
+  function CellTitle({ title, detail }) {
+    return /* @__PURE__ */ jsxs("span", { children: [
+      /* @__PURE__ */ jsx("strong", { children: title }),
+      detail ? /* @__PURE__ */ jsxs("span", { className: "aw-row__meta", children: [
+        " ",
+        detail
+      ] }) : null
+    ] });
+  }
+  function RunnerPanel({ runner }) {
+    const nodeCount = runner.registeredNodes || runner.total;
+    const activeNodes = runner.activeNodes || runner.healthy;
+    const staleNodes = runner.staleNodes || runner.offline;
+    const drainingNodes = runner.drainingNodes || runner.degraded;
+    const activeTokens = runner.activeNtkTokens || runner.activeTokens;
+    return /* @__PURE__ */ jsxs(Panel, { title: "Runner nodes and token health", subtitle: "Fleet availability, draining nodes, sandbox coverage, and active per-node ntk tokens.", children: [
+      /* @__PURE__ */ jsx(
+        StatRow,
+        {
+          items: [
+            { value: nodeCount, label: nodeCount === 1 ? "Node" : "Nodes" },
+            { value: activeNodes, label: activeNodes === 1 ? "Active node" : "Active nodes", tone: activeNodes ? "ok" : void 0 },
+            { value: staleNodes, label: staleNodes === 1 ? "Stale node" : "Stale nodes", tone: staleNodes ? "bad" : void 0 },
+            { value: drainingNodes, label: drainingNodes === 1 ? "Draining node" : "Draining nodes", tone: drainingNodes ? "warn" : void 0 },
+            { value: activeTokens, label: activeTokens === 1 ? "Active ntk token" : "Active ntk tokens" },
+            { value: runner.sandboxed, label: runner.sandboxed === 1 ? "Sandboxed runner" : "Sandboxed runners" }
+          ]
+        }
+      ),
+      runner.expiredTokens || runner.revokedTokens ? /* @__PURE__ */ jsxs("p", { className: "aw-muted", children: [
+        runner.expiredTokens ? plural4(runner.expiredTokens, "expired token") : "No expired tokens",
+        " \xB7 ",
+        runner.revokedTokens ? plural4(runner.revokedTokens, "revoked token") : "no revoked tokens"
+      ] }) : null,
+      runner.issueCount ? /* @__PURE__ */ jsxs("p", { className: "aw-muted", children: [
+        plural4(runner.issueCount, "runner issue"),
+        " ",
+        runner.issueCount === 1 ? "needs" : "need",
+        " attention."
+      ] }) : /* @__PURE__ */ jsx("p", { className: "aw-muted", children: "Runner health is clear." })
+    ] });
+  }
+  function CanaryPanel({ canary, busy, targetVersion, setTargetVersion, onRun }) {
+    return /* @__PURE__ */ jsx(
+      Panel,
+      {
+        title: "Staged chassis canary",
+        subtitle: canary ? `Checked ${plural4(canary.checkedCount, "app")} against chassis ${canary.targetChassisVersion}. Runtime binding is ${canary.runtimeBoundActive ? "active" : "not active"}.` : "Run the staged chassis against production-shaped apps before rollout.",
+        actions: /* @__PURE__ */ jsxs("span", { className: "aw-inline", children: [
+          /* @__PURE__ */ jsx(
+            "input",
+            {
+              type: "text",
+              value: targetVersion,
+              onChange: (event) => setTargetVersion(event.target.value),
+              placeholder: "Target chassis version",
+              "aria-label": "Target chassis version"
+            }
+          ),
+          /* @__PURE__ */ jsx(Button, { kind: "primary", busy, disabled: !targetVersion.trim(), disabledReason: "Enter the chassis version to canary.", onClick: onRun, children: "Run canary" })
+        ] }),
+        children: canary ? /* @__PURE__ */ jsxs(Fragment2, { children: [
+          /* @__PURE__ */ jsxs("div", { className: "aw-inline", children: [
+            /* @__PURE__ */ jsx(Tag, { tone: canary.pass ? "ok" : "bad", children: canary.pass ? "Passed" : "Failed" }),
+            /* @__PURE__ */ jsxs(Tag, { tone: "ok", children: [
+              plural4(canary.passedCount, "app"),
+              " passed"
+            ] }),
+            canary.failureCount ? /* @__PURE__ */ jsx(Tag, { tone: "bad", children: plural4(canary.failureCount, "failure") }) : null,
+            /* @__PURE__ */ jsx(Tag, { tone: canary.runtimeBoundActive ? "info" : "warn", children: canary.runtimeBoundActive ? "Runtime bound" : "Runtime not bound" })
+          ] }),
+          canary.results.length ? /* @__PURE__ */ jsx(
+            DataTable,
+            {
+              label: "Canary app results",
+              rows: canary.results,
+              rowKey: (row, index) => row.artifactId || `canary-${index}`,
+              empty: empty("No app result was reported.", "The canary response did not include per-app details."),
+              columns: [
+                { key: "slug", header: "App", render: (row) => /* @__PURE__ */ jsx(CellTitle, { title: row.slug, detail: row.artifactId }) },
+                { key: "tenantId", header: "Tenant", mono: true, render: (row) => row.tenantId || "\u2014" },
+                { key: "pass", header: "Result", fit: true, render: (row) => /* @__PURE__ */ jsx(Tag, { tone: row.pass ? "ok" : "bad", children: row.pass ? "Passed" : "Failed" }) },
+                { key: "runtime", header: "Runtime", fit: true, render: (row) => row.runtimeBound ? "Bound" : "Not bound" },
+                { key: "error", header: "Failure", render: (row) => row.error || "\u2014" }
+              ]
+            }
+          ) : /* @__PURE__ */ jsx("p", { className: "aw-muted", children: "No per-app result was reported." })
+        ] }) : /* @__PURE__ */ jsx("p", { className: "aw-muted", children: "No canary has run in this session." })
+      }
+    );
+  }
+  function ReviewBacklog({ review }) {
+    return /* @__PURE__ */ jsx(Panel, { title: "Review backlog", subtitle: "Work waiting for a person across tenants.", children: /* @__PURE__ */ jsx(
+      StatRow,
+      {
+        items: [
+          { value: review.ticketsInReview, label: "Tickets in review", tone: review.ticketsInReview ? "warn" : "ok" },
+          { value: review.pendingWrites, label: "Pending writes", tone: review.pendingWrites ? "warn" : "ok" },
+          { value: review.pausedAutomations, label: "Paused automations", tone: review.pausedAutomations ? "warn" : "ok" }
+        ]
+      }
+    ) });
+  }
+  function FactoryOpsView() {
+    const { api, data } = useAdmin();
+    const [health, setHealth] = useState(null);
+    const [error, setError] = useState(null);
+    const [actionError, setActionError] = useState(null);
+    const [loading, setLoading] = useState(true);
+    const [canary, setCanary] = useState(null);
+    const [targetVersion, setTargetVersion] = useState("latest");
+    const [canaryBusy, setCanaryBusy] = useState(false);
+    const [ask, setAsk] = useState(null);
+    const load = useCallback(async ({ quiet = false } = {}) => {
+      if (!quiet) setLoading(true);
+      try {
+        const raw = await api("GET", "/factory/ops/health");
+        setHealth(summarizeFactoryOpsHealth(raw));
+        setError(null);
+      } catch (err) {
+        setError(err);
+      } finally {
+        setLoading(false);
+      }
+    }, [api]);
+    useEffect(() => {
+      void load();
+    }, [load]);
+    usePoll(() => void load({ quiet: true }), 3e4, [load]);
+    const runCanary = async () => {
+      setCanaryBusy(true);
+      setActionError(null);
+      try {
+        const report = await api("POST", "/factory/ops/chassis-canary", { targetChassisVersion: targetVersion.trim() });
+        setCanary(summarizeChassisCanary(report));
+      } catch (err) {
+        setActionError(err);
+      } finally {
+        setCanaryBusy(false);
+      }
+    };
+    const askReset = (breaker) => {
+      setAsk({
+        title: "Reset circuit breaker?",
+        text: `Reset the ${breaker.kindLabel.toLowerCase()} breaker on ${breaker.scopeLabel}? Automations for this scope may run again immediately.`,
+        confirm: "Reset breaker",
+        danger: true,
+        run: async () => {
+          await api(
+            "POST",
+            `/factory/tenants/${encodeURIComponent(breaker.tenantId)}/breakers/${encodeURIComponent(breaker.scopeType)}/${encodeURIComponent(breaker.scopeId)}/reset`
+          );
+          await load({ quiet: true });
+        }
+      });
+    };
+    if (loading && !health) {
+      return /* @__PURE__ */ jsxs("div", { className: "ui-workspace", children: [
+        /* @__PURE__ */ jsx(UiStyles, {}),
+        /* @__PURE__ */ jsx(PageHeader, { title: "Factory", subtitle: "Cross-tenant operations, guardrails, and staged chassis rollout." }),
+        /* @__PURE__ */ jsx(Skeleton, { variant: "rows", rows: 8 })
+      ] });
+    }
+    if (error && !health) {
+      return /* @__PURE__ */ jsxs("div", { className: "ui-workspace", children: [
+        /* @__PURE__ */ jsx(UiStyles, {}),
+        /* @__PURE__ */ jsx(PageHeader, { title: "Factory", subtitle: "Cross-tenant operations, guardrails, and staged chassis rollout." }),
+        /* @__PURE__ */ jsx(ErrorNote, { error, onRetry: () => void load() })
+      ] });
+    }
+    const review = health?.reviewQueue ?? { ticketsInReview: 0, pendingWrites: 0, pausedAutomations: 0 };
+    const endpointRunner = health?.runnerHealth && (health.runnerHealth.available || health.runnerHealth.total || health.runnerHealth.totalTokens);
+    const runner = endpointRunner ? health.runnerHealth : summarizeRunnerHealth(data?.nodes ?? []);
+    const totalAlerts = (health?.totalAlerts ?? 0) + (endpointRunner ? 0 : runner.issueCount);
+    return /* @__PURE__ */ jsxs("div", { className: "ui-workspace aw-factory", children: [
+      /* @__PURE__ */ jsx(UiStyles, {}),
+      /* @__PURE__ */ jsx(
+        PageHeader,
+        {
+          title: "Factory",
+          subtitle: "Cross-tenant operations, guardrails, and staged chassis rollout.",
+          meta: health ? /* @__PURE__ */ jsx(Tag, { tone: totalAlerts ? "bad" : "ok", children: totalAlerts ? plural4(totalAlerts, "open alert") : "All clear" }) : null,
+          secondary: [{ label: "Refresh", busy: loading, run: () => void load() }]
+        }
+      ),
+      actionError ? /* @__PURE__ */ jsx(ErrorNote, { error: actionError }) : null,
+      /* @__PURE__ */ jsx(ReviewBacklog, { review }),
+      /* @__PURE__ */ jsx(CanaryPanel, { canary, busy: canaryBusy, targetVersion, setTargetVersion, onRun: () => void runCanary() }),
+      /* @__PURE__ */ jsxs("section", { className: "ui-section", children: [
+        /* @__PURE__ */ jsxs("h3", { className: "ui-section__title", children: [
+          "Open circuit breakers \xB7 ",
+          health?.openBreakers.length ?? 0
+        ] }),
+        /* @__PURE__ */ jsx(
+          DataTable,
+          {
+            label: "Open circuit breakers",
+            rows: health?.openBreakers ?? [],
+            rowKey: idKey("breaker"),
+            empty: empty("No open circuit breakers.", "Automatic safeguards are not currently stopping work."),
+            columns: [
+              { key: "scope", header: "Scope", render: (row) => /* @__PURE__ */ jsx(CellTitle, { title: row.scopeLabel, detail: row.tenantId ? `tenant ${row.tenantId}` : "" }) },
+              { key: "kind", header: "Kind", fit: true, render: (row) => row.kindLabel },
+              { key: "reason", header: "Reason", render: (row) => row.reason || "\u2014" },
+              { key: "trippedAt", header: "Tripped", fit: true, render: (row) => isoWhen(row.trippedAt) },
+              {
+                key: "reset",
+                header: "Reset",
+                fit: true,
+                render: (row) => /* @__PURE__ */ jsx(Button, { size: "sm", kind: "danger", disabled: !row.canReset, disabledReason: "The health report did not identify the tenant for this scope.", onClick: () => askReset(row), children: "Reset" })
+              }
+            ]
+          }
+        )
+      ] }),
+      /* @__PURE__ */ jsxs("section", { className: "ui-section", children: [
+        /* @__PURE__ */ jsxs("h3", { className: "ui-section__title", children: [
+          "Failing automations \xB7 ",
+          health?.failingAutomations.length ?? 0
+        ] }),
+        /* @__PURE__ */ jsx(
+          DataTable,
+          {
+            label: "Failing automations",
+            rows: health?.failingAutomations ?? [],
+            rowKey: idKey("automation-run"),
+            empty: empty("No automation failures.", "Recent automation runs are completing or waiting normally."),
+            columns: [
+              { key: "id", header: "Run", render: (row) => /* @__PURE__ */ jsx(CellTitle, { title: row.id || "Automation run", detail: row.automationId }) },
+              { key: "tenantId", header: "Tenant", mono: true, render: (row) => row.tenantId || "\u2014" },
+              { key: "status", header: "Status", fit: true, render: (row) => /* @__PURE__ */ jsx(Tag, { tone: row.status === "waiting_approval" ? "warn" : "bad", children: row.statusLabel }) },
+              { key: "error", header: "Reason", render: (row) => row.error || "\u2014" },
+              { key: "startedAt", header: "Started", fit: true, render: (row) => isoWhen(row.startedAt) }
+            ]
+          }
+        )
+      ] }),
+      /* @__PURE__ */ jsxs("section", { className: "ui-section", children: [
+        /* @__PURE__ */ jsxs("h3", { className: "ui-section__title", children: [
+          "Connector health issues \xB7 ",
+          health?.unhealthyConnectors.length ?? 0
+        ] }),
+        /* @__PURE__ */ jsx(
+          DataTable,
+          {
+            label: "Connector health issues",
+            rows: health?.unhealthyConnectors ?? [],
+            rowKey: (row, index) => row.bindingId || `connector-${index}`,
+            empty: empty("Connector health is clear.", "No binding is degraded, unauthenticated, or over quota."),
+            columns: [
+              { key: "binding", header: "Binding", mono: true, render: (row) => row.bindingId || "\u2014" },
+              { key: "tenantId", header: "Tenant", mono: true, render: (row) => row.tenantId || "\u2014" },
+              { key: "status", header: "Status", fit: true, render: (row) => /* @__PURE__ */ jsx(Tag, { tone: row.status === "degraded" ? "warn" : "bad", children: row.statusLabel }) },
+              { key: "errorRate", header: "Errors", numeric: true, render: (row) => row.errorRate },
+              { key: "lastError", header: "Last error", render: (row) => row.lastError || "\u2014" },
+              { key: "lastCheckedAt", header: "Checked", fit: true, render: (row) => isoWhen(row.lastCheckedAt) }
+            ]
+          }
+        )
+      ] }),
+      /* @__PURE__ */ jsxs("section", { className: "ui-section", children: [
+        /* @__PURE__ */ jsxs("h3", { className: "ui-section__title", children: [
+          "Dead-letter events \xB7 ",
+          health?.deadLetterEvents.length ?? 0
+        ] }),
+        /* @__PURE__ */ jsx(
+          DataTable,
+          {
+            label: "Dead-letter events",
+            rows: health?.deadLetterEvents ?? [],
+            rowKey: idKey("event"),
+            empty: empty("No dead-letter events.", "Inbound events are being delivered or retried normally."),
+            columns: [
+              { key: "event", header: "Event", render: (row) => /* @__PURE__ */ jsx(CellTitle, { title: row.eventLabel, detail: row.id }) },
+              { key: "tenantId", header: "Tenant", mono: true, render: (row) => row.tenantId || "\u2014" },
+              { key: "source", header: "Source", fit: true, render: (row) => humanizeIdentifier(row.source) },
+              { key: "attempts", header: "Attempts", numeric: true, render: (row) => row.attempts },
+              { key: "lastError", header: "Last error", render: (row) => row.lastError || "\u2014" },
+              { key: "createdAt", header: "Created", fit: true, render: (row) => isoWhen(row.createdAt) }
+            ]
+          }
+        )
+      ] }),
+      /* @__PURE__ */ jsxs("section", { className: "ui-section", children: [
+        /* @__PURE__ */ jsxs("h3", { className: "ui-section__title", children: [
+          "Budget alerts \xB7 ",
+          health?.budgetAlerts.length ?? 0
+        ] }),
+        /* @__PURE__ */ jsx(
+          DataTable,
+          {
+            label: "Budget alerts",
+            rows: health?.budgetAlerts ?? [],
+            rowKey: idKey("budget"),
+            empty: empty("No budget alerts.", "No tenant, project, or run budget is near or over its limit."),
+            columns: [
+              { key: "scope", header: "Scope", render: (row) => /* @__PURE__ */ jsx(CellTitle, { title: `${humanizeIdentifier(row.scopeType)} ${row.scopeId}`, detail: row.tenantId ? `tenant ${row.tenantId}` : "" }) },
+              { key: "costClass", header: "Cost class", fit: true, render: (row) => humanizeIdentifier(row.costClass) },
+              { key: "period", header: "Period", fit: true, render: (row) => humanizeIdentifier(row.period) },
+              {
+                key: "spend",
+                header: "Spend",
+                numeric: true,
+                render: (row) => `${money(row.spentCents)} of ${money(row.limitCents)}`
+              },
+              { key: "ratio", header: "Used", numeric: true, render: (row) => pct4(row.ratio) },
+              { key: "hit", header: "State", fit: true, render: (row) => /* @__PURE__ */ jsx(Tag, { tone: row.hit ? "bad" : "warn", children: row.hit ? "Hit" : "Approaching" }) },
+              { key: "action", header: "Limit action", fit: true, render: (row) => humanizeIdentifier(row.onLimit) }
+            ]
+          }
+        )
+      ] }),
+      /* @__PURE__ */ jsx(RunnerPanel, { runner }),
+      health?.checkedAt ? /* @__PURE__ */ jsxs("p", { className: "aw-muted", children: [
+        "Health checked ",
+        isoWhen(health.checkedAt),
+        "."
+      ] }) : null,
+      ask ? /* @__PURE__ */ jsx(Confirm, { ask, onClose: () => setAsk(null) }) : null
     ] });
   }
 
@@ -15529,11 +16152,11 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     let rows = items;
     const direct = items.filter((i) => i.ticketId === null);
     if (direct.length > 1) {
-      const first = items.indexOf(direct[0]);
+      const first2 = items.indexOf(direct[0]);
       const oldestDirect = direct.reduce((a, b) => b.stamp && (!a.stamp || b.stamp < a.stamp) ? b : a);
       const folded = { ...oldestDirect, key: "direct", title: tx(t, "world.drift.directMany", "{n} direct site updates", { n: direct.length }) };
       const rest = items.filter((i) => i.ticketId !== null);
-      rest.splice(first, 0, folded);
+      rest.splice(first2, 0, folded);
       rows = rest;
     }
     const oldest = items.reduce((a, b) => b.stamp && (!a.stamp || b.stamp < a.stamp) ? b : a);
@@ -16146,15 +16769,15 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     };
     const triggerPrimaryAction = (station) => {
       const actions = actionsForStation(station, onAction);
-      const first = actions[0];
-      if (!first) {
+      const first2 = actions[0];
+      if (!first2) {
         onSelect?.(station.key);
         return;
       }
-      if (first.href && typeof window !== "undefined") {
-        window.open(first.href, "_blank", "noopener,noreferrer");
-      } else if (first.run) {
-        first.run();
+      if (first2.href && typeof window !== "undefined") {
+        window.open(first2.href, "_blank", "noopener,noreferrer");
+      } else if (first2.run) {
+        first2.run();
       }
     };
     const openContextMenuAt = (x, y, station) => {
@@ -17140,7 +17763,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     const spent = project.monthlySpentCents ?? 0;
     const capCents = cap.trim() === "" ? null : Math.round(Number(cap) * 100);
     const capValid = capCents === null || Number.isFinite(capCents) && capCents >= 100;
-    const pct4 = capValid && capCents ? Math.min(100, Math.round(spent / capCents * 100)) : null;
+    const pct5 = capValid && capCents ? Math.min(100, Math.round(spent / capCents * 100)) : null;
     const lines = (text) => text.split("\n").map((line) => line.trim()).filter(Boolean);
     const save = () => {
       if (!capValid) return;
@@ -17170,11 +17793,11 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
             children: /* @__PURE__ */ jsx("input", { inputMode: "decimal", value: cap, placeholder: "no limit", onChange: (e) => setCap(e.target.value) })
           }
         ),
-        pct4 != null ? /* @__PURE__ */ jsx("div", { className: "aw-guardrails-meter", role: "img", "aria-label": `${pct4}% of the monthly spend cap used`, children: /* @__PURE__ */ jsx(
+        pct5 != null ? /* @__PURE__ */ jsx("div", { className: "aw-guardrails-meter", role: "img", "aria-label": `${pct5}% of the monthly spend cap used`, children: /* @__PURE__ */ jsx(
           "span",
           {
-            className: `aw-guardrails-meter__fill${pct4 >= 100 ? " aw-guardrails-meter__fill--full" : pct4 >= 80 ? " aw-guardrails-meter__fill--high" : pct4 >= 50 ? " aw-guardrails-meter__fill--half" : ""}`,
-            style: { width: `${pct4}%` }
+            className: `aw-guardrails-meter__fill${pct5 >= 100 ? " aw-guardrails-meter__fill--full" : pct5 >= 80 ? " aw-guardrails-meter__fill--high" : pct5 >= 50 ? " aw-guardrails-meter__fill--half" : ""}`,
+            style: { width: `${pct5}%` }
           }
         ) }) : null,
         /* @__PURE__ */ jsx(Field, { label: "House rules", hint: "One plain-English rule per line. Every run on this project reads them first.", children: /* @__PURE__ */ jsx("textarea", { rows: 4, value: rules, placeholder: "Never change wholesale discount tiers without Owner approval", onChange: (e) => setRules(e.target.value) }) }),
@@ -18480,6 +19103,8 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
         return /* @__PURE__ */ jsx(HealthView, {});
       case "fleet":
         return /* @__PURE__ */ jsx(FleetView, {});
+      case "factory":
+        return /* @__PURE__ */ jsx(FactoryOpsView, {});
       case "clients":
         return /* @__PURE__ */ jsx(ClientsView, {});
       case "superagent":
@@ -19529,8 +20154,8 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     let workspace = null;
     ctx.inject(["uiWorkspace"], (scope) => {
       workspace = scope.uiWorkspace ?? null;
-      const first = setTimeout(() => void archiveFleetSessions(), 3e3);
-      scope.effect(() => () => clearTimeout(first), "admin: first archive pass");
+      const first2 = setTimeout(() => void archiveFleetSessions(), 3e3);
+      scope.effect(() => () => clearTimeout(first2), "admin: first archive pass");
       scope.effect(
         () => () => {
           workspace = null;
@@ -20096,6 +20721,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
       { id: "admin-seo", label: "SEO", hint: "audit, rankings, citations" },
       { id: "admin-clients", label: "Clients", hint: "people, projects, invites" },
       { id: "admin-fleet", label: "Fleet", hint: "nodes, queue, runs" },
+      { id: "admin-factory", label: "Factory operations", hint: "cross-tenant health, breakers, chassis canary" },
       { id: "admin-settings", label: "Settings", hint: "queue, portal, marketing, SEO" },
       { id: "projects", label: "Projects", hint: "the workspace projects" },
       { id: "plugins", label: "Plugins", hint: "installed Harness plugins" }
@@ -20476,6 +21102,9 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     }
     function FleetEntryIcon(props) {
       return /* @__PURE__ */ jsx(Icon, { name: "fleet", size: props?.size ?? 16 });
+    }
+    function FactoryEntryIcon(props) {
+      return /* @__PURE__ */ jsx(Icon, { name: "pulse", size: props?.size ?? 16 });
     }
     function SettingsEntryIcon(props) {
       return /* @__PURE__ */ jsx(Icon, { name: "settings", size: props?.size ?? 16 });
@@ -21425,6 +22054,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     const CLIENTS_PANEL = "admin-clients";
     const PROJECTS_PANEL = "admin-projects";
     const FLEET_PANEL = "admin-fleet";
+    const FACTORY_PANEL = "admin-factory";
     const SETTINGS_PANEL = "admin-settings";
     const ticketLabel = (ticket) => ticket?.title_en || ticket?.title || "(untitled)";
     const dollars = (cents) => Number.isFinite(Number(cents)) ? `$${(Number(cents) / 100).toFixed(2)}` : "";
@@ -22133,6 +22763,10 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
         ctx.layout?.selectPanel?.(FLEET_PANEL);
         return;
       }
+      if (target === "factory") {
+        ctx.layout?.selectPanel?.(FACTORY_PANEL);
+        return;
+      }
       if (isSettingsKey(target)) {
         openSettings(() => ctx.layout?.selectPanel?.(SETTINGS_PANEL), settingsSection(target) ?? void 0);
       }
@@ -22279,6 +22913,9 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     }
     function FleetPage() {
       return /* @__PURE__ */ jsx(DeskPage, { withData: true, children: /* @__PURE__ */ jsx(FleetView, {}) });
+    }
+    function FactoryPage() {
+      return /* @__PURE__ */ jsx(DeskPage, { withData: true, children: /* @__PURE__ */ jsx(FactoryOpsView, {}) });
     }
     function SettingsPage() {
       return /* @__PURE__ */ jsx(DeskPage, { withData: true, allowSignedOut: true, children: /* @__PURE__ */ jsx(SettingsView, {}) });
@@ -22607,6 +23244,11 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
         ctx.layout?.selectPanel?.(FLEET_PANEL);
         return true;
       }
+      if (route === "factory") {
+        handledDeepLink = true;
+        ctx.layout?.selectPanel?.(FACTORY_PANEL);
+        return true;
+      }
       if (route === "settings") {
         handledDeepLink = true;
         openSettings(() => ctx.layout?.selectPanel?.(SETTINGS_PANEL), (target ? settingsSection(`settings#${target}`) : null) ?? void 0);
@@ -22640,6 +23282,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     ctx.slots.inject("main", () => ctx.slots.register({ name: "main", key: CLIENTS_PANEL, locale: NAMESPACE }, ClientsPage));
     ctx.slots.inject("main", () => ctx.slots.register({ name: "main", key: PROJECTS_PANEL, locale: NAMESPACE }, ProjectsPage));
     ctx.slots.inject("main", () => ctx.slots.register({ name: "main", key: FLEET_PANEL, locale: NAMESPACE }, FleetPage));
+    ctx.slots.inject("main", () => ctx.slots.register({ name: "main", key: FACTORY_PANEL, locale: NAMESPACE }, FactoryPage));
     ctx.slots.inject("main", () => ctx.slots.register({ name: "main", key: SETTINGS_PANEL, locale: NAMESPACE }, SettingsPage));
     ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({ name: "sidebar.panellist", id: HOME_PANEL, order: 11, label: "Inbox" }, InboxEntryIcon));
     ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({ name: "sidebar.panellist", id: SUPERAGENT_PANEL, order: 11.5, label: "Superagent" }, SuperagentEntryIcon));
@@ -22649,6 +23292,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({ name: "sidebar.panellist", id: CLIENTS_PANEL, order: 14.5, label: "Clients" }, ClientsEntryIcon));
     ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({ name: "sidebar.panellist", id: PROJECTS_PANEL, order: 12.5, label: "Projects" }, ProjectsEntryIcon));
     ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({ name: "sidebar.panellist", id: FLEET_PANEL, order: 15, label: "Fleet" }, FleetEntryIcon));
+    ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({ name: "sidebar.panellist", id: FACTORY_PANEL, order: 15.5, label: "Factory operations" }, FactoryEntryIcon));
     ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({ name: "sidebar.panellist", id: SETTINGS_PANEL, order: 16, label: "Settings" }, SettingsEntryIcon));
     ctx.inject(["conversation"], (scope) => {
       nativeConversation = scope.conversation;

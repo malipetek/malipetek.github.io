@@ -12,10 +12,19 @@
  * same rules the worker enforces.
  */
 import { now, type Env } from './shared.ts';
+import { runTypedModelStep } from './eventBus.ts';
 import { buildDefaultWorkPacket, type ProtectedArea } from './factory.ts';
 
 export type ProjectRole = 'owner' | 'approver' | 'reporter';
 export type ProposalSource = 'team' | 'meeting' | 'watchman' | 'slack';
+
+interface FrontlineModelContext {
+  tenantId?: string | null;
+  projectId?: string | null;
+  artifactId?: string | null;
+  stepId?: string | null;
+  fetchImpl?: typeof fetch;
+}
 
 const MAX_TITLE_CHARS = 120;
 const MAX_REPORTER_CHARS = 80;
@@ -146,19 +155,75 @@ function cleanProposal(raw: unknown): ExtractedProposal | null {
  */
 export async function extractMeetingProposals(
   env: Env,
-  args: { projectName: string; transcript: string; meetingTitle?: string; protectedAreas?: (ProtectedArea | string)[] },
+  args: {
+    projectName: string;
+    transcript: string;
+    meetingTitle?: string;
+    protectedAreas?: (ProtectedArea | string)[];
+  } & FrontlineModelContext,
 ): Promise<ExtractedProposal[]> {
   const transcript = args.transcript.slice(0, MAX_TRANSCRIPT_CHARS);
   const fallback = () => fallbackExtractProposals(transcript);
-  if (!env.DEEPSEEK_API_KEY) return fallback();
 
   const areas = (args.protectedAreas ?? [])
     .map((a) => (typeof a === 'string' ? a : a.path))
     .filter((p) => typeof p === 'string' && p.trim())
     .slice(0, 16);
+  const systemPrompt =
+    'You read a team meeting transcript about the website/project named below and extract concrete improvement proposals. ' +
+    'Answer with JSON only: {"proposals":[{"title","quote","summary","doneChecks":["...", "..."]}]}. ' +
+    'Rules: 1 to 8 proposals; each is a specific, actionable change to the website or product — never a vague aspiration; ' +
+    'the quote field is the staff member\'s exact words from the transcript that motivate it; ' +
+    'title is at most 110 characters; doneChecks are 2 plain checks a reviewer can verify. ' +
+    'Skip small talk, scheduling, and anything not about the website or product.';
+  const userPrompt = [
+    `Project: ${args.projectName}`,
+    args.meetingTitle ? `Meeting: ${args.meetingTitle}` : '',
+    areas.length ? `Protected areas (never propose changes here):\n${areas.map((a) => `- ${a}`).join('\n')}` : '',
+    '',
+    'Transcript:',
+    transcript,
+  ]
+    .filter((line) => line !== '')
+    .join('\n');
+
+  if (args.tenantId && env.DB) {
+    try {
+      const result = await runTypedModelStep(env, {
+        tenantId: args.tenantId,
+        projectId: args.projectId ?? null,
+        artifactId: args.artifactId ?? null,
+        stepId: args.stepId ?? null,
+        stepType: 'extract',
+        systemPrompt,
+        input: userPrompt,
+        fetchImpl: args.fetchImpl,
+      });
+      if (result.ok) {
+        const list = (result.output as { proposals?: unknown })?.proposals;
+        if (Array.isArray(list)) {
+          const out: ExtractedProposal[] = [];
+          for (const item of list) {
+            const proposal = cleanProposal(item);
+            if (proposal) out.push(proposal);
+            if (out.length >= MAX_PROPOSALS) break;
+          }
+          if (out.length) return out;
+        }
+      } else {
+        console.warn('frontline_gateway_extract_failed', result.error);
+      }
+    } catch (error) {
+      console.warn('frontline_gateway_extract_failed', String(error));
+    }
+    return fallback();
+  }
+
+  if (!env.DEEPSEEK_API_KEY) return fallback();
+
   const base = (env.DEEPSEEK_API_BASE || 'https://api.deepseek.com').replace(/\/+$/, '');
   try {
-    const res = await fetch(`${base}/chat/completions`, {
+    const res = await (args.fetchImpl ?? fetch)(`${base}/chat/completions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${env.DEEPSEEK_API_KEY}` },
       body: JSON.stringify({
@@ -169,26 +234,11 @@ export async function extractMeetingProposals(
         messages: [
           {
             role: 'system',
-            content:
-              'You read a team meeting transcript about the website/project named below and extract concrete improvement proposals. ' +
-              'Answer with JSON only: {"proposals":[{"title","quote","summary","doneChecks":["...", "..."]}]}. ' +
-              'Rules: 1 to 8 proposals; each is a specific, actionable change to the website or product — never a vague aspiration; ' +
-              'the quote field is the staff member\'s exact words from the transcript that motivate it; ' +
-              'title is at most 110 characters; doneChecks are 2 plain checks a reviewer can verify. ' +
-              'Skip small talk, scheduling, and anything not about the website or product.',
+            content: systemPrompt,
           },
           {
             role: 'user',
-            content: [
-              `Project: ${args.projectName}`,
-              args.meetingTitle ? `Meeting: ${args.meetingTitle}` : '',
-              areas.length ? `Protected areas (never propose changes here):\n${areas.map((a) => `- ${a}`).join('\n')}` : '',
-              '',
-              'Transcript:',
-              transcript,
-            ]
-              .filter((line) => line !== '')
-              .join('\n'),
+            content: userPrompt,
           },
         ],
       }),
@@ -241,10 +291,54 @@ const HEDGE_RE = /\bI guess\b|probably not sure/i;
  */
 export async function judgeTeamReply(
   env: Env,
-  args: { projectName: string; houseRules?: string[]; brief?: string; draft: string },
+  args: { projectName: string; houseRules?: string[]; brief?: string; draft: string } & FrontlineModelContext,
 ): Promise<JudgeVerdict> {
   const draft = args.draft.trim();
   if (!draft) return { ok: false, confidence: 'low', note: 'Empty reply' };
+
+  const systemPrompt =
+    'You judge a drafted reply to a client team member before it is posted. Answer with JSON only: ' +
+    '{"ok":boolean,"confidence":"high"|"low","note":"one sentence"}. ok is true only when the reply is factual, ' +
+    'grounded in the project context and house rules given, and contains no hallucinated promises, prices, dates, ' +
+    'credentials or secrets. When unsure, ok=false with confidence "low".';
+  const userPrompt = [
+    `Project: ${args.projectName}`,
+    args.houseRules?.length ? `House rules:\n${args.houseRules.map((r) => `- ${r}`).join('\n')}` : '',
+    args.brief ? `Project brief:\n${args.brief.slice(0, 1500)}` : '',
+    '',
+    'Draft reply:',
+    draft.slice(0, 4000),
+  ]
+    .filter((line) => line !== '')
+    .join('\n');
+
+  if (args.tenantId && env.DB) {
+    try {
+      const result = await runTypedModelStep(env, {
+        tenantId: args.tenantId,
+        projectId: args.projectId ?? null,
+        artifactId: args.artifactId ?? null,
+        stepId: args.stepId ?? null,
+        stepType: 'judge',
+        systemPrompt,
+        input: userPrompt,
+        fetchImpl: args.fetchImpl,
+      });
+      if (result.ok) {
+        const parsed = result.output as { ok?: unknown; confidence?: unknown; note?: unknown };
+        return {
+          ok: parsed?.ok === true,
+          confidence: parsed?.confidence === 'high' ? 'high' : 'low',
+          note: typeof parsed?.note === 'string' ? parsed.note.trim().slice(0, 300) : '',
+        };
+      }
+      console.warn('frontline_gateway_judge_failed', result.error);
+      return { ok: false, confidence: 'low', note: 'Judge unavailable' };
+    } catch (error) {
+      console.warn('frontline_gateway_judge_failed', String(error));
+      return { ok: false, confidence: 'low', note: 'Judge errored' };
+    }
+  }
 
   if (!env.DEEPSEEK_API_KEY) {
     if (LEAK_RE.test(draft)) return { ok: false, confidence: 'low', note: 'Draft leaks a secret or internal marker' };
@@ -254,7 +348,7 @@ export async function judgeTeamReply(
 
   const base = (env.DEEPSEEK_API_BASE || 'https://api.deepseek.com').replace(/\/+$/, '');
   try {
-    const res = await fetch(`${base}/chat/completions`, {
+    const res = await (args.fetchImpl ?? fetch)(`${base}/chat/completions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${env.DEEPSEEK_API_KEY}` },
       body: JSON.stringify({
@@ -265,24 +359,11 @@ export async function judgeTeamReply(
         messages: [
           {
             role: 'system',
-            content:
-              'You judge a drafted reply to a client team member before it is posted. Answer with JSON only: ' +
-              '{"ok":boolean,"confidence":"high"|"low","note":"one sentence"}. ok is true only when the reply is factual, ' +
-              'grounded in the project context and house rules given, and contains no hallucinated promises, prices, dates, ' +
-              'credentials or secrets. When unsure, ok=false with confidence "low".',
+            content: systemPrompt,
           },
           {
             role: 'user',
-            content: [
-              `Project: ${args.projectName}`,
-              args.houseRules?.length ? `House rules:\n${args.houseRules.map((r) => `- ${r}`).join('\n')}` : '',
-              args.brief ? `Project brief:\n${args.brief.slice(0, 1500)}` : '',
-              '',
-              'Draft reply:',
-              draft.slice(0, 4000),
-            ]
-              .filter((line) => line !== '')
-              .join('\n'),
+            content: userPrompt,
           },
         ],
       }),

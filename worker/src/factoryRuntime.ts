@@ -16,7 +16,7 @@ import {
   recordEventFailure,
   type EventEnvelope,
 } from './eventBus.ts';
-import { executeAutomationRun, findMatchingAutomations } from './automations.ts';
+import { createProductionAutomationAdapters, executeAutomationRun, findMatchingAutomations } from './automations.ts';
 
 function matchCronField(expr: string, value: number, min: number, max: number): boolean {
   const raw = expr.trim();
@@ -82,6 +82,14 @@ export function matchCronSlot(cronExpr: string, nowSec: number): string | null {
   return `${yyyy}-${mm}-${dd}T${hh}:${mi}Z`;
 }
 
+type FactoryRuntimeEnv = Env & {
+  FACTORY_EVENTS_QUEUE?: { send(msg: unknown): Promise<void> };
+};
+
+function factoryEventsQueue(env: Env): { send(msg: unknown): Promise<void> } | undefined {
+  return (env as FactoryRuntimeEnv).FACTORY_EVENTS_QUEUE;
+}
+
 /** Dispatch one normalized P6 event envelope to every matching enabled P5 automation. */
 export async function dispatchEventEnvelope(
   env: Env,
@@ -104,6 +112,7 @@ export async function dispatchEventEnvelope(
           trustTier: event.trustTier,
           payload: event.payload,
         },
+        adapters: createProductionAutomationAdapters(env),
       });
       runs.push({ automationId: auto.id, runId: out.runId, status: out.status });
     }
@@ -152,9 +161,10 @@ export async function runScheduledAutomations(
         trustTier: 'trusted',
         idempotencyKey: `sched:${auto.id}:${slotKey}`,
         payload: { automationId: auto.id, slotKey, triggeredAt: t },
+        queue: factoryEventsQueue(env),
       });
       if (!pub.duplicate) {
-        await dispatchEventEnvelope(env, pub.event);
+        if (!factoryEventsQueue(env)) await dispatchEventEnvelope(env, pub.event);
         triggered++;
       }
     } catch (err) {
@@ -163,14 +173,16 @@ export async function runScheduledAutomations(
     }
   }
 
-  const pending = await listPendingEvents(env, { limit: opts?.pendingLimit ?? 25 });
-  for (const event of pending) {
-    try {
-      await dispatchEventEnvelope(env, event);
-      drained++;
-    } catch (err) {
-      errors++;
-      console.error('pending_event_dispatch_failed', event.id, err);
+  if (!factoryEventsQueue(env)) {
+    const pending = await listPendingEvents(env, { limit: opts?.pendingLimit ?? 25 });
+    for (const event of pending) {
+      try {
+        await dispatchEventEnvelope(env, event);
+        drained++;
+      } catch (err) {
+        errors++;
+        console.error('pending_event_dispatch_failed', event.id, err);
+      }
     }
   }
 
@@ -278,9 +290,11 @@ export async function handleFactoryEmailIngress(
       text,
       targetArtifactId: ep.target_artifact_id,
     },
+    queue: factoryEventsQueue(env),
   });
 
   if (pub.duplicate) return { handled: true, eventId: pub.event.id, runs: 0 };
+  if (factoryEventsQueue(env)) return { handled: true, eventId: pub.event.id, runs: 0 };
   const dispatched = await dispatchEventEnvelope(env, pub.event);
   return { handled: true, eventId: pub.event.id, runs: dispatched.runs.length };
 }

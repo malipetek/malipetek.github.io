@@ -14,7 +14,8 @@ import { bindConnector, invokeConnectorOperation, registerConnector } from '../s
 import { executeAutomationRun, instantiateAutomationTemplate } from '../src/automations.ts';
 import { createArtifact, promoteToProduction, stageRelease } from '../src/portalApps.ts';
 import { recordConnectorHealthCheck } from '../src/connectorCatalog.ts';
-import { evaluateBreakers } from '../src/meter.ts';
+import { evaluateBreakers, recordMeterEvent, upsertBudgetPolicy } from '../src/meter.ts';
+import { mintNodeToken, revokeNodeToken } from '../src/nodeAuth.ts';
 
 function fixture() {
   const sql = new DatabaseSync(':memory:');
@@ -184,4 +185,74 @@ test('L2 cross-tenant ops health view aggregates unhealthy connectors, open brea
   assert.equal(ops.unhealthyConnectors.length, 1);
   assert.equal(ops.openBreakers.length, 1);
   assert.equal(typeof ops.reviewQueue.ticketsInReview, 'number');
+  assert.equal(ops.runnerHealth.registeredNodes, 0);
+  assert.deepEqual(ops.budgetHits, []);
+});
+
+test('L2 ops health summarizes registered nodes, active ntk tokens, and current budget hits', async () => {
+  const { sql, env } = fixture();
+  const t = Math.floor(Date.now() / 1000);
+  sql.prepare(
+    `INSERT INTO nodes (id, hostname, os, capabilities, executors, slugs, slots, version, draining, last_seen_at, created_at)
+     VALUES ('mac-a', 'mac-a', 'macos', '[]', '["dsh"]', '["proj-a"]', 1, 'test', 0, ?, ?)`,
+  ).run(t, t - 100);
+
+  const active = await mintNodeToken(env, { nodeId: 'mac-a', tenantId: 'ten_a', projectIds: ['proj-a'], label: 'active' });
+  assert.ok(active.token.startsWith('ntk_'));
+  const revoked = await mintNodeToken(env, { nodeId: 'mac-a', tenantId: 'ten_a', label: 'revoked' });
+  await revokeNodeToken(env, revoked.id);
+  await mintNodeToken(env, { nodeId: 'mac-a', tenantId: 'ten_a', label: 'expired', expiresAt: t - 10 });
+
+  await upsertBudgetPolicy(env, {
+    id: 'bp-hit',
+    scopeType: 'tenant',
+    scopeId: 'ten_a',
+    costClass: 'variable',
+    period: 'total',
+    limitCents: 5,
+    onLimit: 'pause',
+  });
+  await upsertBudgetPolicy(env, {
+    id: 'bp-miss',
+    scopeType: 'tenant',
+    scopeId: 'ten_a',
+    costClass: 'serving',
+    period: 'total',
+    limitCents: 500,
+    onLimit: 'notify',
+  });
+  await recordMeterEvent(env, {
+    tenantId: 'ten_a',
+    projectId: 'proj-a',
+    category: 'connector_call',
+    units: 1,
+    costMicroUsd: 50_000,
+  });
+
+  const ops = await getCrossTenantOpsView(env);
+  assert.equal(ops.runnerHealth.registeredNodes, 1);
+  assert.equal(ops.runnerHealth.nodes.active, 1);
+  assert.equal(ops.runnerHealth.tokens.total, 3);
+  assert.equal(ops.runnerHealth.tokens.active, 1);
+  assert.equal(ops.runnerHealth.tokens.expired, 1);
+  assert.equal(ops.runnerHealth.tokens.revoked, 1);
+  assert.equal(ops.runnerHealth.activeNodeTokens, 1);
+
+  assert.equal(ops.budgetHits.length, 1);
+  assert.equal(ops.budgetHits[0].id, 'bp-hit');
+  assert.equal(ops.budgetHits[0].spentCents, 5);
+  assert.equal(ops.budgetHits[0].limitCents, 5);
+  assert.equal(ops.budgetHits[0].onLimit, 'pause');
+});
+
+test('L2 runner health tolerates minimal databases without fleet tables', async () => {
+  const { sql, env } = fixture();
+  sql.exec(`DROP TABLE node_tokens; DROP TABLE nodes;`);
+  const ops = await getCrossTenantOpsView(env);
+  assert.equal(ops.runnerHealth.nodesAvailable, false);
+  assert.equal(ops.runnerHealth.tokensAvailable, false);
+  assert.equal(ops.runnerHealth.registeredNodes, 0);
+  assert.equal(ops.runnerHealth.activeNodeTokens, 0);
+  assert.equal(ops.runnerHealth.nodes.registered, 0);
+  assert.equal(ops.runnerHealth.tokens.total, 0);
 });

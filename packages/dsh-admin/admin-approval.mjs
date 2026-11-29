@@ -18,7 +18,7 @@ export const WRITE_ACTIONS = {
   admin_directory: ['create_project', 'set_folder', 'link', 'unlink', 'invite', 'set_deploy_target', 'adopt_hosting', 'set_repo'],
   admin_project_local: ['configure', 'clone'],
   admin_project_operations: ['project.update', 'mentions.send', 'work.draft', 'work.queue'],
-  admin_fleet: ['file_task', 'route', 'cancel', 'drain', 'undrain', 'node_control'],
+  admin_fleet: ['file_task', 'route', 'cancel', 'drain', 'undrain', 'node_control', 'factory_breaker_reset', 'factory_node_token_mint', 'factory_node_token_revoke', 'factory_vault_rewrap'],
 };
 
 const text = (value) => (typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined);
@@ -90,6 +90,14 @@ function describe(tool, action, args) {
       return `Let node ${text(args.nodeId) ?? ''} take work again?`;
     case 'admin_fleet node_control':
       return `Start, stop or restart this machine's work node?`;
+    case 'admin_fleet factory_breaker_reset':
+      return `Reset the ${text(args.scopeType) ?? 'scoped'} circuit breaker for ${text(args.scopeId) ?? 'that scope'} in tenant ${text(args.tenantId) ?? ''}? Automations for that scope may run again.`;
+    case 'admin_fleet factory_node_token_mint':
+      return `Mint a new operational ntk token for node ${text(args.nodeId) ?? ''}? The plaintext token is shown once.`;
+    case 'admin_fleet factory_node_token_revoke':
+      return `Revoke token ${text(args.tokenId) ?? ''} on node ${text(args.nodeId) ?? ''}?`;
+    case 'admin_fleet factory_vault_rewrap':
+      return 'Rewrap legacy vault secrets onto the current key ring?';
     default:
       return undefined;
   }

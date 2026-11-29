@@ -430,6 +430,61 @@ export const CLIENT_TOOLS: ClientTool[] = [
     readOnly: true,
   },
   {
+    name: 'factory_tenants',
+    title: 'My factory tenants',
+    description: 'List the Software Factory tenants this account belongs to, with each membership role.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    readOnly: true,
+  },
+  {
+    name: 'factory_meter',
+    title: 'Tenant meter summary',
+    description: 'Read a tenant’s serving, variable, and total billable spend summary.',
+    inputSchema: {
+      type: 'object',
+      properties: { tenant_id: { type: 'string', description: 'Tenant ID.' } },
+      required: ['tenant_id'],
+      additionalProperties: false,
+    },
+    readOnly: true,
+  },
+  {
+    name: 'factory_breakers',
+    title: 'Tenant circuit breakers',
+    description: 'List active circuit breakers for a tenant and its projects.',
+    inputSchema: {
+      type: 'object',
+      properties: { tenant_id: { type: 'string', description: 'Tenant ID.' } },
+      required: ['tenant_id'],
+      additionalProperties: false,
+    },
+    readOnly: true,
+  },
+  {
+    name: 'factory_templates',
+    title: 'Tenant templates',
+    description: 'List the Software Factory templates visible to a tenant.',
+    inputSchema: {
+      type: 'object',
+      properties: { tenant_id: { type: 'string', description: 'Tenant ID.' } },
+      required: ['tenant_id'],
+      additionalProperties: false,
+    },
+    readOnly: true,
+  },
+  {
+    name: 'factory_export',
+    title: 'Export tenant data',
+    description: 'Export a tenant’s definitions, repo pointers, snapshot keys, context, and journal. Secrets are never included.',
+    inputSchema: {
+      type: 'object',
+      properties: { tenant_id: { type: 'string', description: 'Tenant ID.' } },
+      required: ['tenant_id'],
+      additionalProperties: false,
+    },
+    readOnly: true,
+  },
+  {
     name: 'factory_inbox_decide',
     title: 'Approve or reject inbox items',
     description: 'Batch approve or reject one or more items from factory_inbox under the caller’s exact tenant grants.',
@@ -852,6 +907,28 @@ export async function callClientTool(env: Env, ctx: Ctx, token: string | null, n
       const tid = encodeURIComponent(String(args.tenant_id ?? '').trim());
       if (!tid) throw new Error('bad_request: tenant_id is required.');
       return factoryCall(env, ctx, token, 'GET', `/factory/tenants/${tid}/inbox`);
+    }
+    case 'factory_tenants':
+      return factoryCall(env, ctx, token, 'GET', '/factory/tenants');
+    case 'factory_meter': {
+      const tid = encodeURIComponent(String(args.tenant_id ?? '').trim());
+      if (!tid) throw new Error('bad_request: tenant_id is required.');
+      return factoryCall(env, ctx, token, 'GET', `/factory/tenants/${tid}/meter/summary`);
+    }
+    case 'factory_breakers': {
+      const tid = encodeURIComponent(String(args.tenant_id ?? '').trim());
+      if (!tid) throw new Error('bad_request: tenant_id is required.');
+      return factoryCall(env, ctx, token, 'GET', `/factory/tenants/${tid}/breakers`);
+    }
+    case 'factory_templates': {
+      const tid = encodeURIComponent(String(args.tenant_id ?? '').trim());
+      if (!tid) throw new Error('bad_request: tenant_id is required.');
+      return factoryCall(env, ctx, token, 'GET', `/factory/tenants/${tid}/templates`);
+    }
+    case 'factory_export': {
+      const tid = encodeURIComponent(String(args.tenant_id ?? '').trim());
+      if (!tid) throw new Error('bad_request: tenant_id is required.');
+      return factoryCall(env, ctx, token, 'GET', `/factory/tenants/${tid}/export`);
     }
     case 'factory_inbox_decide': {
       const tid = encodeURIComponent(String(args.tenant_id ?? '').trim());

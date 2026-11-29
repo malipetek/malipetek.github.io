@@ -19,7 +19,7 @@
   // ONE statically registered workflow class; the dag it runs is a param.
   "workflows": [
     {
-      "binding": "AUTOMATION",
+      "binding": "AUTOMATION_WORKFLOW",
       "name": "automation",
       "class_name": "AutomationWorkflow"
     }
@@ -28,6 +28,6 @@
   // Worker Loader (dynamic worker loading). First-class config key in
   // wrangler 4.x — earlier betas used unsafe.bindings / dispatch_namespaces.
   "worker_loaders": [
-    { "binding": "TENANT_LOADER" }
+    { "binding": "TENANT_WORKERS" }
   ]
 }

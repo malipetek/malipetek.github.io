@@ -13,16 +13,27 @@ import {
   runChassisCanaryCheck,
   transferPrincipalOwnership,
 } from '../src/opsAndInbox.ts';
-import { createAutomation } from '../src/automations.ts';
+import {
+  createAutomation,
+  createProductionAutomationAdapters,
+  executeAutomationRun,
+} from '../src/automations.ts';
 import { publishEvent } from '../src/eventBus.ts';
 import { bindConnector, registerConnector, registerIngressEndpoint } from '../src/connectors.ts';
-import { createArtifact, promoteToProduction, stageRelease } from '../src/portalApps.ts';
+import {
+  createArtifact,
+  createProductionAppRuntimeAdapter,
+  promoteToProduction,
+  stageRelease,
+} from '../src/portalApps.ts';
 import { createDirectGrant } from '../src/grants.ts';
 import { mintRunToken } from '../src/nodeAuth.ts';
 import { node } from '../src/node.ts';
 import { callClientTool } from '../src/clientTools.ts';
 import { proposeContext } from '../src/context.ts';
 import { sha256 } from '../src/shared.ts';
+import { createProductionAuthBrokerRegistry } from '../src/connectorCatalog.ts';
+import { FactoryAutomationWorkflow, PortalAppStateDO } from '../src/factoryCloudflare.ts';
 
 function fixture() {
   const sql = new DatabaseSync(':memory:');
@@ -351,4 +362,316 @@ test('K2 clientTools single parity: cat_ agent token invokes factory_artifacts, 
     () => callClientTool(env, undefined as any, catToken, 'factory_artifacts', { tenant_id: 'ten_b' }),
     /forbidden/,
   );
+});
+
+test('production automation adapters execute real probe/digest/connector/model steps and fail unknown custom code explicitly', async () => {
+  const { env, sql } = fixture();
+  env.DEEPSEEK_API_KEY = 'test-deepseek-key';
+
+  const connectorId = await registerConnector(env, {
+    tenantId: 'ten_a',
+    slug: 'status-api',
+    name: 'Status API',
+    authKind: 'bearer',
+    baseUrl: 'https://status.example.com',
+    definition: {
+      allowedHosts: ['status.example.com'],
+      operations: [{ name: 'get_status', method: 'GET', pathTemplate: '/status', effect: 'read' }],
+    },
+  });
+  const bindingId = await bindConnector(env, {
+    tenantId: 'ten_a',
+    projectId: 'proj-a',
+    connectorId,
+    label: 'Status',
+    secrets: { token: 'status-secret' },
+  });
+
+  const requestedUrls: string[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    requestedUrls.push(url);
+    if (url.includes('api.deepseek.com')) {
+      return Response.json({
+        choices: [{ message: { content: JSON.stringify({ summary: 'healthy' }) } }],
+        usage: { total_tokens: 12 },
+      });
+    }
+    if (url.includes('status.example.com')) {
+      return Response.json({ state: 'up' }, { status: 200 });
+    }
+    if (url.includes('probe.example.com')) {
+      return new Response('ok', { status: 200 });
+    }
+    throw new Error(`unexpected_fetch:${url}`);
+  }) as typeof fetch;
+
+  const auto = await createAutomation(env, {
+    tenantId: 'ten_a',
+    projectId: 'proj-a',
+    slug: 'production-steps',
+    name: 'Production Steps',
+    triggerSource: 'schedule',
+    triggerEventType: 'production.steps',
+    grants: [{ operationPattern: 'connector:status-api:get_status', resourceSelector: '*', effect: 'allow', constraints: {} }],
+    dag: {
+      steps: [
+        { id: 'probe', kind: 'code', handler: 'reliability_probe', config: { targets: ['https://probe.example.com/health'] } },
+        { id: 'digest', kind: 'code', handler: 'digest_aggregate', config: { windowDays: 3 } },
+        { id: 'connector_read', kind: 'connector', connector: { bindingId, operation: 'get_status', resource: 'status:prod', effect: 'read' } },
+        { id: 'model_extract', kind: 'model', model: { stepType: 'extract', prompt: 'Return one JSON object.' } },
+      ],
+    },
+  });
+
+  const outcome = await executeAutomationRun(env, {
+    tenantId: 'ten_a',
+    automationId: auto.id,
+    event: { tenantId: 'ten_a', projectId: 'proj-a', source: 'schedule', eventType: 'production.steps', trustTier: 'trusted', payload: {} },
+    adapters: createProductionAutomationAdapters(env, { fetchImpl }),
+  });
+  assert.equal(outcome.status, 'completed', outcome.error);
+  assert.equal((outcome.stepResults.probe as any).ok, true);
+  assert.equal((outcome.stepResults.probe as any).results[0].status, 200);
+  assert.equal((outcome.stepResults.digest as any).windowDays, 3);
+  assert.equal(typeof (outcome.stepResults.digest as any).variableCostMicroUsd, 'number');
+  assert.equal((outcome.stepResults.connector_read as any).status, 'executed');
+  assert.equal((outcome.stepResults.model_extract as any).summary, 'healthy');
+  assert.ok(requestedUrls.some((u) => u.includes('probe.example.com')));
+  assert.ok(requestedUrls.some((u) => u.includes('status.example.com/status')));
+  assert.ok(requestedUrls.some((u) => u.includes('api.deepseek.com/v1/chat/completions')));
+  assert.equal(
+    sql.prepare(`SELECT COUNT(*) AS c FROM meter_events WHERE tenant_id = 'ten_a' AND category = 'model_tokens'`).get().c,
+    1,
+  );
+
+  const unknown = await createAutomation(env, {
+    tenantId: 'ten_a',
+    projectId: 'proj-a',
+    slug: 'unknown-custom-code',
+    name: 'Unknown Custom Code',
+    triggerSource: 'schedule',
+    triggerEventType: 'unknown.custom',
+    dag: { steps: [{ id: 'custom', kind: 'code', handler: 'tenant_specific_handler' }] },
+  });
+  const failed = await executeAutomationRun(env, {
+    tenantId: 'ten_a',
+    automationId: unknown.id,
+    event: { tenantId: 'ten_a', projectId: 'proj-a', source: 'schedule', eventType: 'unknown.custom', trustTier: 'trusted', payload: {} },
+    adapters: createProductionAutomationAdapters(env, { fetchImpl }),
+  });
+  assert.equal(failed.status, 'failed');
+  assert.match(failed.error ?? '', /runtime_unavailable: dynamic_worker_loader_not_bound/);
+});
+
+test('production app runtime adapter uses loader plus DO state when bound and fails explicitly when unbound', async () => {
+  const { env } = fixture();
+  const unbound = createProductionAppRuntimeAdapter(env);
+  assert.equal(unbound.runtimeBound, false);
+  const unavailable = await unbound.invoke({
+    tenantId: 'ten_a',
+    artifactId: 'art_missing',
+    releaseId: 'rel_missing',
+    slot: 'production',
+    operation: 'ping',
+    input: {},
+    storageKey: 'portal-app-state:art_missing:production',
+    allowNetworkEgress: false,
+  });
+  assert.equal(unavailable.ok, false);
+  assert.match(unavailable.error ?? '', /^runtime_unavailable:/);
+
+  const objects = new Map<string, string>();
+  env.FILES = {
+    async put(key: string, value: string) { objects.set(key, value); },
+    async get(key: string) {
+      const value = objects.get(key);
+      return value === undefined ? null : { async text() { return value; }, async arrayBuffer() { return new TextEncoder().encode(value).buffer; } };
+    },
+  } as any;
+
+  const artifact = await createArtifact(env, {
+    tenantId: 'ten_a',
+    projectId: 'proj-a',
+    slug: 'runtime-app',
+    name: 'Runtime App',
+    mode: 'portal_app',
+    appKind: 'api',
+  });
+  const bundle = 'export default { async ping() { return { pong: true }; } };';
+  const release = await stageRelease(env, {
+    tenantId: 'ten_a',
+    artifactId: artifact.id,
+    bundleCode: bundle,
+    operations: [{ name: 'ping', effect: 'read' }],
+  });
+  await promoteToProduction(env, { tenantId: 'ten_a', artifactId: artifact.id, releaseId: release.id, actorId: 'owner-a' });
+
+  let loaderConfig: any = null;
+  let exported = 0;
+  let imported = 0;
+  const state = new Map<string, unknown>();
+  const stateStub = {
+    async exportState() {
+      exported += 1;
+      return new TextEncoder().encode(JSON.stringify({ version: 1, rows: [...state.entries()].map(([key, value]) => ({ key, value })) }));
+    },
+    async importState() { imported += 1; },
+    async setStateValue(key: string, value: unknown) { state.set(key, value); return { ok: true }; },
+    async getStateValue(key: string) { return state.get(key) ?? null; },
+    async deleteStateValue(key: string) { return { deleted: state.delete(key) }; },
+  };
+  env.APP_STATE = {
+    idFromName(name: string) { return name; },
+    get() { return stateStub; },
+  } as any;
+  env.TENANT_WORKERS = {
+    get(_id: string, getCode: () => any) {
+      loaderConfig = getCode();
+      return {
+        getEntrypoint() {
+          return {
+            async fetch() {
+              return Response.json({ ok: true, data: { pong: true }, state: { exported: true } });
+            },
+          };
+        },
+      };
+    },
+  } as any;
+
+  const adapter = createProductionAppRuntimeAdapter(env);
+  assert.equal(adapter.runtimeBound, true);
+  const invoked = await adapter.invoke({
+    tenantId: 'ten_a',
+    artifactId: artifact.id,
+    releaseId: release.id,
+    slot: 'production',
+    operation: 'ping',
+    input: {},
+    storageKey: `portal-app-state:${artifact.id}:production`,
+    allowNetworkEgress: false,
+  });
+  assert.equal(invoked.ok, true, invoked.error);
+  assert.deepEqual(invoked.data, { pong: true });
+  assert.equal(loaderConfig.globalOutbound, null);
+  assert.equal(loaderConfig.modules['app.js'], bundle);
+  const snapshot = await adapter.exportState(`portal-app-state:${artifact.id}:production`);
+  await adapter.restoreState(`portal-app-state:${artifact.id}:production`, snapshot);
+  assert.ok(exported >= 1);
+  assert.ok(imported >= 1);
+});
+
+test('publishEvent sends normalized envelopes to FACTORY_EVENTS_QUEUE when bound', async () => {
+  const { env } = fixture();
+  const sent: unknown[] = [];
+  env.FACTORY_EVENTS_QUEUE = { async send(message: unknown) { sent.push(message); } };
+  const published = await publishEvent(env, {
+    tenantId: 'ten_a',
+    projectId: 'proj-a',
+    source: 'app',
+    eventType: 'queue.bound.test',
+    payload: { n: 1 },
+    queue: env.FACTORY_EVENTS_QUEUE,
+  });
+  assert.equal(published.duplicate, false);
+  assert.equal(sent.length, 1);
+  assert.equal((sent[0] as any).id, published.event.id);
+  assert.equal((sent[0] as any).eventType, 'queue.bound.test');
+});
+
+test('FactoryAutomationWorkflow uses step.do and waitForEvent, records workflow_instance_id, and PortalAppStateDO snapshots state', async () => {
+  const { env, sql } = fixture();
+  const auto = await createAutomation(env, {
+    tenantId: 'ten_a',
+    projectId: 'proj-a',
+    slug: 'workflow-approval',
+    name: 'Workflow Approval',
+    triggerSource: 'schedule',
+    triggerEventType: 'workflow.approval',
+    dag: {
+      steps: [
+        { id: 'probe', kind: 'code', handler: 'reliability_probe' },
+        { id: 'approve', kind: 'approval', approvalPrompt: 'Approve?' },
+      ],
+    },
+  });
+  const doCalls: string[] = [];
+  const waitCalls: string[] = [];
+  const step = {
+    async do(name: string, configOrWork: unknown, maybeWork?: () => Promise<unknown>) {
+      doCalls.push(name);
+      assert.equal((configOrWork as any)?.retries?.limit, 3);
+      return (maybeWork ?? (configOrWork as () => Promise<unknown>))();
+    },
+    async waitForEvent(name: string) {
+      waitCalls.push(name);
+      return { payload: { approved: true, actorId: 'owner-a' } };
+    },
+  };
+  const workflow = new FactoryAutomationWorkflow(
+    { waitUntil() {}, passThroughOnException() {} } as any,
+    env,
+  );
+  const outcome = (await workflow.run(
+    {
+      instanceId: 'wf_test_instance',
+      payload: {
+        tenantId: 'ten_a',
+        automationId: auto.id,
+        event: { tenantId: 'ten_a', projectId: 'proj-a', source: 'schedule', eventType: 'workflow.approval', trustTier: 'trusted', payload: {} },
+      },
+    } as any,
+    step as any,
+  )) as any;
+  assert.equal(outcome.status, 'completed');
+  assert.deepEqual(doCalls, ['automation-step:probe']);
+  assert.equal(waitCalls.length, 1);
+  assert.match(waitCalls[0], /^approval:/);
+  const runRow = sql.prepare(`SELECT workflow_instance_id FROM automation_runs WHERE automation_id = ?`).get(auto.id) as any;
+  assert.equal(runRow.workflow_instance_id, 'wf_test_instance');
+
+  const storage = {
+    sql: null,
+    async transaction(work: () => void | Promise<void>) { await work(); },
+  };
+  const appState = new PortalAppStateDO({ storage } as any, env);
+  await appState.setStateValue('count', 2);
+  assert.equal(await appState.getStateValue('count'), 2);
+  const snapshot = await appState.exportState();
+  await appState.deleteStateValue('count');
+  assert.equal(await appState.getStateValue('count'), null);
+  await appState.importState(snapshot);
+  assert.equal(await appState.getStateValue('count'), 2);
+});
+
+test('production auth broker registry wires configured Nango and Pipedream brokers', async () => {
+  const { env } = fixture();
+  const requested: string[] = [];
+  const registry = createProductionAuthBrokerRegistry(
+    {
+      ...env,
+      NANGO_SECRET_KEY: 'nango-secret',
+      NANGO_BASE_URL: 'https://nango.example.test',
+      PIPEDREAM_CLIENT_ID: 'pd-client',
+      PIPEDREAM_CLIENT_SECRET: 'pd-secret',
+      PIPEDREAM_PROJECT_ID: 'pd-project',
+    },
+    {
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requested.push(url);
+        if (url.includes('/connection/grant-1')) {
+          return Response.json({ credentials: { access_token: 'nango-access-token', expires_at: 2_000_000_000 } });
+        }
+        throw new Error(`unexpected_broker_fetch:${url}`);
+      }) as typeof fetch,
+    },
+  );
+  assert.equal(registry.has('nango'), true);
+  assert.equal(registry.has('pipedream'), true);
+  const token = await registry.get('nango')!.getAccessToken({ tenantId: 'ten_a', grantId: 'grant-1' });
+  assert.equal(token.accessToken, 'nango-access-token');
+  assert.equal(token.expiresAt, 2_000_000_000);
+  assert.ok(requested.some((u) => u.startsWith('https://nango.example.test/connection/grant-1')));
 });

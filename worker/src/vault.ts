@@ -162,3 +162,84 @@ export async function openSecret(
   }
   throw new Error('Invalid sealed secret');
 }
+
+export interface VaultRewrapReport {
+  scanned: number;
+  rewrapped: number;
+  alreadyCurrent: number;
+  failed: number;
+}
+
+type RewrapEnv = Pick<Env, 'DB' | 'SESSION_SECRET' | 'SECRETS_MASTER_KEY'>;
+
+async function rewrapOne(
+  env: RewrapEnv,
+  scope: VaultScope,
+  ownerId: string,
+  name: string,
+  ciphertext: string,
+  update: (sealed: string) => Promise<void>,
+): Promise<'rewrapped' | 'alreadyCurrent' | 'failed'> {
+  try {
+    const opened = await openSecret(env as Env, scope, ownerId, name, ciphertext);
+    if (!opened.needsRewrap) return 'alreadyCurrent';
+    await update(await sealSecret(env as Env, scope, ownerId, name, opened.plaintext));
+    return 'rewrapped';
+  } catch {
+    return 'failed';
+  }
+}
+
+/**
+ * Bulk maintenance pass over every vault ciphertext stored directly in D1.
+ * Counts are per ciphertext (`access_enc` and `refresh_enc` are independent
+ * values), never per row, so a connection whose two tokens are in different
+ * states is reported accurately. Plaintext never leaves this function; rows
+ * that fail to decrypt or update are counted and the scan continues.
+ */
+export async function rewrapLegacySecrets(db: Env['DB'], env: RewrapEnv): Promise<VaultRewrapReport> {
+  if (parseKeyRing(env.SECRETS_MASTER_KEY).length === 0) {
+    throw new Error('SECRETS_MASTER_KEY key ring is required for vault rewrap');
+  }
+  const report: VaultRewrapReport = { scanned: 0, rewrapped: 0, alreadyCurrent: 0, failed: 0 };
+  const record = (outcome: 'rewrapped' | 'alreadyCurrent' | 'failed') => {
+    if (outcome === 'rewrapped') report.rewrapped += 1;
+    else if (outcome === 'alreadyCurrent') report.alreadyCurrent += 1;
+    else report.failed += 1;
+  };
+
+  const projectRows = await db
+    .prepare(`SELECT project_id, name, value_enc FROM project_secrets`)
+    .all<{ project_id: string; name: string; value_enc: string }>();
+  for (const row of projectRows.results ?? []) {
+    if (!row.value_enc) continue;
+    report.scanned += 1;
+    record(
+      await rewrapOne(env, 'project-secret', row.project_id, row.name, row.value_enc, async (sealed) => {
+        await db.prepare(`UPDATE project_secrets SET value_enc = ?, updated_at = ? WHERE project_id = ? AND name = ?`)
+          .bind(sealed, Math.floor(Date.now() / 1000), row.project_id, row.name)
+          .run();
+      }),
+    );
+  }
+
+  const connectionRows = await db
+    .prepare(`SELECT id, access_enc, refresh_enc FROM cloudflare_connections`)
+    .all<{ id: number; access_enc: string | null; refresh_enc: string | null }>();
+  for (const row of connectionRows.results ?? []) {
+    for (const column of ['access_enc', 'refresh_enc'] as const) {
+      const ciphertext = row[column];
+      if (!ciphertext) continue;
+      report.scanned += 1;
+      record(
+        await rewrapOne(env, 'oauth-token', 'global', 'cloudflare', ciphertext, async (sealed) => {
+          await db.prepare(`UPDATE cloudflare_connections SET ${column} = ?, updated_at = ? WHERE id = ?`)
+            .bind(sealed, Math.floor(Date.now() / 1000), row.id)
+            .run();
+        }),
+      );
+    }
+  }
+
+  return report;
+}

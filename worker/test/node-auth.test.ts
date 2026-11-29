@@ -22,11 +22,24 @@ function fixture(extra: Record<string, unknown> = {}) {
   }
   const DB = { prepare(query: string) {
     let values: any[] = [];
-    const stmt = { bind(...args: any[]) { values = args; return stmt; }, async first() { return sql.prepare(query).get(...values) ?? null; }, async all() { return { results: sql.prepare(query).all(...values) }; }, async run() { const r = sql.prepare(query).run(...values); return { meta: { changes: Number(r.changes) } }; } };
+    const stmt = {
+      bind(...args: any[]) { values = args; return stmt; },
+      async first() { return sql.prepare(query).get(...values) ?? null; },
+      async all() { return { results: sql.prepare(query).all(...values) }; },
+      async run() {
+        if (/\breturning\b/i.test(query)) {
+          const results = sql.prepare(query).all(...values);
+          return { results, meta: { changes: results.length, last_row_id: Number((results[0] as any)?.id ?? 0) } };
+        }
+        const r = sql.prepare(query).run(...values);
+        return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
+      },
+    };
     return stmt;
   }, async batch(statements: any[]) { return Promise.all(statements.map(s => s.run())); } };
   sql.exec(`INSERT INTO users(id,email,role,created_at,verified_at) VALUES ('owner','owner@example.com','client',1,1);
-  INSERT INTO projects(id,slug,name,created_at) VALUES ('proj-a','proj-a','Project A',1),('proj-b','proj-b','Project B',1);
+  INSERT INTO tenants(id,slug,name,created_at,updated_at) VALUES ('tenant-a','tenant-a','Tenant A',1,1),('tenant-b','tenant-b','Tenant B',1,1);
+  INSERT INTO projects(id,slug,name,created_at,tenant_id) VALUES ('proj-a','proj-a','Project A',1,'tenant-a'),('proj-b','proj-b','Project B',1,'tenant-b');
   INSERT INTO tickets(id,user_id,project_id,title,created_at,updated_at) VALUES (1,'owner','proj-a','Run A',1,1),(2,'owner','proj-b','Run B',1,1);
   INSERT INTO ticket_runs(id,ticket_id,executor,status,started_at,node_id) VALUES (1,1,'dsh','running',1,'mac-a'),(2,2,'dsh','running',1,'mac-a');`);
   return { sql, env: { DB, ...extra } as any };
@@ -259,4 +272,143 @@ test('/node/projects filters cross-tenant projects and /node/runs blocks spoofed
   }, env);
   assert.equal(released.status, 200);
   assert.equal(await authenticateNode(env, rt.token), null);
+});
+
+
+function seedSharedNode(sql: DatabaseSync) {
+  sql.prepare(
+    `INSERT INTO nodes (id, hostname, os, capabilities, executors, slugs, slots, version, last_seen_at, created_at)
+     VALUES ('mac-a', 'mac-a', 'macos', '[]', '["dsh-go","dsh"]', '["proj-a","proj-b"]', 1, 'test', 1, 1)`,
+  ).run();
+}
+
+function authHeaders(token: string, json = false): Record<string, string> {
+  return { authorization: `Bearer ${token}`, ...(json ? { 'content-type': 'application/json' } : {}) };
+}
+
+test('claim: a project-scoped token never takes tenant-B work from a shared physical node', async () => {
+  const { sql, env } = fixture();
+  seedSharedNode(sql);
+  sql.exec(`DELETE FROM ticket_runs;
+            UPDATE tickets SET status = 'approved', priority = 10 WHERE id = 2;
+            UPDATE tickets SET status = 'approved', priority = 1 WHERE id = 1`);
+  const macA = await mintNodeToken(env, { nodeId: 'mac-a', allowedProjectIds: ['proj-a'] });
+
+  const res = await node.request('/node/claim', {
+    method: 'POST',
+    headers: authHeaders(macA.token, true),
+    body: JSON.stringify({ nodeId: 'mac-a' }),
+  }, env);
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { ticket?: { id: number; slug?: string }; runToken?: string };
+  assert.equal(body.ticket?.id, 1);
+  assert.equal(body.ticket?.slug, 'proj-a');
+  assert.ok(body.runToken?.startsWith('rtk_'));
+  assert.equal((sql.prepare(`SELECT status FROM tickets WHERE id = 1`).get() as any).status, 'in_progress');
+  assert.equal((sql.prepare(`SELECT status FROM tickets WHERE id = 2`).get() as any).status, 'approved');
+  const run = sql.prepare(`SELECT ticket_id FROM ticket_runs WHERE status = 'running'`).get() as any;
+  assert.equal(run.ticket_id, 1);
+});
+
+test('claim: tenant-B-only work is a 403 for a tenant-A-scoped token', async () => {
+  const { sql, env } = fixture();
+  seedSharedNode(sql);
+  sql.exec(`DELETE FROM ticket_runs;
+            UPDATE tickets SET status = 'approved', priority = 10 WHERE id = 2`);
+  const macA = await mintNodeToken(env, { nodeId: 'mac-a', allowedProjectIds: ['proj-a'] });
+
+  const res = await node.request('/node/claim', {
+    method: 'POST',
+    headers: authHeaders(macA.token, true),
+    body: JSON.stringify({ nodeId: 'mac-a' }),
+  }, env);
+  assert.equal(res.status, 403);
+  assert.equal((sql.prepare(`SELECT status FROM tickets WHERE id = 2`).get() as any).status, 'approved');
+  assert.equal((sql.prepare(`SELECT count(*) AS n FROM ticket_runs`).get() as any).n, 0);
+});
+
+test('project-scoped token gets 403 on tenant-B repo, deploy, bundle, screenshot and run routes', async () => {
+  const files = {
+    async get() { return null; },
+    async put() {},
+    async head() { return null; },
+  };
+  const { sql, env } = fixture({ FILES: files });
+  sql.exec(`INSERT INTO sites (id, project_id, slug, is_primary, state, host, created_at, updated_at)
+            VALUES ('site-b', 'proj-b', 'site-b', 1, 'ready', 'ours', 1, 1);
+            UPDATE tickets SET build_requested_at = 1 WHERE id = 2;
+            UPDATE ticket_runs SET shared_to = 'bundle' WHERE id = 2`);
+  const macA = await mintNodeToken(env, { nodeId: 'mac-a', allowedProjectIds: ['proj-a'] });
+  const post = async (path: string, body: unknown) => node.request(path, {
+    method: 'POST',
+    headers: authHeaders(macA.token, true),
+    body: JSON.stringify(body),
+  }, env);
+
+  const cases = await Promise.all([
+    post('/node/projects/proj-b/repo-claim', { nodeId: 'mac-a' }),
+    post('/node/projects/proj-b/repo', { repo: 'https://github.com/example/project-b.git' }),
+    post('/node/projects/proj-b/clone-failed', { nodeId: 'mac-a', error: 'clone failed' }),
+    post('/node/projects/proj-b/repo-failed', { nodeId: 'mac-a', error: 'repo failed' }),
+    post('/node/sites/site-b/deploys', { files: [] }),
+    node.request('/node/sites/site-b/deploys/deploy-b/files/abcdef', {
+      method: 'PUT',
+      headers: authHeaders(macA.token),
+      body: 'x',
+    }, env),
+    post('/node/sites/site-b/deploys/deploy-b/finish', { ticketId: 2, nodeId: 'mac-a' }),
+    post('/node/sites/site-b/rebuilt', { ok: true }),
+    post('/node/sites/site-b/repo', { repo: 'https://github.com/example/project-b.git' }),
+    node.request('/node/builds/2', { headers: authHeaders(macA.token) }, env),
+    post('/node/builds/2/result', { nodeId: 'mac-a', ok: true }),
+    post('/node/land/2/result', { ok: true, ref: 'main', sha: '0'.repeat(40) }),
+    node.request('/node/runs/2/bundle?nodeId=mac-a', { headers: authHeaders(macA.token) }, env),
+    post('/node/runs/2/screenshots', { before: 'data:image/png;base64,AA==', after: 'data:image/png;base64,AA==' }),
+    node.request('/node/runs/2/credentials?nodeId=mac-a', { headers: authHeaders(macA.token) }, env),
+    post('/node/runs/2/steps', { nodeId: 'mac-a', steps: [] }),
+    node.request('/node/runs/2/session?nodeId=mac-a', {
+      method: 'PUT',
+      headers: { ...authHeaders(macA.token), 'content-length': '7' },
+      body: 'session',
+    }, env),
+    post('/node/runs/2/release', { nodeId: 'mac-a' }),
+    post('/node/runs/2/result', { nodeId: 'mac-a', ok: true, summary: 'done' }),
+    post('/node/runs/2/connector-proxy', { nodeId: 'mac-a', bindingId: 'binding', operation: 'read', resource: 'project:proj-b' }),
+    node.request('/node/tickets/2/files/0123456789abcdef01234567?nodeId=mac-a', { headers: authHeaders(macA.token) }, env),
+  ]);
+  assert.deepEqual(cases.map((res) => res.status), Array(cases.length).fill(403));
+  assert.equal((sql.prepare(`SELECT repo FROM projects WHERE id = 'proj-b'`).get() as any).repo, null);
+});
+
+test('heartbeat: a scoped token renews only in-scope runs and sees only in-scope land work', async () => {
+  const { sql, env } = fixture();
+  sql.exec(`UPDATE tickets SET land_requested_at = 1 WHERE id IN (1, 2)`);
+  const macA = await mintNodeToken(env, { nodeId: 'mac-a', allowedProjectIds: ['proj-a'] });
+
+  const res = await node.request('/node/heartbeat', {
+    method: 'POST',
+    headers: authHeaders(macA.token, true),
+    body: JSON.stringify({
+      node: {
+        id: 'mac-a',
+        hostname: 'mac-a',
+        os: 'macos',
+        capabilities: [],
+        executors: ['dsh-go'],
+        slugs: ['proj-a', 'proj-b'],
+        slots: 1,
+        version: 'test',
+        health: {},
+      },
+      running: [1, 2],
+    }),
+  }, env);
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { land: { ticketId: number; slug: string }[] };
+  assert.deepEqual(body.land.map((item) => item.ticketId), [1]);
+  assert.deepEqual(body.land.map((item) => item.slug), ['proj-a']);
+  const run1 = sql.prepare(`SELECT lease_expires_at FROM ticket_runs WHERE id = 1`).get() as any;
+  const run2 = sql.prepare(`SELECT lease_expires_at FROM ticket_runs WHERE id = 2`).get() as any;
+  assert.ok(run1.lease_expires_at > 1);
+  assert.equal(run2.lease_expires_at, null);
 });

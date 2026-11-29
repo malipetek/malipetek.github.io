@@ -118,6 +118,8 @@ export async function landWork(config, repo, { shared }) {
  *   origin is unreachable (the force-with-lease anchor).
  * @param args.start - the commit the run started from (bundle fallback).
  * @param args.runId - the portal run id, for the bundle fallback.
+ * @param args.runToken - the run's ephemeral rtk_ token, when the claim minted
+ *   one; the bundle upload is run-scoped, so it outranks the node credential.
  * @param args.pushTo - 'none' | 'branch' | 'main'.
  * @returns { to: 'origin' | 'bundle' | null, ref?: string, why: string }.
  */
@@ -129,7 +131,7 @@ async function containedIn(dir, target) {
   return (await run('git', ['merge-base', '--is-ancestor', 'HEAD', tracking], { cwd: dir })).code === 0;
 }
 
-export async function shareWork(config, repo, dir, { branch, shared, remote, start, runId, pushTo, changed = true, hostedPreview = false }) {
+export async function shareWork(config, repo, dir, { branch, shared, remote, start, runId, runToken, pushTo, changed = true, hostedPreview = false }) {
   const notes = [];
   let pushedBranch = false;
 
@@ -194,7 +196,7 @@ export async function shareWork(config, repo, dir, { branch, shared, remote, sta
     }
     const res = await fetch(`${config.endpoint}/node/runs/${runId}/bundle?nodeId=${encodeURIComponent(config.nodeId)}`, {
       method: 'PUT',
-      headers: { authorization: `Bearer ${config.token}`, 'content-type': 'application/octet-stream' },
+      headers: { authorization: `Bearer ${runToken || config.token}`, 'content-type': 'application/octet-stream' },
       body: data,
       signal: AbortSignal.timeout(NETWORK_MS),
     }).catch((error) => ({ ok: false, status: error.message }));

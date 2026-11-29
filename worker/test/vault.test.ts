@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { hasVaultKey, openSecret, parseKeyRing, sealSecret } from '../src/vault.ts';
+import { DatabaseSync } from 'node:sqlite';
+import { hasVaultKey, openSecret, parseKeyRing, rewrapLegacySecrets, sealSecret } from '../src/vault.ts';
 import { openProjectSecret, sealProjectSecret } from '../src/projectAccess.ts';
 import { open as openToken, seal as sealToken } from '../src/cfaccess.ts';
 
@@ -135,4 +136,89 @@ test('missing keys and malformed input reject cleanly', async () => {
   await assert.rejects(openSecret({ SESSION_SECRET: SESSION } as any, 'oauth-token', 'p', 'n', legacy), /Invalid sealed secret/);
   const tok = await sealToken({ SESSION_SECRET: SESSION } as any, 'x');
   await assert.rejects(openSecret({ SESSION_SECRET: SESSION } as any, 'project-secret', 'p', 'n', tok), /Invalid sealed secret/);
+});
+
+function vaultDbFixture() {
+  const sql = new DatabaseSync(':memory:');
+  sql.exec(`
+    CREATE TABLE project_secrets (
+      project_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      value_enc TEXT NOT NULL,
+      updated_by TEXT,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (project_id, name)
+    );
+    CREATE TABLE cloudflare_connections (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id TEXT NOT NULL,
+      accounts TEXT NOT NULL DEFAULT '[]',
+      scopes TEXT NOT NULL DEFAULT '',
+      access_enc TEXT NOT NULL,
+      refresh_enc TEXT,
+      expires_at INTEGER,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      revoked_at INTEGER
+    );
+  `);
+  const DB = {
+    prepare(query: string) {
+      let values: unknown[] = [];
+      const stmt = {
+        bind(...args: unknown[]) { values = args; return stmt; },
+        async first() { return sql.prepare(query).get(...(values as never[])) ?? null; },
+        async all() { return { results: sql.prepare(query).all(...(values as never[])) }; },
+        async run() {
+          const result = sql.prepare(query).run(...(values as never[]));
+          return { meta: { changes: Number(result.changes), last_row_id: Number(result.lastInsertRowid) } };
+        },
+      };
+      return stmt;
+    },
+  };
+  return { sql, DB: DB as any };
+}
+
+test('rewrapLegacySecrets bulk-reseals legacy rows, keeps current rows, and counts failures per ciphertext', async () => {
+  const { sql, DB } = vaultDbFixture();
+  const legacyEnv = { SESSION_SECRET: 'legacy-session' } as any;
+  const scanEnv = { DB, SESSION_SECRET: 'legacy-session', SECRETS_MASTER_KEY: 'k2:new-master' } as any;
+  const currentEnv = { SECRETS_MASTER_KEY: 'k2:new-master' } as any;
+
+  const legacyProject = await sealProjectSecret(legacyEnv, 'proj-a', 'API_KEY', 'project-plaintext');
+  const currentProject = await sealSecret(currentEnv, 'project-secret', 'proj-a', 'CURRENT_KEY', 'already-current');
+  const legacyAccess = await sealToken(legacyEnv, 'legacy-access');
+  const currentRefresh = await sealToken(currentEnv, 'current-refresh');
+
+  sql.prepare(`INSERT INTO project_secrets(project_id,name,value_enc,updated_at) VALUES (?,?,?,1)`).run('proj-a', 'API_KEY', legacyProject);
+  sql.prepare(`INSERT INTO project_secrets(project_id,name,value_enc,updated_at) VALUES (?,?,?,1)`).run('proj-a', 'CURRENT_KEY', currentProject);
+  sql.prepare(
+    `INSERT INTO cloudflare_connections(user_id,access_enc,refresh_enc,created_at,updated_at) VALUES (?,?,?,1,1)`,
+  ).run('owner-a', legacyAccess, currentRefresh);
+  sql.prepare(
+    `INSERT INTO cloudflare_connections(user_id,access_enc,refresh_enc,created_at,updated_at) VALUES (?,?,NULL,1,1)`,
+  ).run('owner-b', 'not-a-sealed-secret');
+
+  const report = await rewrapLegacySecrets(DB, scanEnv);
+  assert.deepEqual(report, { scanned: 5, rewrapped: 2, alreadyCurrent: 2, failed: 1 });
+
+  const project = sql.prepare(`SELECT value_enc FROM project_secrets WHERE project_id = 'proj-a' AND name = 'API_KEY'`).get() as any;
+  assert.match(project.value_enc, /^v2\.k2\./);
+  const openedProject = await openSecret(currentEnv, 'project-secret', 'proj-a', 'API_KEY', project.value_enc);
+  assert.equal(openedProject.plaintext, 'project-plaintext');
+
+  const connection = sql.prepare(`SELECT access_enc, refresh_enc FROM cloudflare_connections WHERE user_id = 'owner-a'`).get() as any;
+  assert.match(connection.access_enc, /^v2\.k2\./);
+  assert.match(connection.refresh_enc, /^v2\.k2\./);
+  const openedAccess = await openSecret(currentEnv, 'oauth-token', 'global', 'cloudflare', connection.access_enc);
+  assert.equal(openedAccess.plaintext, 'legacy-access');
+
+  const second = await rewrapLegacySecrets(DB, scanEnv);
+  assert.deepEqual(second, { scanned: 5, rewrapped: 0, alreadyCurrent: 4, failed: 1 });
+});
+
+test('rewrapLegacySecrets requires an active SECRETS_MASTER_KEY ring', async () => {
+  const { DB } = vaultDbFixture();
+  await assert.rejects(rewrapLegacySecrets(DB, { DB, SESSION_SECRET: SESSION } as any), /SECRETS_MASTER_KEY key ring is required/);
 });

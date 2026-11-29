@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
 import type { Env } from '../src/shared.ts';
 import type { RunReport } from '../src/runs.ts';
-import { formatDiffForReview, pickReviewerTarget, reviewRun } from '../src/review.ts';
+import { formatDiffForReview, pickReviewerTarget, prepareDiffForReview, reviewRun } from '../src/review.ts';
 
 /* ——————————————————————— fixture ——————————————————————— */
 
@@ -306,4 +306,116 @@ test('reviewRun: touching a protected area downgrades a pass', async () => {
   assert.equal(review?.verdict, 'attention');
   assert.ok(review?.headline.includes('Protected area touched'));
   assert.ok(review?.points.some((p) => p.includes('Protected area touched: src/checkout.ts')));
+});
+
+
+function seedAutoReleasePolicy(sql: DatabaseSync) {
+  sql.prepare(
+    `INSERT INTO review_policies (id, tenant_id, project_id, priority, name, conditions_json, route, enabled, created_at, updated_at)
+     VALUES ('rp-auto-release', NULL, 'p1', 1, 'Auto-release clean changes', '{}', 'auto_release', 1, 1, 1)`,
+  ).run();
+}
+
+test('prepareDiffForReview: a large multi-file diff keeps every file in the summary and bounds hunks', () => {
+  const fileDiff = (path: string, fill: string) => [
+    `diff --git a/${path} b/${path}`,
+    `--- a/${path}`,
+    `+++ b/${path}`,
+    '@@ -1 +1 @@',
+    `-${fill}`,
+    `+${fill}`,
+  ].join('\n');
+  const files = ['src/one.ts', 'src/two.ts', 'src/three.ts', 'src/four.ts'];
+  const diff = `${files.map((path, index) => fileDiff(path, `${index}${'x'.repeat(4_000)}`)).join('\n')}\n`;
+
+  const prepared = prepareDiffForReview(diff);
+  assert.equal(prepared.truncated, true);
+  assert.equal(prepared.totalDiffChars, diff.length);
+  assert.ok(prepared.text.length <= 12_000);
+  assert.ok(prepared.text.includes('Diff file summary (4 files; hunks below are bounded):'));
+  for (const [index, path] of files.entries()) assert.ok(prepared.text.includes(`${index + 1}. ${path}`));
+  assert.ok(prepared.text.includes('[file hunk truncated]'));
+  assert.ok(prepared.text.includes('[diff truncated: 12000 of '));
+});
+
+test('reviewRun: large-diff metadata is returned with the complete file list preserved for the reviewer', async () => {
+  const { sql, env } = fixture({ OPENROUTER_API_KEY: 'ok' });
+  const { ticketId, runId } = seed(sql);
+  const fileDiff = (path: string, fill: string) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${fill}\n+${fill}`;
+  const files = ['src/a.ts', 'src/b.ts', 'src/c.ts'];
+  const diff = files.map((path, index) => fileDiff(path, `${index}${'z'.repeat(4_500)}`)).join('\n');
+  const calls: CapturedCall[] = [];
+
+  const review = await reviewRun(env, {
+    ticketId,
+    runId,
+    report: report({ diff }),
+    fetchImpl: fakeFetch(calls),
+  });
+  assert.equal(review?.truncated, true);
+  assert.equal(review?.totalDiffChars, diff.length);
+  assert.equal(review?.evidence.diff.truncated, true);
+  assert.equal(review?.evidence.diff.totalDiffChars, diff.length);
+  for (const path of files) assert.ok(calls[0].userPrompt.includes(path));
+  assert.ok(calls[0].userPrompt.includes('Diff file summary (3 files; hunks below are bounded):'));
+});
+
+test('reviewRun: no cross-family reviewer fails closed with structured independent-review evidence', async () => {
+  const { sql, env } = fixture();
+  const { ticketId, runId } = seed(sql);
+  const review = await reviewRun(env, {
+    ticketId,
+    runId,
+    report: report(),
+    fetchImpl: fakeFetch([]),
+  });
+  assert.ok(review);
+  assert.equal(review.verdict, 'attention');
+  assert.equal(review.independent, false);
+  assert.equal(review.evidence.independentReview.required, true);
+  assert.equal(review.evidence.independentReview.independent, false);
+  assert.equal(review.evidence.independentReview.code, 'independent_review_required');
+  assert.ok(review.evidence.independentReview.message?.includes('no cross-family reviewer endpoint'));
+  assert.ok(review.points.some((point) => point.startsWith('independent_review_required:')));
+});
+
+test('reviewRun E5 gate: same-family review cannot auto-release even when policy allows it', async () => {
+  const { sql, env } = fixture({ DEEPSEEK_API_KEY: 'dk' });
+  const { ticketId, runId } = seed(sql);
+  seedAutoReleasePolicy(sql);
+  const review = await reviewRun(env, {
+    ticketId,
+    runId,
+    report: report({ model: 'deepseek-v4-flash', executor: 'dsh-go' }),
+    fetchImpl: fakeFetch([]),
+  });
+  assert.equal(review?.independent, false);
+  assert.equal(review?.verdict, 'attention');
+  assert.equal(review?.route, 'operator_review');
+  assert.equal(review?.evidence.independentReview.code, 'independent_review_required');
+  const journal = sql.prepare(
+    `SELECT payload_json FROM change_journal WHERE entity_type = 'ticket' AND entity_id = ? AND event = 'policy_routed' ORDER BY id DESC LIMIT 1`,
+  ).get(String(ticketId)) as { payload_json: string } | undefined;
+  assert.ok(journal);
+  const payload = JSON.parse(journal.payload_json) as { route?: string; reasonCode?: string };
+  assert.equal(payload.route, 'operator_review');
+  assert.equal(payload.reasonCode, 'independent_review_required');
+});
+
+test('reviewRun E5 gate: cross-family review can auto-release and reports independent metadata', async () => {
+  const { sql, env } = fixture({ OPENROUTER_API_KEY: 'ok' });
+  const { ticketId, runId } = seed(sql);
+  seedAutoReleasePolicy(sql);
+  const review = await reviewRun(env, {
+    ticketId,
+    runId,
+    report: report({ model: 'deepseek-v4-flash', executor: 'dsh-go' }),
+    fetchImpl: fakeFetch([]),
+  });
+  assert.equal(review?.independent, true);
+  assert.equal(review?.verdict, 'pass');
+  assert.equal(review?.route, 'auto_release');
+  assert.equal(review?.evidence.independentReview.required, true);
+  assert.equal(review?.evidence.independentReview.independent, true);
+  assert.equal(review?.evidence.independentReview.code, undefined);
 });

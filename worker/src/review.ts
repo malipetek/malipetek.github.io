@@ -25,6 +25,21 @@ import { routeChange, type ReviewRoute } from './changePolicy.ts';
 
 export type Verdict = 'pass' | 'attention' | 'fail' | 'skip';
 
+export interface ReviewEvidence {
+  independentReview: {
+    required: boolean;
+    independent: boolean;
+    code?: 'independent_review_required';
+    executorModel: string | null;
+    reviewerModel: string | null;
+    message?: string;
+  };
+  diff: {
+    truncated: boolean;
+    totalDiffChars: number;
+  };
+}
+
 export interface Review {
   runId: number;
   verdict: Verdict;
@@ -34,7 +49,13 @@ export interface Review {
   buildOutput: string;
   model: string | null;
   /** True when the reviewer's model family differs from the executor's. */
-  independent?: boolean;
+  independent: boolean;
+  /** True when the diff shown to the reviewer was bounded rather than whole. */
+  truncated: boolean;
+  /** Size of the complete unified diff, before review bounding. */
+  totalDiffChars: number;
+  /** Structured evidence downstream release gates can act on without parsing prose. */
+  evidence: ReviewEvidence;
   /** Phase 1 deterministic review policy decision (E4). */
   route?: ReviewRoute;
   createdAt: number;
@@ -101,12 +122,71 @@ export function parseReview(content: string): Pick<Review, 'verdict' | 'headline
   return { verdict, headline, points };
 }
 
-/** The diff as the reviewer gets it: whole, clipped, or a placeholder. */
-export function formatDiffForReview(diff: string, maxChars = 12_000): string {
+export interface PreparedReviewDiff {
+  text: string;
+  truncated: boolean;
+  totalDiffChars: number;
+}
+
+function diffSections(diff: string): { path: string; text: string }[] {
+  const lines = diff.split('\n');
+  const starts: number[] = [];
+  for (let i = 0; i < lines.length; i += 1) if (lines[i].startsWith('diff --git ')) starts.push(i);
+  return starts.map((start, index) => {
+    const end = index + 1 < starts.length ? starts[index + 1] : lines.length;
+    const header = lines[start];
+    const match = header.match(/^diff --git a\/(.+?) b\/(.+)$/);
+    return { path: match?.[2] ?? header.slice('diff --git '.length), text: lines.slice(start, end).join('\n') };
+  });
+}
+
+/**
+ * The diff as the reviewer gets it. A long diff keeps the complete file list
+ * in a summary header, then gives each file a bounded share of the hunk budget
+ * instead of silently dropping every file after the 12k cut.
+ */
+export function prepareDiffForReview(diff: string, maxChars = 12_000): PreparedReviewDiff {
   const trimmed = diff.trim();
-  if (!trimmed) return '(no diff provided — only file summary available)';
-  if (trimmed.length <= maxChars) return trimmed;
-  return `${trimmed.slice(0, maxChars)}\n... [diff truncated: ${maxChars} of ${trimmed.length} chars shown]`;
+  if (!trimmed) return { text: '(no diff provided — only file summary available)', truncated: false, totalDiffChars: 0 };
+  if (trimmed.length <= maxChars) return { text: trimmed, truncated: false, totalDiffChars: diff.length };
+
+  const sections = diffSections(trimmed);
+  const notice = `\n... [diff truncated: ${maxChars} of ${trimmed.length} chars shown]`;
+  if (!sections.length) {
+    return { text: `${trimmed.slice(0, maxChars)}${notice}`, truncated: true, totalDiffChars: diff.length };
+  }
+
+  const header = [
+    `Diff file summary (${sections.length} file${sections.length === 1 ? '' : 's'}; hunks below are bounded):`,
+    ...sections.map((section, index) => `${index + 1}. ${section.path}`),
+    '',
+  ].join('\n');
+  const budget = Math.max(0, maxChars - header.length - notice.length);
+  const perFile = Math.max(120, Math.floor(budget / sections.length));
+  const parts: string[] = [];
+  let used = 0;
+  for (const section of sections) {
+    const remaining = budget - used;
+    if (remaining <= 0) break;
+    const cap = Math.min(remaining, perFile);
+    let chunk = section.text;
+    if (chunk.length > cap) {
+      const marker = '\n... [file hunk truncated]';
+      chunk = cap > marker.length ? `${chunk.slice(0, cap - marker.length)}${marker}` : chunk.slice(0, cap);
+    }
+    parts.push(chunk);
+    used += chunk.length + 2;
+  }
+  return {
+    text: `${header}${parts.join('\n\n')}${notice}`,
+    truncated: true,
+    totalDiffChars: diff.length,
+  };
+}
+
+/** Backward-compatible string form of prepareDiffForReview. */
+export function formatDiffForReview(diff: string, maxChars = 12_000): string {
+  return prepareDiffForReview(diff, maxChars).text;
 }
 
 /**
@@ -165,6 +245,20 @@ function toReview(row: ReviewRow): Review {
     buildOk: row.build_ok === null ? null : row.build_ok === 1,
     buildOutput: row.build_output ?? '',
     model: row.model,
+    independent: false,
+    truncated: false,
+    totalDiffChars: 0,
+    evidence: {
+      independentReview: {
+        required: true,
+        independent: false,
+        code: 'independent_review_required',
+        executorModel: null,
+        reviewerModel: row.model,
+        message: 'Stored review predates independent-review evidence; human sign-off is required.',
+      },
+      diff: { truncated: false, totalDiffChars: 0 },
+    },
     createdAt: row.created_at,
   };
 }
@@ -195,11 +289,12 @@ export function reviewLine(review: Review | null): string {
  */
 export async function reviewRun(
   env: Env,
-  args: { ticketId: number; runId: number; report: RunReport; fetchImpl?: typeof fetch },
+  args: { ticketId: number; runId: number; report: RunReport; fetchImpl?: typeof fetch; requireIndependentReview?: boolean },
 ): Promise<Review | null> {
   const executorName = args.report.model || args.report.executor;
   const target = pickReviewerTarget(env, executorName);
-  if (!target || !args.runId) return null;
+  const requireIndependentReview = args.requireIndependentReview ?? true;
+  if (!target && !requireIndependentReview) return null;
   const doFetch = args.fetchImpl ?? fetch;
 
   const [ticket, messages] = await Promise.all([
@@ -224,6 +319,7 @@ export async function reviewRun(
   const packet = parseWorkPacket(ticket.work_packet);
   const combinedAreas = [...parseProtectedAreas(project?.protected_areas), ...(packet?.protectedAreas ?? [])];
   const touched = protectedAreasTouched(args.report.diffStat, combinedAreas);
+  const preparedDiff = prepareDiffForReview(args.report.diff);
 
   const request = (messages.results ?? [])
     .map((m) => `${m.author === 'ali' ? 'Ali' : 'Client'}: ${m.body.slice(0, 1500)}`)
@@ -258,7 +354,7 @@ export async function reviewRun(
     args.report.diffStat ? `Changed files:\n${args.report.diffStat}` : 'No changed-file summary.',
     '',
     'Unified diff (ground truth — verify the summary against it):',
-    formatDiffForReview(args.report.diff),
+    preparedDiff.text,
     '',
     verify
       ? `Project build: ${verify.ok === true ? 'passed' : verify.ok === false ? 'FAILED' : 'not run'} (${verify.command})\n${verify.output.slice(0, 1200)}`
@@ -266,33 +362,49 @@ export async function reviewRun(
   ].join('\n');
 
   let parsed: ReturnType<typeof parseReview> = null;
-  try {
-    const res = await doFetch(`${target.base}/chat/completions`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${target.apiKey}` },
-      body: JSON.stringify({
-        model: target.model,
-        temperature: 0,
-        max_tokens: 500,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: reviewPrompt() },
-          { role: 'user', content: input },
-        ],
-      }),
-      signal: AbortSignal.timeout(20_000),
-    });
-    if (!res.ok) {
-      console.warn('review_failed', res.status, (await res.text()).slice(0, 200));
-      return null;
+  let modelAnswered = false;
+  let unavailableReason: string | null = target
+    ? null
+    : 'no cross-family reviewer endpoint is configured';
+  if (target) {
+    try {
+      const res = await doFetch(`${target.base}/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${target.apiKey}` },
+        body: JSON.stringify({
+          model: target.model,
+          temperature: 0,
+          max_tokens: 500,
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: reviewPrompt() },
+            { role: 'user', content: input },
+          ],
+        }),
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (!res.ok) {
+        console.warn('review_failed', res.status, (await res.text()).slice(0, 200));
+        unavailableReason = `the reviewer endpoint returned HTTP ${res.status}`;
+      } else {
+        const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+        parsed = parseReview(data.choices?.[0]?.message?.content ?? '');
+        modelAnswered = parsed !== null;
+        if (!modelAnswered) unavailableReason = 'the reviewer returned no usable verdict';
+      }
+    } catch (error) {
+      console.warn('review_failed', String(error));
+      unavailableReason = 'the reviewer endpoint could not be reached';
     }
-    const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
-    parsed = parseReview(data.choices?.[0]?.message?.content ?? '');
-  } catch (error) {
-    console.warn('review_failed', String(error));
-    return null;
   }
-  if (!parsed) return null;
+  if (!parsed) {
+    if (!requireIndependentReview) return null;
+    parsed = {
+      verdict: 'attention',
+      headline: 'Independent cross-family review unavailable — human diff sign-off required.',
+      points: [],
+    };
+  }
 
   // Guardrails the model cannot see: frozen corners, missing diff, same-family review.
   if (touched.length > 0) {
@@ -306,16 +418,40 @@ export async function reviewRun(
     parsed.points.unshift('No unified diff was attached to this run — check the branch diff before approving.');
     if (parsed.verdict === 'pass') parsed.verdict = 'attention';
   }
-  if (!target.independent) {
-    parsed.points.unshift(
-      'Independent cross-model review unavailable (reviewer and executor share or lack distinct model family) — human diff sign-off required.',
-    );
+
+  const independent = Boolean(target?.independent && modelAnswered);
+  const independenceMessage = unavailableReason
+    ? `Independent cross-family review unavailable (${unavailableReason}) — human diff sign-off required.`
+    : 'Independent cross-model review unavailable (reviewer and executor share or lack distinct model family) — human diff sign-off required.';
+  if (!independent) {
+    parsed.points.unshift(`independent_review_required: ${independenceMessage}`);
     if (parsed.verdict === 'pass') {
       parsed.verdict = 'attention';
       parsed.headline = `Same-family review — ${parsed.headline}`.slice(0, MAX_HEADLINE);
+    } else if (parsed.verdict === 'attention' && unavailableReason) {
+      parsed.headline = 'Independent cross-family review unavailable — human diff sign-off required.';
     }
   }
   parsed.points = parsed.points.slice(0, MAX_POINTS);
+
+  const evidence: ReviewEvidence = {
+    independentReview: {
+      required: requireIndependentReview,
+      independent,
+      ...(!independent
+        ? {
+            code: 'independent_review_required' as const,
+            message: independenceMessage,
+          }
+        : {}),
+      executorModel: executorName ?? null,
+      reviewerModel: target?.model ?? null,
+    },
+    diff: {
+      truncated: preparedDiff.truncated,
+      totalDiffChars: preparedDiff.totalDiffChars,
+    },
+  };
 
   const t = now();
   await env.DB.prepare(
@@ -333,7 +469,7 @@ export async function reviewRun(
       JSON.stringify(parsed.points),
       verify?.ok === undefined || verify?.ok === null ? null : verify.ok ? 1 : 0,
       verify?.output ?? null,
-      target.model,
+      target?.model ?? null,
       t,
     )
     .run();
@@ -346,14 +482,16 @@ export async function reviewRun(
       projectId: ticket.project_id,
       entityType: 'ticket',
       entityId: String(args.ticketId),
-      actorId: target.model,
+      actorId: target?.model ?? null,
       facts: {
         artifactMode: 'external_target',
         touchedProtectedPaths: touched.length > 0,
         addsGrants: false,
         estimatedCostCents: Math.ceil(args.report.costUsd * 100),
         verifiersPassed: verify?.ok !== false && parsed.verdict !== 'fail',
-        independentReviewPassed: target.independent,
+        independentReviewPassed: independent && parsed.verdict === 'pass',
+        independentReview: independent,
+        requiresIndependentReview: requireIndependentReview,
         requesterRole: 'member',
         isProposed: false,
       },
@@ -370,8 +508,11 @@ export async function reviewRun(
     points: parsed.points,
     buildOk: verify?.ok ?? null,
     buildOutput: verify?.output ?? '',
-    model: target.model,
-    independent: target.independent,
+    model: target?.model ?? null,
+    independent,
+    truncated: preparedDiff.truncated,
+    totalDiffChars: preparedDiff.totalDiffChars,
+    evidence,
     route,
     createdAt: t,
   };

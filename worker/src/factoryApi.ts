@@ -58,6 +58,7 @@ import {
   promoteToProduction,
   rollbackProduction,
   stageRelease,
+  createProductionAppRuntimeAdapter,
   type AppKind,
   type AppSlot,
   type ArtifactMode,
@@ -76,6 +77,7 @@ import {
 import { pinModel, publishEvent, type EventSource, type ModelStepType, type PinScopeType } from './eventBus.ts';
 import {
   createAutomation,
+  createProductionAutomationAdapters,
   executeAutomationRun,
   findMatchingAutomations,
   instantiateAutomationTemplate,
@@ -85,6 +87,7 @@ import {
   type AutomationDag,
 } from './automations.ts';
 import {
+  createProductionAuthBrokerRegistry,
   generateConnectorFromGraphQL,
   generateConnectorFromOpenApi,
   listConnectorCatalog,
@@ -117,11 +120,37 @@ import {
   transferPrincipalOwnership,
   type InboxItemKind,
 } from './opsAndInbox.ts';
+import { rewrapLegacySecrets } from './vault.ts';
+import { listNodeTokens, mintNodeToken, revokeNodeToken } from './nodeAuth.ts';
 
 type FactoryUser = { id: string; email: string; role: string };
 type FactoryEnv = HonoEnv & { Variables: { factoryUser: FactoryUser } };
 
 export const factoryApi = new Hono<FactoryEnv>();
+
+type FactoryApiRuntimeEnv = HonoEnv['Bindings'] & {
+  FACTORY_EVENTS_QUEUE?: { send(msg: unknown): Promise<void> };
+};
+
+function factoryEventsQueue(env: HonoEnv['Bindings']): { send(msg: unknown): Promise<void> } | undefined {
+  return (env as FactoryApiRuntimeEnv).FACTORY_EVENTS_QUEUE;
+}
+
+async function superAdminSession(
+  env: HonoEnv['Bindings'],
+  authorization: string | undefined,
+): Promise<{ user: FactoryUser } | { errorStatus: 401 | 403 }> {
+  const token = authorization?.startsWith('Bearer ') ? authorization.slice(7).trim() : '';
+  if (!token) return { errorStatus: 401 };
+  const user = await sessionUser(env, token);
+  if (!user) return { errorStatus: 401 };
+  if (!isSuperAdmin(user)) return { errorStatus: 403 };
+  return { user: { id: user.id, email: user.email, role: user.role } };
+}
+
+function superAdminErrorBody(status: 401 | 403): { error: 'unauthorized' | 'forbidden' } {
+  return { error: status === 401 ? 'unauthorized' : 'forbidden' };
+}
 
 /** Public generic ingress: signed inbound webhook (C3 -> P6 Event Bus). Verified by vault-sealed HMAC secret. */
 factoryApi.post('/factory/ingress/webhook/:slug', async (c) => {
@@ -146,6 +175,7 @@ factoryApi.post('/factory/ingress/webhook/:slug', async (c) => {
     trustTier: 'untrusted',
     idempotencyKey: deliveryId ? `wh:${slug}:${deliveryId}` : undefined,
     payload: parsedPayload,
+    queue: factoryEventsQueue(c.env),
   });
   return c.json({
     ok: true,
@@ -415,6 +445,7 @@ factoryApi.post('/factory/tenants/:tenantId/queued-writes/:id/approve', async (c
       tenantId,
       queuedWriteId,
       actorId: c.get('factoryUser').id,
+      brokerRegistry: createProductionAuthBrokerRegistry(c.env),
     });
     return c.json(out);
   } catch (err) {
@@ -553,9 +584,10 @@ factoryApi.post('/factory/tenants/:tenantId/events', async (c) => {
       eventType: body.eventType,
       idempotencyKey: body.idempotencyKey,
       payload: body.payload,
+      queue: factoryEventsQueue(c.env),
     });
     const runs: Array<{ automationId: string; runId: string; status: string }> = [];
-    if (body.dispatch && !published.duplicate) {
+    if (body.dispatch && !published.duplicate && !factoryEventsQueue(c.env)) {
       const matched = await findMatchingAutomations(c.env, tenantId, published.event.source, published.event.eventType);
       for (const auto of matched) {
         const out = await executeAutomationRun(c.env, {
@@ -570,6 +602,7 @@ factoryApi.post('/factory/tenants/:tenantId/events', async (c) => {
             trustTier: published.event.trustTier,
             payload: published.event.payload,
           },
+          adapters: createProductionAutomationAdapters(c.env),
         });
         runs.push({ automationId: auto.id, runId: out.runId, status: out.status });
       }
@@ -664,6 +697,7 @@ factoryApi.post('/factory/tenants/:tenantId/automation-runs/:runId/resume', asyn
       approved: body.approved,
       actorId: c.get('factoryUser').id,
       note: body.note,
+      adapters: createProductionAutomationAdapters(c.env),
     });
     return c.json(outcome);
   } catch (err) {
@@ -770,11 +804,7 @@ factoryApi.post('/factory/tenants/:tenantId/apps/:artifactId/mcp', async (c) => 
     principalType: 'mcp',
     principalId: user.id,
     callerGrants: grants,
-    runtimeAdapter: {
-      async invoke(req) {
-        return { ok: true, data: { artifactId: req.artifactId, operation: req.operation, input: req.input }, durationMs: 1 };
-      },
-    },
+    runtimeAdapter: createProductionAppRuntimeAdapter(c.env),
     rpc,
   });
   return c.json(response);
@@ -970,6 +1000,86 @@ factoryApi.get('/factory/ops/health', async (c) => {
   return c.json(health);
 });
 
+/** Wave 2A: bulk rewrap of legacy vault ciphertexts — strictly super-admin only. */
+factoryApi.post('/factory/ops/vault/rewrap', async (c) => {
+  const auth = await superAdminSession(c.env, c.req.header('authorization'));
+  if ('errorStatus' in auth) return c.json(superAdminErrorBody(auth.errorStatus), auth.errorStatus);
+  try {
+    const report = await rewrapLegacySecrets(c.env.DB, c.env);
+    return c.json(report);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'vault_rewrap_error') }, 400);
+  }
+});
+
+/** Wave 2A: mint an operational ntk_ node token — plaintext is returned exactly once. */
+factoryApi.post('/factory/ops/nodes/:nodeId/tokens', async (c) => {
+  const auth = await superAdminSession(c.env, c.req.header('authorization'));
+  if ('errorStatus' in auth) return c.json(superAdminErrorBody(auth.errorStatus), auth.errorStatus);
+  const body = (await c.req.json().catch(() => null)) as {
+    tenantId?: string | null;
+    projectIds?: string[] | null;
+    label?: string | null;
+    expiresAt?: number | null;
+  } | null;
+  const projectIds = body?.projectIds ?? null;
+  if (projectIds !== null && (!Array.isArray(projectIds) || projectIds.some((id) => typeof id !== 'string'))) {
+    return c.json({ error: 'bad_project_ids' }, 400);
+  }
+  if (body?.expiresAt != null && (!Number.isFinite(body.expiresAt) || body.expiresAt <= 0)) {
+    return c.json({ error: 'bad_expires_at' }, 400);
+  }
+  try {
+    const minted = await mintNodeToken(c.env, {
+      nodeId: c.req.param('nodeId'),
+      tenantId: body?.tenantId ?? null,
+      projectIds,
+      label: body?.label ?? null,
+      expiresAt: body?.expiresAt ?? null,
+      createdBy: auth.user.id,
+    });
+    return c.json(
+      {
+        token: minted.token,
+        record: {
+          id: minted.id,
+          nodeId: minted.nodeId,
+          tenantId: minted.tenantId,
+          projectIds: minted.projectIds,
+          label: minted.label,
+          createdAt: minted.createdAt,
+          lastUsedAt: null,
+          expiresAt: minted.expiresAt,
+          revokedAt: null,
+        },
+      },
+      201,
+    );
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'node_token_mint_error') }, 400);
+  }
+});
+
+/** Wave 2A: list a node's operational tokens without ever exposing token hashes. */
+factoryApi.get('/factory/ops/nodes/:nodeId/tokens', async (c) => {
+  const auth = await superAdminSession(c.env, c.req.header('authorization'));
+  if ('errorStatus' in auth) return c.json(superAdminErrorBody(auth.errorStatus), auth.errorStatus);
+  const tokens = await listNodeTokens(c.env, c.req.param('nodeId'));
+  return c.json({ tokens });
+});
+
+/** Wave 2A: revoke one operational node token. */
+factoryApi.delete('/factory/ops/nodes/:nodeId/tokens/:tokenId', async (c) => {
+  const auth = await superAdminSession(c.env, c.req.header('authorization'));
+  if ('errorStatus' in auth) return c.json(superAdminErrorBody(auth.errorStatus), auth.errorStatus);
+  const nodeId = c.req.param('nodeId');
+  const tokenId = c.req.param('tokenId');
+  const existing = (await listNodeTokens(c.env, nodeId)).find((token) => token.id === tokenId);
+  if (!existing) return c.json({ error: 'not_found' }, 404);
+  const revoked = await revokeNodeToken(c.env, tokenId, nodeId);
+  return c.json({ ok: true, revoked, token: { ...existing, revokedAt: revoked ? Math.floor(Date.now() / 1000) : existing.revokedAt } });
+});
+
 /** A4: Transfer a departing principal's ownership and active grants within a tenant. */
 factoryApi.post('/factory/tenants/:tenantId/transfer-ownership', async (c) => {
   const tenantId = c.req.param('tenantId');
@@ -1026,16 +1136,13 @@ factoryApi.post('/factory/ops/chassis-canary', async (c) => {
   if (!isSuperAdmin(user)) return c.json({ error: 'forbidden' }, 403);
   const body = (await c.req.json().catch(() => null)) as { targetChassisVersion?: string; sampleLimit?: number } | null;
   if (!body?.targetChassisVersion) return c.json({ error: 'target_chassis_version_required' }, 400);
+  const runtimeAdapter = createProductionAppRuntimeAdapter(c.env);
   const report = await runChassisCanaryCheck(c.env, {
     targetChassisVersion: body.targetChassisVersion,
     sampleLimit: body.sampleLimit,
-    runtimeAdapter: {
-      async invoke(req) {
-        return { ok: true, data: { artifactId: req.artifactId, healthy: true }, durationMs: 1 };
-      },
-    },
+    runtimeAdapter,
   });
-  return c.json(report);
+  return c.json({ ...report, runtimeBound: runtimeAdapter.runtimeBound });
 });
 
 /* ==================== Complete Control-Plane Surface (P2, P3, P4, P5, P8, P10) ==================== */
@@ -1175,11 +1282,7 @@ factoryApi.post('/factory/tenants/:tenantId/artifacts/:id/invoke', async (c) => 
     principalType: 'human',
     principalId: user.id,
     callerGrants: grants,
-    runtimeAdapter: {
-      async invoke(req) {
-        return { ok: true, data: { artifactId: req.artifactId, slot: req.slot, operation: req.operation, input: req.input }, durationMs: 1 };
-      },
-    },
+    runtimeAdapter: createProductionAppRuntimeAdapter(c.env),
   });
   return c.json(out, out.ok ? 200 : out.error?.startsWith('forbidden') ? 403 : 400);
 });
@@ -1384,7 +1487,7 @@ factoryApi.post('/factory/tenants/:tenantId/automations/:id/replay', async (c) =
       trustTier: body?.trustTier ?? 'trusted',
       payload: body?.payload ?? {},
     },
-    { mockApprovals: body?.mockApprovals },
+    { mockApprovals: body?.mockApprovals, adapters: createProductionAutomationAdapters(c.env) },
   );
   return c.json(result);
 });
