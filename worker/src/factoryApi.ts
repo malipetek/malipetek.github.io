@@ -1585,6 +1585,22 @@ factoryApi.post('/factory/tenants/:tenantId/budgets', async (c) => {
   return c.json({ id }, 201);
 });
 
+factoryApi.get('/factory/tenants/:tenantId/budgets', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'meter:read', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const { results } = await c.env.DB.prepare(
+    `SELECT id, scope_type, scope_id, cost_class, period, limit_cents, on_limit, enabled, created_at, updated_at
+       FROM budget_policies
+      WHERE (scope_type = 'tenant' AND scope_id = ?)
+         OR (scope_type = 'project' AND scope_id IN (SELECT id FROM projects WHERE tenant_id = ?))
+      ORDER BY scope_type DESC, updated_at DESC`,
+  )
+    .bind(tenantId, tenantId)
+    .all();
+  return c.json({ budgets: results ?? [] });
+});
+
 factoryApi.get('/factory/tenants/:tenantId/breakers', async (c) => {
   const tenantId = c.req.param('tenantId');
   const check = await requireGrant(c, tenantId, 'meter:read', `tenant:${tenantId}`);
