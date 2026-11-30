@@ -78,6 +78,8 @@
     "MARKETING_FROM_EMAIL": "hello@ptechsolutions.net",
     // Amazon SES, when the desk's sender is set to it (keys are secrets).
     "AWS_SES_REGION": "us-east-1",
+    // B7 lockdown: all active fleet nodes (macbook, g500) run on per-node ntk_ tokens.
+    "DISABLE_LEGACY_RUNNER_TOKEN": "1",
   },
 
   // A path on the zone that already resolves, so nothing depends on
