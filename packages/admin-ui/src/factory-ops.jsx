@@ -39,7 +39,7 @@ function CellTitle({ title, detail }) {
   return (
     <span>
       <strong>{title}</strong>
-      {detail ? <span className="aw-row__meta"> {detail}</span> : null}
+      {detail ? <span className="aw-row__meta">{detail}</span> : null}
     </span>
   );
 }
@@ -201,7 +201,7 @@ export function FactoryOpsView() {
 
   if (loading && !health) {
     return (
-      <div className="ui-workspace">
+      <div className="ui-workspace aw-factory">
         <UiStyles />
         <PageHeader title="Factory" subtitle="Cross-tenant operations, guardrails, and staged chassis rollout." />
         <Skeleton variant="rows" rows={8} />
@@ -211,7 +211,7 @@ export function FactoryOpsView() {
 
   if (error && !health) {
     return (
-      <div className="ui-workspace">
+      <div className="ui-workspace aw-factory">
         <UiStyles />
         <PageHeader title="Factory" subtitle="Cross-tenant operations, guardrails, and staged chassis rollout." />
         <ErrorNote error={error} onRetry={() => void load()} />
@@ -343,7 +343,7 @@ export function FactoryOpsView() {
 
       <RunnerPanel runner={runner} />
 
-      {health?.checkedAt ? <p className="aw-muted">Health checked {isoWhen(health.checkedAt)}.</p> : null}
+      {health?.checkedAt ? <p className="aw-muted aw-factory__foot">Health checked {isoWhen(health.checkedAt)}.</p> : null}
       {ask ? <Confirm ask={ask} onClose={() => setAsk(null)} /> : null}
     </div>
   );
