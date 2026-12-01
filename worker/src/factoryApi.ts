@@ -122,6 +122,12 @@ import {
 } from './opsAndInbox.ts';
 import { rewrapLegacySecrets } from './vault.ts';
 import { listNodeTokens, mintNodeToken, revokeNodeToken } from './nodeAuth.ts';
+import {
+  completeNativeOAuthCallback,
+  listNativeOAuthProviders,
+  revokeNativeOAuthBinding,
+  startNativeOAuth,
+} from './nativeOAuth.ts';
 
 type FactoryUser = { id: string; email: string; role: string };
 type FactoryEnv = HonoEnv & { Variables: { factoryUser: FactoryUser } };
@@ -187,6 +193,32 @@ factoryApi.post('/factory/ingress/webhook/:slug', async (c) => {
     targetOperation: verified.endpoint.targetOperation,
     trustTier: 'untrusted',
   });
+});
+
+/**
+ * Public native-OAuth browser callback. It intentionally sits outside the
+ * tenant session middleware: the sealed state is the authentication artifact,
+ * and the browser is always handed back to the portal connectors tab.
+ */
+factoryApi.get('/factory/oauth/:provider/callback', async (c) => {
+  const provider = c.req.param('provider');
+  const portal = (c.env.PORTAL_URL || 'https://ptechsolutions.net').replace(/\/+$/, '');
+  const redirect = (query: string) => c.redirect(`${portal}/portal#/factory?tab=connectors&${query}`, 302);
+  if (c.req.query('error')) {
+    return redirect(`oauthError=${encodeURIComponent(c.req.query('error') || 'access_denied')}`);
+  }
+  try {
+    const out = await completeNativeOAuthCallback(c.env, {
+      provider,
+      code: c.req.query('code') ?? '',
+      state: c.req.query('state') ?? '',
+    });
+    return redirect(`connected=${encodeURIComponent(out.provider)}`);
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : 'oauth_callback_failed';
+    const code = /^[a-z0-9_:-]{1,80}$/i.test(raw) ? raw : 'oauth_callback_failed';
+    return redirect(`oauthError=${encodeURIComponent(code)}`);
+  }
 });
 
 /** List all tenants the authenticated caller belongs to (P1 discovery). */
@@ -362,6 +394,54 @@ factoryApi.post('/factory/tenants/:tenantId/artifacts/:id/rollback', async (c) =
 });
 
 /* ==================== P4: Connectors & Queued Writes ==================== */
+
+factoryApi.get('/factory/tenants/:tenantId/oauth/providers', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'connector:read', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  return c.json({ providers: listNativeOAuthProviders(c.env) });
+});
+
+factoryApi.post('/factory/tenants/:tenantId/oauth/:provider/start', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const check = await requireGrant(c, tenantId, 'connector:write', `tenant:${tenantId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const body = (await c.req.json().catch(() => ({}))) as {
+    projectId?: string;
+    label?: string;
+    shop?: string;
+    scopes?: string[];
+    returnTo?: string;
+  } | null;
+  try {
+    const out = await startNativeOAuth(c.env, {
+      tenantId,
+      projectId: body?.projectId,
+      userId: c.get('factoryUser').id,
+      provider: c.req.param('provider'),
+      label: body?.label,
+      shop: body?.shop,
+      scopes: body?.scopes,
+      returnTo: body?.returnTo,
+    });
+    return c.json(out);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'oauth_start_error') }, 400);
+  }
+});
+
+factoryApi.delete('/factory/tenants/:tenantId/bindings/:bindingId/oauth', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const bindingId = c.req.param('bindingId');
+  const check = await requireGrant(c, tenantId, 'connector:write', `binding:${bindingId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  try {
+    const out = await revokeNativeOAuthBinding(c.env, { tenantId, bindingId, actorId: c.get('factoryUser').id });
+    return c.json(out);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'oauth_revoke_error') }, 400);
+  }
+});
 
 factoryApi.post('/factory/tenants/:tenantId/connectors', async (c) => {
   const tenantId = c.req.param('tenantId');

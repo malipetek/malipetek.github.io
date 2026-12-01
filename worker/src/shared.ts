@@ -104,6 +104,27 @@ export interface Env {
   /** Secrets — the `Ptech Solutions` Cloudflare OAuth client (src/cfconnect.ts). */
   CLOUDFLARE_OAUTH_CLIENT_ID?: string;
   CLOUDFLARE_OAUTH_CLIENT_SECRET?: string;
+  /** Secrets — native OAuth provider clients (src/nativeOAuth.ts). */
+  OAUTH_GOOGLE_CLIENT_ID?: string;
+  OAUTH_GOOGLE_CLIENT_SECRET?: string;
+  OAUTH_SLACK_CLIENT_ID?: string;
+  OAUTH_SLACK_CLIENT_SECRET?: string;
+  OAUTH_NOTION_CLIENT_ID?: string;
+  OAUTH_NOTION_CLIENT_SECRET?: string;
+  OAUTH_STRIPE_CLIENT_ID?: string;
+  OAUTH_STRIPE_CLIENT_SECRET?: string;
+  OAUTH_LINEAR_CLIENT_ID?: string;
+  OAUTH_LINEAR_CLIENT_SECRET?: string;
+  OAUTH_HUBSPOT_CLIENT_ID?: string;
+  OAUTH_HUBSPOT_CLIENT_SECRET?: string;
+  OAUTH_SHOPIFY_CLIENT_ID?: string;
+  OAUTH_SHOPIFY_CLIENT_SECRET?: string;
+  OAUTH_AIRTABLE_CLIENT_ID?: string;
+  OAUTH_AIRTABLE_CLIENT_SECRET?: string;
+  OAUTH_CALENDLY_CLIENT_ID?: string;
+  OAUTH_CALENDLY_CLIENT_SECRET?: string;
+  OAUTH_DISCORD_CLIENT_ID?: string;
+  OAUTH_DISCORD_CLIENT_SECRET?: string;
   /** Var, tests only: where the Cloudflare OAuth and API calls go. */
   CLOUDFLARE_OAUTH_BASE?: string;
   CLOUDFLARE_API_BASE?: string;

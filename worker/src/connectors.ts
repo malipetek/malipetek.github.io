@@ -29,6 +29,7 @@ import { evaluateGrants, type GrantRule, type PrincipalType } from './grants.ts'
 import { evaluateBudget, recordMeterEvent } from './meter.ts';
 import { appendJournal, type JournalActorType } from './changePolicy.ts';
 import { evaluateClassificationPolicy, evaluateOutboundJudge } from './governance.ts';
+import { getNativeOAuthAccessToken } from './nativeOAuth.ts';
 
 /* ================================ C4: brokers ================================ */
 
@@ -563,7 +564,16 @@ export async function invokeConnectorOperation(
   const secretValues: string[] = [];
   const headers: Record<string, string> = {};
   const secrets = jsonObject(binding.secrets_json) as Record<string, string>;
-  if (connector.auth_kind === 'oauth_broker') {
+  if (connector.auth_kind === 'oauth_native') {
+    const token = await getNativeOAuthAccessToken(env, {
+      tenantId: input.tenantId,
+      bindingId: binding.id,
+      connectorId: connector.id,
+      fetchImpl: input.fetchImpl,
+    });
+    secretValues.push(token.accessToken);
+    headers[op.authHeader ?? 'Authorization'] = `${op.authPrefix ?? 'Bearer '}${token.accessToken}`;
+  } else if (connector.auth_kind === 'oauth_broker') {
     const broker = input.brokerRegistry?.get(binding.auth_broker as BrokerId);
     if (!broker) throw new Error(`No auth broker registered for '${binding.auth_broker}'`);
     const token = await broker.getAccessToken({
