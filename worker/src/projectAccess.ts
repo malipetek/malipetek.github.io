@@ -81,12 +81,12 @@ export async function authorizeWorkbenchRoute(env: Env, user: Identity, method: 
     return false;
   }
   if (method === 'DELETE' && action === '') return ownsProject(env,user,projectId);
-  const allowed = method === 'GET' && ['', '/secrets','/site/deploys','/recipients','/integrations','/pipelines','/credential-access'].includes(action)
-    || method === 'PATCH' && action === ''
+  const allowed = method === 'GET' && ['', '/secrets','/site/deploys','/recipients','/integrations','/pipelines','/onboarding','/credential-access'].includes(action)
+    || method === 'PATCH' && (action === '' || action === '/onboarding')
     || method === 'PUT' && (action === '/repo' || action === '/solutions' || /^\/secrets\/[^/]+$/.test(action))
     || method === 'POST' && /^\/integrations\/[^/]+\/verify$/.test(action)
     || method === 'DELETE' && (action === '/site' || /^\/secrets\/[^/]+$/.test(action))
-    || method === 'POST' && (['/mentions','/git-token','/repo/create','/repo/github','/pipelines/xcode-cloud/workflow','/site/retry','/site/publish','/site/rollback','/site/host','/site/domain','/site/rebuild','/site'].includes(action) || /^\/secrets\/[^/]+\/reveal$/.test(action));
+    || method === 'POST' && (['/mentions','/git-token','/repo/create','/repo/github','/pipelines/xcode-cloud/workflow','/onboarding/chat','/site/retry','/site/publish','/site/rollback','/site/host','/site/domain','/site/rebuild','/site'].includes(action) || /^\/secrets\/[^/]+\/reveal$/.test(action));
   return allowed && canWorkProject(env,user,projectId);
 }
 

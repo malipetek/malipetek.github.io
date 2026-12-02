@@ -44,6 +44,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { SOLUTION_CATALOG, INTEGRATION_CATALOG, cleanSolutions, fieldBelongs, integrationStatus, integrationsFor, parseSolutions, requiresFor } from './solutions.ts';
 import { verifyIntegration } from './integrations.ts';
 import { createXcodeCloudWorkflow, inspectProjectPipelines, type CreateXcodeCloudWorkflowInput } from './pipelines.ts';
+import { buildProjectOnboarding, chatProjectOnboarding, updateOnboardingState } from './onboarding.ts';
 import { ATTENTION_KEYS, billOf, DEFAULT_ATTENTION, money, priceLine, priceOf } from '../../src/lib/pricing.js';
 import { claimTicketById, finishRun, normalizeReport, sessionKey, sharedLine, ticketRuns } from './runs.ts';
 import { finishContentCycle } from './content.ts';
@@ -1355,10 +1356,116 @@ for (const prefix of ['/portal/admin', '/admin']) {
     c.header('Cache-Control', 'no-store');
     return out.ok ? reply(c, out, 201) : reply(c, { ok: false, error: out.error }, out.status ?? 400);
   });
+  portal.get(`${prefix}/projects/:id/onboarding`, async c => {
+    const snap = await buildProjectOnboarding(c.env, c.req.param('id'), 'admin');
+    c.header('Cache-Control', 'no-store');
+    return snap ? reply(c, snap) : reply(c, { error: 'not_found' }, 404);
+  });
+  portal.patch(`${prefix}/projects/:id/onboarding`, async c => {
+    const id = c.req.param('id');
+    const body = (await readJson<{ currentStep?: string | null; dismissed?: boolean; skipStep?: string; unskipStep?: string; skippedSteps?: string[]; resetChat?: boolean }>(c)) ?? {};
+    await updateOnboardingState(c.env, id, body);
+    const snap = await buildProjectOnboarding(c.env, id, 'admin');
+    c.header('Cache-Control', 'no-store');
+    return snap ? reply(c, snap) : reply(c, { error: 'not_found' }, 404);
+  });
+  portal.post(`${prefix}/projects/:id/onboarding/chat`, async c => {
+    const id = c.req.param('id');
+    const body = (await readJson<{ message?: string; stepId?: string }>(c)) ?? {};
+    const user = c.get('user');
+    const out = await chatProjectOnboarding(
+      c.env,
+      id,
+      { userId: user.id, email: user.email, name: user.name, role: 'admin', locale: user.locale },
+      String(body.message ?? ''),
+      { stepId: typeof body.stepId === 'string' ? body.stepId : undefined },
+    );
+    c.header('Cache-Control', 'no-store');
+    return out.ok ? reply(c, out) : reply(c, { ok: false, error: out.error }, out.status ?? 400);
+  });
 }
 
 // The catalog holds no secrets: clients read it to see what each connection needs and how to make one.
 portal.get('/portal/solutions', c => reply(c, { solutions: SOLUTION_CATALOG, integrations: INTEGRATION_CATALOG }));
+portal.get('/portal/projects/:id/onboarding', requireBrowser, async c => {
+  const member = await memberSolutions(c);
+  if (!member) return reply(c, { error: 'not_found' }, 404);
+  const snap = await buildProjectOnboarding(c.env, c.req.param('id') ?? '', 'client');
+  c.header('Cache-Control', 'no-store');
+  return snap ? reply(c, snap) : reply(c, { error: 'not_found' }, 404);
+});
+portal.patch('/portal/projects/:id/onboarding', requireBrowser, async c => {
+  const member = await memberSolutions(c);
+  if (!member) return reply(c, { error: 'not_found' }, 404);
+  const id = c.req.param('id') ?? '';
+  const body = (await readJson<{ currentStep?: string | null; dismissed?: boolean; skipStep?: string; unskipStep?: string; skippedSteps?: string[]; resetChat?: boolean }>(c)) ?? {};
+  await updateOnboardingState(c.env, id, body);
+  const snap = await buildProjectOnboarding(c.env, id, 'client');
+  c.header('Cache-Control', 'no-store');
+  return snap ? reply(c, snap) : reply(c, { error: 'not_found' }, 404);
+});
+portal.post('/portal/projects/:id/onboarding/chat', requireBrowser, async c => {
+  const member = await memberSolutions(c);
+  if (!member) return reply(c, { error: 'not_found' }, 404);
+  const id = c.req.param('id') ?? '';
+  const body = (await readJson<{ message?: string; stepId?: string }>(c)) ?? {};
+  const user = c.get('user');
+  const out = await chatProjectOnboarding(
+    c.env,
+    id,
+    { userId: user.id, email: user.email, name: user.name, role: 'client', locale: user.locale },
+    String(body.message ?? ''),
+    { stepId: typeof body.stepId === 'string' ? body.stepId : undefined },
+  );
+  c.header('Cache-Control', 'no-store');
+  return out.ok ? reply(c, out) : reply(c, { ok: false, error: out.error }, out.status ?? 400);
+});
+portal.put('/portal/projects/:id/solutions', requireBrowser, async c => {
+  const member = await memberSolutions(c);
+  if (!member) return reply(c, { error: 'not_found' }, 404);
+  const body = await readJson<{ solutions?: unknown }>(c);
+  if (!Array.isArray(body?.solutions)) return reply(c, { error: 'bad_solutions' }, 400);
+  const solutions = cleanSolutions(body.solutions);
+  await c.env.DB.prepare('UPDATE projects SET solutions = ? WHERE id = ?').bind(JSON.stringify(solutions), c.req.param('id') ?? '').run();
+  return reply(c, { ok: true, solutions });
+});
+portal.post('/portal/projects/:id/integrations/:integration/verify', requireBrowser, async c => {
+  const id = c.req.param('id') ?? '', integration = c.req.param('integration') ?? '';
+  const project = await memberSolutions(c);
+  const entry = integrationCatalog.get(integration);
+  if (!project || !entry || !integrationsFor(parseSolutions(project.solutions)).some(ref => ref.id === integration)) {
+    return reply(c, { ok: false, error: 'not_found' }, 404);
+  }
+  if (!c.env.SESSION_SECRET) return reply(c, { ok: false, error: 'secrets_unavailable' }, 503);
+  const names = entry.fields.map(field => field.name);
+  const rows = (await c.env.DB.prepare(`SELECT name,value_enc FROM project_secrets WHERE project_id = ? AND name IN (${names.map(() => '?').join(', ')}) ORDER BY name`)
+    .bind(id, ...names).all<{ name: string; value_enc: string }>()).results ?? [];
+  let result: { ok: boolean; error?: string; detail?: string } = { ok: false, error: 'missing_fields' };
+  if (projectIntegrationStatus(entry, new Set(rows.map(row => row.name))).connected) {
+    try {
+      const fields = Object.fromEntries(await Promise.all(rows.map(async row => [row.name, await openProjectSecret(c.env, id, row.name, row.value_enc)] as const)));
+      const checked = await verifyIntegration(integration, fields);
+      const message = checked.ok ? checked.detail : checked.error;
+      const safe = message && !Object.values(fields).some(value => value && message.includes(value)) ? message.slice(0, 512) : undefined;
+      result = checked.ok ? { ok: true, detail: safe ?? 'verified' } : { ok: false, error: safe ?? 'verification_failed' };
+    } catch {
+      result = { ok: false, error: 'verification_failed' };
+    }
+  }
+  await c.env.DB.prepare(`INSERT INTO project_integration_checks (project_id, integration, ok, detail, checked_at)
+    VALUES (?, ?, ?, ?, ?) ON CONFLICT(project_id, integration) DO UPDATE SET ok=excluded.ok, detail=excluded.detail, checked_at=excluded.checked_at`)
+    .bind(id, integration, result.ok ? 1 : 0, result.detail ?? result.error ?? null, now()).run();
+  c.header('Cache-Control', 'no-store');
+  return reply(c, result);
+});
+portal.post('/portal/projects/:id/pipelines/xcode-cloud/workflow', requireBrowser, async c => {
+  const member = await memberSolutions(c);
+  if (!member) return reply(c, { ok: false, error: 'not_found' }, 404);
+  const body = (await readJson<CreateXcodeCloudWorkflowInput>(c)) ?? {};
+  const out = await createXcodeCloudWorkflow(c.env, c.req.param('id') ?? '', body);
+  c.header('Cache-Control', 'no-store');
+  return out.ok ? reply(c, out, 201) : reply(c, { ok: false, error: out.error }, out.status ?? 400);
+});
 portal.get('/portal/projects/:id/integrations', requireBrowser, async c => integrationView(c, await memberSolutions(c)));
 portal.put('/portal/projects/:id/integrations/:integration', requireBrowser,
   bodyLimit({ maxSize: 512 * 1024, onError: c => c.json({ error: 'bad_fields' }, 413) }), async c => {

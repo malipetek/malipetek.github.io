@@ -1232,6 +1232,59 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
 .aw-psol__drop { display: flex; flex-direction: column; gap: 6px; border-radius: var(--aw-radius-sm); }
 .aw-psol__drop--over { outline: 1px dashed var(--aw-accent); outline-offset: 2px; }
 .aw-psol__filebar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+/* Project Onboarding Studio (Setup tab): stepper, visual SVG guide, persistent agent chat. */
+.aw-onb { border: 1px solid var(--aw-hairline); border-radius: var(--aw-radius-md, 10px); padding: var(--aw-space-4, 16px); background: var(--aw-surface-raised, var(--aw-surface)); }
+.aw-onb--bar { padding: var(--aw-space-2, 8px) var(--aw-space-3, 12px); }
+.aw-onb__bar { display: flex; align-items: center; gap: var(--aw-space-2, 8px); flex-wrap: wrap; }
+.aw-onb__baract { margin-left: auto; display: flex; gap: 6px; }
+.aw-onb__head { display: flex; align-items: center; justify-content: space-between; gap: var(--aw-space-2, 8px); flex-wrap: wrap; margin-bottom: var(--aw-space-2, 8px); }
+.aw-onb__title { display: flex; align-items: center; gap: var(--aw-space-2, 8px); flex-wrap: wrap; }
+.aw-onb__title h3 { margin: 0; font-size: var(--aw-type-md, 14px); }
+.aw-onb__headact { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.aw-onb__meter { height: 6px; border-radius: 999px; background: var(--aw-fill); overflow: hidden; margin-bottom: var(--aw-space-3, 12px); }
+.aw-onb__meterfill { display: block; height: 100%; background: var(--aw-accent); border-radius: 999px; transition: width .25s ease; }
+.aw-onb__rail { list-style: none; margin: 0 0 var(--aw-space-3, 12px); padding: 0; display: flex; gap: 6px; flex-wrap: wrap; }
+.aw-onb__stepbtn { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--aw-hairline); background: var(--aw-surface); color: var(--aw-ink-2); font-size: var(--aw-type-xs, 12px); cursor: pointer; }
+.aw-onb__stepbtn:hover { border-color: var(--aw-hairline-strong); color: var(--aw-ink); }
+.aw-onb__stepbtn.is-current { border-color: var(--aw-accent); color: var(--aw-ink); background: color-mix(in srgb, var(--aw-accent) 10%, var(--aw-surface)); font-weight: 600; }
+.aw-onb__stepbtn.is-done { color: var(--aw-ink); }
+.aw-onb__stepnum { width: 18px; height: 18px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: var(--ui-fs-xs, 11px); font-weight: 700; background: var(--aw-fill); }
+.aw-onb__stepbtn.is-current .aw-onb__stepnum { background: var(--aw-accent); color: var(--ui-bg); }
+.aw-onb__stepbtn.is-done .aw-onb__stepnum { background: var(--aw-ok); color: var(--ui-bg); }
+.aw-onb__grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(280px, 0.95fr); gap: var(--aw-space-4, 16px); align-items: start; }
+.aw-onb__spotlight { display: flex; flex-direction: column; gap: var(--aw-space-2, 8px); min-width: 0; }
+.aw-onb__stephead { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.aw-onb__stephead h4 { margin: 0 0 2px; font-size: var(--aw-type-md, 14px); }
+.aw-onb__stephead p { margin: 0; font-size: var(--aw-type-sm, 12px); }
+.aw-onb__visual { padding: 8px; border-radius: var(--aw-radius-sm, 8px); border: 1px solid var(--aw-hairline); background: var(--ui-bg); }
+.aw-onb__svg { width: 100%; height: auto; display: block; max-width: 520px; }
+.aw-onb__detail { margin: 0; font-size: var(--aw-type-sm, 12px); color: var(--aw-ink); }
+.aw-onb__howto { margin: 0; padding-left: 18px; font-size: var(--aw-type-sm, 12px); color: var(--aw-ink-2); display: grid; gap: 4px; }
+.aw-onb__inline { padding: 4px 0; }
+.aw-onb__actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 4px; }
+.aw-onb__pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: var(--aw-space-2, 8px); border-top: 1px solid var(--aw-hairline); font-size: var(--aw-type-xs, 11px); }
+.aw-onb__chat { display: flex; flex-direction: column; border: 1px solid var(--aw-hairline); border-radius: var(--aw-radius-sm, 8px); background: var(--ui-bg); min-height: 360px; max-height: 480px; }
+.aw-onb__chathead { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; border-bottom: 1px solid var(--aw-hairline); font-size: var(--aw-type-sm, 12px); }
+.aw-onb__chattitle { display: flex; align-items: center; gap: 6px; }
+.aw-onb__feed { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.aw-onb__welcome { font-size: var(--aw-type-sm, 12px); color: var(--aw-ink-2); display: flex; flex-direction: column; gap: 8px; }
+.aw-onb__welcome p { margin: 0; }
+.aw-onb__chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.aw-onb__chips--compact { padding: 0 10px 6px; }
+.aw-onb__qchip { border: 1px solid var(--aw-hairline); background: var(--aw-surface); color: var(--aw-ink); border-radius: 999px; padding: 4px 9px; font-size: var(--ui-fs-xs, 11px); cursor: pointer; text-align: left; }
+.aw-onb__qchip:hover { border-color: var(--aw-accent); }
+.aw-onb__msg { padding: 8px 10px; border-radius: 8px; font-size: var(--aw-type-sm, 12px); display: flex; flex-direction: column; gap: 4px; }
+.aw-onb__msg--user { background: color-mix(in srgb, var(--aw-accent) 12%, var(--aw-surface)); align-self: flex-end; max-width: 90%; }
+.aw-onb__msg--assistant { background: var(--aw-surface); border: 1px solid var(--aw-hairline); align-self: flex-start; max-width: 96%; }
+.aw-onb__msgmeta { font-size: var(--ui-fs-xs, 11px); color: var(--aw-ink-2); text-transform: uppercase; letter-spacing: .04em; }
+.aw-onb__msgbody { margin: 0; white-space: pre-wrap; line-height: 1.45; }
+.aw-onb__msgactions { display: flex; flex-wrap: wrap; gap: 4px; }
+.aw-onb__composer { display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--aw-hairline); }
+.aw-onb__composer input { flex: 1; min-width: 0; }
+@media (max-width: 960px) {
+  .aw-onb__grid { grid-template-columns: 1fr; }
+}
 @media (max-width: 720px) {
   .aw-psol__row { flex-wrap: wrap; }
   .aw-psol__rowact { width: 100%; padding-left: 16px; }

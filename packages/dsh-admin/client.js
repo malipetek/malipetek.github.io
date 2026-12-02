@@ -14201,6 +14201,59 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
 .aw-psol__drop { display: flex; flex-direction: column; gap: 6px; border-radius: var(--aw-radius-sm); }
 .aw-psol__drop--over { outline: 1px dashed var(--aw-accent); outline-offset: 2px; }
 .aw-psol__filebar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+/* Project Onboarding Studio (Setup tab): stepper, visual SVG guide, persistent agent chat. */
+.aw-onb { border: 1px solid var(--aw-hairline); border-radius: var(--aw-radius-md, 10px); padding: var(--aw-space-4, 16px); background: var(--aw-surface-raised, var(--aw-surface)); }
+.aw-onb--bar { padding: var(--aw-space-2, 8px) var(--aw-space-3, 12px); }
+.aw-onb__bar { display: flex; align-items: center; gap: var(--aw-space-2, 8px); flex-wrap: wrap; }
+.aw-onb__baract { margin-left: auto; display: flex; gap: 6px; }
+.aw-onb__head { display: flex; align-items: center; justify-content: space-between; gap: var(--aw-space-2, 8px); flex-wrap: wrap; margin-bottom: var(--aw-space-2, 8px); }
+.aw-onb__title { display: flex; align-items: center; gap: var(--aw-space-2, 8px); flex-wrap: wrap; }
+.aw-onb__title h3 { margin: 0; font-size: var(--aw-type-md, 14px); }
+.aw-onb__headact { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.aw-onb__meter { height: 6px; border-radius: 999px; background: var(--aw-fill); overflow: hidden; margin-bottom: var(--aw-space-3, 12px); }
+.aw-onb__meterfill { display: block; height: 100%; background: var(--aw-accent); border-radius: 999px; transition: width .25s ease; }
+.aw-onb__rail { list-style: none; margin: 0 0 var(--aw-space-3, 12px); padding: 0; display: flex; gap: 6px; flex-wrap: wrap; }
+.aw-onb__stepbtn { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--aw-hairline); background: var(--aw-surface); color: var(--aw-ink-2); font-size: var(--aw-type-xs, 12px); cursor: pointer; }
+.aw-onb__stepbtn:hover { border-color: var(--aw-hairline-strong); color: var(--aw-ink); }
+.aw-onb__stepbtn.is-current { border-color: var(--aw-accent); color: var(--aw-ink); background: color-mix(in srgb, var(--aw-accent) 10%, var(--aw-surface)); font-weight: 600; }
+.aw-onb__stepbtn.is-done { color: var(--aw-ink); }
+.aw-onb__stepnum { width: 18px; height: 18px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: var(--ui-fs-xs, 11px); font-weight: 700; background: var(--aw-fill); }
+.aw-onb__stepbtn.is-current .aw-onb__stepnum { background: var(--aw-accent); color: var(--ui-bg); }
+.aw-onb__stepbtn.is-done .aw-onb__stepnum { background: var(--aw-ok); color: var(--ui-bg); }
+.aw-onb__grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(280px, 0.95fr); gap: var(--aw-space-4, 16px); align-items: start; }
+.aw-onb__spotlight { display: flex; flex-direction: column; gap: var(--aw-space-2, 8px); min-width: 0; }
+.aw-onb__stephead { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.aw-onb__stephead h4 { margin: 0 0 2px; font-size: var(--aw-type-md, 14px); }
+.aw-onb__stephead p { margin: 0; font-size: var(--aw-type-sm, 12px); }
+.aw-onb__visual { padding: 8px; border-radius: var(--aw-radius-sm, 8px); border: 1px solid var(--aw-hairline); background: var(--ui-bg); }
+.aw-onb__svg { width: 100%; height: auto; display: block; max-width: 520px; }
+.aw-onb__detail { margin: 0; font-size: var(--aw-type-sm, 12px); color: var(--aw-ink); }
+.aw-onb__howto { margin: 0; padding-left: 18px; font-size: var(--aw-type-sm, 12px); color: var(--aw-ink-2); display: grid; gap: 4px; }
+.aw-onb__inline { padding: 4px 0; }
+.aw-onb__actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 4px; }
+.aw-onb__pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: var(--aw-space-2, 8px); border-top: 1px solid var(--aw-hairline); font-size: var(--aw-type-xs, 11px); }
+.aw-onb__chat { display: flex; flex-direction: column; border: 1px solid var(--aw-hairline); border-radius: var(--aw-radius-sm, 8px); background: var(--ui-bg); min-height: 360px; max-height: 480px; }
+.aw-onb__chathead { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; border-bottom: 1px solid var(--aw-hairline); font-size: var(--aw-type-sm, 12px); }
+.aw-onb__chattitle { display: flex; align-items: center; gap: 6px; }
+.aw-onb__feed { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.aw-onb__welcome { font-size: var(--aw-type-sm, 12px); color: var(--aw-ink-2); display: flex; flex-direction: column; gap: 8px; }
+.aw-onb__welcome p { margin: 0; }
+.aw-onb__chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.aw-onb__chips--compact { padding: 0 10px 6px; }
+.aw-onb__qchip { border: 1px solid var(--aw-hairline); background: var(--aw-surface); color: var(--aw-ink); border-radius: 999px; padding: 4px 9px; font-size: var(--ui-fs-xs, 11px); cursor: pointer; text-align: left; }
+.aw-onb__qchip:hover { border-color: var(--aw-accent); }
+.aw-onb__msg { padding: 8px 10px; border-radius: 8px; font-size: var(--aw-type-sm, 12px); display: flex; flex-direction: column; gap: 4px; }
+.aw-onb__msg--user { background: color-mix(in srgb, var(--aw-accent) 12%, var(--aw-surface)); align-self: flex-end; max-width: 90%; }
+.aw-onb__msg--assistant { background: var(--aw-surface); border: 1px solid var(--aw-hairline); align-self: flex-start; max-width: 96%; }
+.aw-onb__msgmeta { font-size: var(--ui-fs-xs, 11px); color: var(--aw-ink-2); text-transform: uppercase; letter-spacing: .04em; }
+.aw-onb__msgbody { margin: 0; white-space: pre-wrap; line-height: 1.45; }
+.aw-onb__msgactions { display: flex; flex-wrap: wrap; gap: 4px; }
+.aw-onb__composer { display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--aw-hairline); }
+.aw-onb__composer input { flex: 1; min-width: 0; }
+@media (max-width: 960px) {
+  .aw-onb__grid { grid-template-columns: 1fr; }
+}
 @media (max-width: 720px) {
   .aw-psol__row { flex-wrap: wrap; }
   .aw-psol__rowact { width: 100%; padding-left: 16px; }
@@ -15460,6 +15513,633 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
         ]
       }
     );
+  }
+
+  // packages/admin-ui/src/onboarding-visuals.jsx
+  var ACCENT2 = "var(--ui-accent, var(--orange))";
+  var ON_ACCENT = "var(--ui-bg, var(--bone))";
+  var OK = "var(--ui-ok, var(--cp-ok))";
+  var WARN = "var(--ui-warn, var(--orange))";
+  var BAD = "var(--ui-bad, var(--cp-bad))";
+  var SURFACE = "var(--ui-bg, var(--cp-card-solid))";
+  var PANEL = "var(--ui-bg-subtle, var(--cp-hover))";
+  var BORDER = "var(--ui-border-strong, var(--rule-strong))";
+  var INK = "var(--ui-ink, var(--ink))";
+  var MUTED = "var(--ui-ink-2, var(--ink))";
+  function Badge({ x, y, n }) {
+    return /* @__PURE__ */ jsxs("g", { children: [
+      /* @__PURE__ */ jsx("circle", { cx: x, cy: y, r: "13", fill: ACCENT2 }),
+      /* @__PURE__ */ jsx("text", { x, y: y + 4.5, textAnchor: "middle", fill: ON_ACCENT, fontSize: "12", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: n })
+    ] });
+  }
+  function BrowserFrame({ url, children }) {
+    return /* @__PURE__ */ jsxs("g", { children: [
+      /* @__PURE__ */ jsx("rect", { x: "10", y: "10", width: "580", height: "260", rx: "12", fill: SURFACE, stroke: BORDER, strokeWidth: "1.4" }),
+      /* @__PURE__ */ jsx("rect", { x: "10", y: "10", width: "580", height: "36", rx: "12", fill: PANEL }),
+      /* @__PURE__ */ jsx("rect", { x: "10", y: "34", width: "580", height: "12", fill: PANEL }),
+      /* @__PURE__ */ jsx("line", { x1: "10", y1: "46", x2: "590", y2: "46", stroke: BORDER, strokeWidth: "1" }),
+      /* @__PURE__ */ jsx("circle", { cx: "30", cy: "28", r: "4.5", fill: BAD, opacity: "0.75" }),
+      /* @__PURE__ */ jsx("circle", { cx: "46", cy: "28", r: "4.5", fill: WARN, opacity: "0.75" }),
+      /* @__PURE__ */ jsx("circle", { cx: "62", cy: "28", r: "4.5", fill: OK, opacity: "0.75" }),
+      /* @__PURE__ */ jsx("rect", { x: "84", y: "17", width: "430", height: "22", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+      /* @__PURE__ */ jsx("text", { x: "96", y: "32", fill: MUTED, fontSize: "11", fontFamily: "ui-monospace, SFMono-Regular, monospace", children: url }),
+      children
+    ] });
+  }
+  function OnboardingVisual({ visual, projectName = "Your project" }) {
+    const safeName = String(projectName || "Your project").slice(0, 20);
+    let label = "Onboarding step illustration";
+    let content = null;
+    switch (visual) {
+      case "app-store-connect":
+        label = "Visual guide: App Store Connect API Individual Key vs Team Key and .p8 file drop";
+        content = /* @__PURE__ */ jsxs(BrowserFrame, { url: "appstoreconnect.apple.com/access/integrations/api", children: [
+          /* @__PURE__ */ jsx("text", { x: "26", y: "69", fill: MUTED, fontSize: "11", fontWeight: "600", fontFamily: "system-ui, sans-serif", children: "Users and Access  \u203A  Integrations  \u203A  App Store Connect API" }),
+          /* @__PURE__ */ jsx("rect", { x: "26", y: "81", width: "102", height: "30", rx: "6", fill: PANEL, stroke: BORDER, strokeWidth: "1" }),
+          /* @__PURE__ */ jsx("text", { x: "77", y: "100", textAnchor: "middle", fill: MUTED, fontSize: "12", fontFamily: "system-ui, sans-serif", children: "Team Keys" }),
+          /* @__PURE__ */ jsx("rect", { x: "136", y: "81", width: "174", height: "30", rx: "6", fill: ACCENT2, fillOpacity: "0.16", stroke: ACCENT2, strokeWidth: "1.6" }),
+          /* @__PURE__ */ jsx("text", { x: "223", y: "100", textAnchor: "middle", fill: INK, fontSize: "12", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Individual Keys (1 app)" }),
+          /* @__PURE__ */ jsx(Badge, { x: "310", y: "82", n: "1" }),
+          /* @__PURE__ */ jsx("rect", { x: "26", y: "124", width: "284", height: "86", rx: "8", fill: PANEL, stroke: BORDER, strokeWidth: "1" }),
+          /* @__PURE__ */ jsx("text", { x: "40", y: "148", fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Generate API Key" }),
+          /* @__PURE__ */ jsxs("text", { x: "40", y: "168", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: [
+            "Scoped to ",
+            safeName,
+            " \xB7 App Manager"
+          ] }),
+          /* @__PURE__ */ jsx("rect", { x: "40", y: "178", width: "152", height: "22", rx: "4", fill: ACCENT2, fillOpacity: "0.16" }),
+          /* @__PURE__ */ jsx("text", { x: "48", y: "193", fill: INK, fontSize: "11", fontFamily: "ui-monospace, monospace", children: "AuthKey_WL2X.p8" }),
+          /* @__PURE__ */ jsx(Badge, { x: "310", y: "128", n: "2" }),
+          /* @__PURE__ */ jsx("path", { d: "M 320 176 C 344 176, 344 156, 366 156", fill: "none", stroke: ACCENT2, strokeWidth: "2.4", strokeDasharray: "5 3" }),
+          /* @__PURE__ */ jsx("polygon", { points: "366,150 378,156 366,162", fill: ACCENT2 }),
+          /* @__PURE__ */ jsx("rect", { x: "382", y: "84", width: "190", height: "158", rx: "10", fill: PANEL, stroke: ACCENT2, strokeWidth: "1.6", strokeDasharray: "5 3" }),
+          /* @__PURE__ */ jsx("text", { x: "477", y: "112", textAnchor: "middle", fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Drop .p8 here" }),
+          /* @__PURE__ */ jsx("rect", { x: "396", y: "126", width: "162", height: "28", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+          /* @__PURE__ */ jsx("text", { x: "406", y: "144", fill: OK, fontSize: "11", fontWeight: "600", fontFamily: "ui-monospace, monospace", children: "Key ID: WL2X \u2713" }),
+          /* @__PURE__ */ jsx("rect", { x: "396", y: "162", width: "162", height: "28", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+          /* @__PURE__ */ jsx("text", { x: "406", y: "180", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Issuer ID: blank (1-app)" }),
+          /* @__PURE__ */ jsx("rect", { x: "396", y: "198", width: "162", height: "28", rx: "5", fill: OK, fillOpacity: "0.16", stroke: OK, strokeWidth: "1.2" }),
+          /* @__PURE__ */ jsx("text", { x: "477", y: "216", textAnchor: "middle", fill: OK, fontSize: "12", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Auto-verified \u2713" }),
+          /* @__PURE__ */ jsx(Badge, { x: "570", y: "88", n: "3" }),
+          /* @__PURE__ */ jsx("text", { x: "26", y: "242", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Leave Issuer ID blank for Individual Keys; add it only for Team Keys." })
+        ] });
+        break;
+      case "xcode-cloud":
+        label = "Visual guide: Enable Xcode Cloud once and let PTech create your TestFlight workflow";
+        content = /* @__PURE__ */ jsxs(BrowserFrame, { url: "appstoreconnect.apple.com/apps \u203A Xcode Cloud", children: [
+          /* @__PURE__ */ jsx("rect", { x: "26", y: "68", width: "244", height: "174", rx: "10", fill: PANEL, stroke: ACCENT2, strokeWidth: "1.5" }),
+          /* @__PURE__ */ jsx("text", { x: "44", y: "96", fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "1. App Store Connect" }),
+          /* @__PURE__ */ jsxs("text", { x: "44", y: "118", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: [
+            "Open ",
+            safeName,
+            " \u2192 Xcode Cloud"
+          ] }),
+          /* @__PURE__ */ jsx("rect", { x: "44", y: "132", width: "208", height: "32", rx: "6", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+          /* @__PURE__ */ jsx("text", { x: "148", y: "152", textAnchor: "middle", fill: INK, fontSize: "12", fontWeight: "600", fontFamily: "system-ui, sans-serif", children: "Get Started \u2192 Grant GitHub" }),
+          /* @__PURE__ */ jsx("rect", { x: "44", y: "176", width: "208", height: "48", rx: "6", fill: OK, fillOpacity: "0.14" }),
+          /* @__PURE__ */ jsx("text", { x: "56", y: "196", fill: OK, fontSize: "11", fontWeight: "600", fontFamily: "system-ui, sans-serif", children: "\u2713 25 free build hrs/month" }),
+          /* @__PURE__ */ jsx("text", { x: "56", y: "214", fill: OK, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "\u2713 Apple auto-manages signing" }),
+          /* @__PURE__ */ jsx(Badge, { x: "268", y: "70", n: "1" }),
+          /* @__PURE__ */ jsx("line", { x1: "280", y1: "154", x2: "318", y2: "154", stroke: ACCENT2, strokeWidth: "2.4" }),
+          /* @__PURE__ */ jsx("polygon", { points: "318,148 330,154 318,160", fill: ACCENT2 }),
+          /* @__PURE__ */ jsx("rect", { x: "334", y: "68", width: "238", height: "174", rx: "10", fill: PANEL, stroke: BORDER, strokeWidth: "1.2" }),
+          /* @__PURE__ */ jsx("text", { x: "352", y: "96", fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "2. Back in PTech" }),
+          /* @__PURE__ */ jsx("text", { x: "352", y: "118", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "PTech creates the workflow:" }),
+          /* @__PURE__ */ jsx("rect", { x: "352", y: "132", width: "202", height: "34", rx: "6", fill: ACCENT2 }),
+          /* @__PURE__ */ jsx("text", { x: "453", y: "153", textAnchor: "middle", fill: ON_ACCENT, fontSize: "12", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Create TestFlight workflow" }),
+          /* @__PURE__ */ jsx("text", { x: "352", y: "192", fill: INK, fontSize: "11", fontFamily: "ui-monospace, monospace", children: "push main \u2192 Archive iOS" }),
+          /* @__PURE__ */ jsx("text", { x: "352", y: "214", fill: OK, fontSize: "12", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "\u2192 TestFlight build ready \u2713" }),
+          /* @__PURE__ */ jsx(Badge, { x: "570", y: "70", n: "2" })
+        ] });
+        break;
+      case "github":
+        label = "Visual guide: Install the PTech GitHub App on just this repository";
+        content = /* @__PURE__ */ jsxs(BrowserFrame, { url: "github.com/apps/malipetek-dev/installations/new", children: [
+          /* @__PURE__ */ jsx("text", { x: "28", y: "76", fill: INK, fontSize: "14", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Install PTech GitHub App" }),
+          /* @__PURE__ */ jsx("text", { x: "28", y: "96", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Scoped OAuth access \u2014 revoke anytime, no personal tokens." }),
+          /* @__PURE__ */ jsx("rect", { x: "28", y: "112", width: "320", height: "34", rx: "6", fill: PANEL, stroke: BORDER, strokeWidth: "1" }),
+          /* @__PURE__ */ jsx("circle", { cx: "48", cy: "129", r: "5.5", fill: "none", stroke: MUTED, strokeWidth: "1.4" }),
+          /* @__PURE__ */ jsx("text", { x: "64", y: "133", fill: MUTED, fontSize: "12", fontFamily: "system-ui, sans-serif", children: "All repositories" }),
+          /* @__PURE__ */ jsx("rect", { x: "28", y: "156", width: "320", height: "72", rx: "8", fill: ACCENT2, fillOpacity: "0.14", stroke: ACCENT2, strokeWidth: "1.6" }),
+          /* @__PURE__ */ jsx("circle", { cx: "48", cy: "178", r: "5.5", fill: ACCENT2 }),
+          /* @__PURE__ */ jsx("text", { x: "64", y: "182", fill: INK, fontSize: "12", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Only select repositories" }),
+          /* @__PURE__ */ jsx("rect", { x: "64", y: "192", width: "180", height: "24", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+          /* @__PURE__ */ jsxs("text", { x: "74", y: "208", fill: OK, fontSize: "11", fontFamily: "ui-monospace, monospace", children: [
+            safeName,
+            " \u2713"
+          ] }),
+          /* @__PURE__ */ jsx(Badge, { x: "346", y: "158", n: "1" }),
+          /* @__PURE__ */ jsx("rect", { x: "380", y: "132", width: "190", height: "40", rx: "8", fill: OK }),
+          /* @__PURE__ */ jsx("text", { x: "475", y: "157", textAnchor: "middle", fill: ON_ACCENT, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Install & Authorize" }),
+          /* @__PURE__ */ jsx(Badge, { x: "568", y: "134", n: "2" }),
+          /* @__PURE__ */ jsx("text", { x: "380", y: "198", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Return to this tab \u2014" }),
+          /* @__PURE__ */ jsx("text", { x: "380", y: "216", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "status flips green automatically." })
+        ] });
+        break;
+      case "cloudflare":
+        label = "Visual guide: Adopt existing Cloudflare Pages or Workers site via OAuth";
+        content = /* @__PURE__ */ jsxs(BrowserFrame, { url: "dash.cloudflare.com/oauth2/auth \xB7 Ptech Solutions", children: [
+          /* @__PURE__ */ jsx("rect", { x: "28", y: "70", width: "242", height: "170", rx: "10", fill: PANEL, stroke: ACCENT2, strokeWidth: "1.5" }),
+          /* @__PURE__ */ jsx("text", { x: "44", y: "98", fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Ptech Solutions OAuth" }),
+          /* @__PURE__ */ jsx("text", { x: "44", y: "120", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Adopts your existing Pages &" }),
+          /* @__PURE__ */ jsx("text", { x: "44", y: "138", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Workers project automatically." }),
+          /* @__PURE__ */ jsx("rect", { x: "44", y: "162", width: "208", height: "36", rx: "6", fill: ACCENT2 }),
+          /* @__PURE__ */ jsx("text", { x: "148", y: "185", textAnchor: "middle", fill: ON_ACCENT, fontSize: "12", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Allow access" }),
+          /* @__PURE__ */ jsx(Badge, { x: "268", y: "72", n: "1" }),
+          /* @__PURE__ */ jsx("line", { x1: "280", y1: "154", x2: "318", y2: "154", stroke: OK, strokeWidth: "2.4" }),
+          /* @__PURE__ */ jsx("polygon", { points: "318,148 330,154 318,160", fill: OK }),
+          /* @__PURE__ */ jsx("rect", { x: "334", y: "70", width: "238", height: "170", rx: "10", fill: PANEL, stroke: OK, strokeWidth: "1.4" }),
+          /* @__PURE__ */ jsx("text", { x: "352", y: "98", fill: OK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Safe preview workflow \u2713" }),
+          /* @__PURE__ */ jsx("rect", { x: "352", y: "114", width: "202", height: "32", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+          /* @__PURE__ */ jsx("text", { x: "364", y: "134", fill: INK, fontSize: "11", fontFamily: "ui-monospace, monospace", children: "preview branch \u2192 review" }),
+          /* @__PURE__ */ jsx("rect", { x: "352", y: "156", width: "202", height: "32", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+          /* @__PURE__ */ jsx("text", { x: "364", y: "176", fill: OK, fontSize: "11", fontFamily: "ui-monospace, monospace", children: "you approve \u2192 live site" }),
+          /* @__PURE__ */ jsx("text", { x: "352", y: "216", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Live site stays untouched first." }),
+          /* @__PURE__ */ jsx(Badge, { x: "570", y: "72", n: "2" })
+        ] });
+        break;
+      case "github-actions":
+      case "eas":
+        label = visual === "eas" ? "Visual guide: Expo EAS cloud builds for iOS and Android" : "Visual guide: Automated GitHub Actions build pipeline";
+        content = /* @__PURE__ */ jsx(BrowserFrame, { url: visual === "eas" ? "expo.dev/settings/access-tokens" : "github.com \u203A .github/workflows/ci-release.yml", children: [
+          { x: 28, n: "1", title: "Code push / PR", sub: safeName },
+          { x: 218, n: "2", title: visual === "eas" ? "Expo EAS Cloud" : "GitHub Actions", sub: "Builds & tests automatically" },
+          { x: 408, n: "3", title: "Test build ready", sub: "TestFlight / Play Track \u2713" }
+        ].map((box, idx) => /* @__PURE__ */ jsxs("g", { children: [
+          /* @__PURE__ */ jsx("rect", { x: box.x, y: "88", width: "164", height: "128", rx: "10", fill: PANEL, stroke: idx === 2 ? OK : idx === 1 ? ACCENT2 : BORDER, strokeWidth: "1.5" }),
+          /* @__PURE__ */ jsx("text", { x: box.x + 16, y: "132", fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: box.title }),
+          /* @__PURE__ */ jsx("text", { x: box.x + 16, y: "158", fill: idx === 2 ? OK : MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: box.sub }),
+          /* @__PURE__ */ jsx(Badge, { x: box.x + 160, y: "90", n: box.n }),
+          idx < 2 ? /* @__PURE__ */ jsxs(Fragment2, { children: [
+            /* @__PURE__ */ jsx("line", { x1: box.x + 168, y1: "152", x2: box.x + 182, y2: "152", stroke: ACCENT2, strokeWidth: "2.4" }),
+            /* @__PURE__ */ jsx("polygon", { points: `${box.x + 182},146 ${box.x + 190},152 ${box.x + 182},158`, fill: ACCENT2 })
+          ] }) : null
+        ] }, box.n)) });
+        break;
+      case "google-play":
+        label = "Visual guide: Google Cloud Service Account JSON and Play Console invite";
+        content = /* @__PURE__ */ jsxs(BrowserFrame, { url: "play.google.com/console \u203A Users and permissions", children: [
+          /* @__PURE__ */ jsx("rect", { x: "26", y: "76", width: "170", height: "154", rx: "9", fill: PANEL, stroke: BORDER, strokeWidth: "1.2" }),
+          /* @__PURE__ */ jsx("text", { x: "40", y: "106", fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Google Cloud" }),
+          /* @__PURE__ */ jsx("text", { x: "40", y: "130", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Create service account" }),
+          /* @__PURE__ */ jsx("text", { x: "40", y: "150", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "& download key.json" }),
+          /* @__PURE__ */ jsx(Badge, { x: "192", y: "78", n: "1" }),
+          /* @__PURE__ */ jsx("rect", { x: "215", y: "76", width: "170", height: "154", rx: "9", fill: PANEL, stroke: ACCENT2, strokeWidth: "1.5" }),
+          /* @__PURE__ */ jsx("text", { x: "229", y: "106", fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Play Console" }),
+          /* @__PURE__ */ jsx("text", { x: "229", y: "130", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Invite service account" }),
+          /* @__PURE__ */ jsxs("text", { x: "229", y: "150", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: [
+            "email to ",
+            safeName
+          ] }),
+          /* @__PURE__ */ jsx(Badge, { x: "381", y: "78", n: "2" }),
+          /* @__PURE__ */ jsx("rect", { x: "404", y: "76", width: "170", height: "154", rx: "9", fill: PANEL, stroke: OK, strokeWidth: "1.5", strokeDasharray: "5 3" }),
+          /* @__PURE__ */ jsx("text", { x: "418", y: "106", fill: OK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Drop .json here" }),
+          /* @__PURE__ */ jsx("text", { x: "418", y: "130", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Encrypted at rest &" }),
+          /* @__PURE__ */ jsx("text", { x: "418", y: "150", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "verified immediately \u2713" }),
+          /* @__PURE__ */ jsx(Badge, { x: "570", y: "78", n: "3" })
+        ] });
+        break;
+      case "shopify":
+        label = "Visual guide: Create Shopify custom app and copy Admin API token";
+        content = /* @__PURE__ */ jsxs(BrowserFrame, { url: "admin.shopify.com \u203A Settings \u203A Apps \u203A Develop apps", children: [
+          /* @__PURE__ */ jsx("rect", { x: "28", y: "74", width: "256", height: "162", rx: "9", fill: PANEL, stroke: ACCENT2, strokeWidth: "1.5" }),
+          /* @__PURE__ */ jsx("text", { x: "44", y: "104", fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Custom App Scopes" }),
+          /* @__PURE__ */ jsx("text", { x: "44", y: "130", fill: OK, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "\u2713 Themes (read & write)" }),
+          /* @__PURE__ */ jsx("text", { x: "44", y: "152", fill: OK, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "\u2713 Products (read & write)" }),
+          /* @__PURE__ */ jsx("text", { x: "44", y: "176", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Domain: store.myshopify.com" }),
+          /* @__PURE__ */ jsx(Badge, { x: "280", y: "76", n: "1" }),
+          /* @__PURE__ */ jsx("rect", { x: "308", y: "74", width: "264", height: "162", rx: "9", fill: PANEL, stroke: OK, strokeWidth: "1.4" }),
+          /* @__PURE__ */ jsx("text", { x: "324", y: "104", fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Install & Paste Token" }),
+          /* @__PURE__ */ jsx("rect", { x: "324", y: "122", width: "228", height: "34", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+          /* @__PURE__ */ jsx("text", { x: "336", y: "143", fill: INK, fontSize: "11", fontFamily: "ui-monospace, monospace", children: "shpat_\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022" }),
+          /* @__PURE__ */ jsx("text", { x: "324", y: "186", fill: OK, fontSize: "12", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Verified against store \u2713" }),
+          /* @__PURE__ */ jsx(Badge, { x: "568", y: "76", n: "2" })
+        ] });
+        break;
+      case "owner":
+        label = "Visual guide: Assign project owner so their OAuth connections carry the project";
+        content = /* @__PURE__ */ jsxs(BrowserFrame, { url: "ptechsolutions.net/portal/admin \u203A Setup \u203A People", children: [
+          /* @__PURE__ */ jsx("rect", { x: "38", y: "84", width: "212", height: "136", rx: "10", fill: PANEL, stroke: ACCENT2, strokeWidth: "1.6" }),
+          /* @__PURE__ */ jsx("text", { x: "56", y: "116", fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Client Account" }),
+          /* @__PURE__ */ jsx("text", { x: "56", y: "138", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Select the account owner" }),
+          /* @__PURE__ */ jsx("rect", { x: "56", y: "158", width: "152", height: "32", rx: "6", fill: ACCENT2 }),
+          /* @__PURE__ */ jsx("text", { x: "132", y: "179", textAnchor: "middle", fill: ON_ACCENT, fontSize: "12", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Make owner" }),
+          /* @__PURE__ */ jsx(Badge, { x: "246", y: "86", n: "1" }),
+          /* @__PURE__ */ jsx("line", { x1: "262", y1: "152", x2: "318", y2: "152", stroke: OK, strokeWidth: "2.4" }),
+          /* @__PURE__ */ jsx("polygon", { points: "318,146 330,152 318,158", fill: OK }),
+          /* @__PURE__ */ jsx("rect", { x: "336", y: "84", width: "226", height: "136", rx: "10", fill: PANEL, stroke: OK, strokeWidth: "1.4" }),
+          /* @__PURE__ */ jsx("text", { x: "354", y: "116", fill: OK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Owner\u2019s OAuth Keys \u2713" }),
+          /* @__PURE__ */ jsx("text", { x: "354", y: "142", fill: INK, fontSize: "12", fontFamily: "system-ui, sans-serif", children: "\u2022 GitHub App repos" }),
+          /* @__PURE__ */ jsx("text", { x: "354", y: "164", fill: INK, fontSize: "12", fontFamily: "system-ui, sans-serif", children: "\u2022 Cloudflare hosting" }),
+          /* @__PURE__ */ jsx("text", { x: "354", y: "190", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Never mixes client accounts" })
+        ] });
+        break;
+      case "ready":
+        label = "Visual guide: Project fully onboarded and ready for changes";
+        content = /* @__PURE__ */ jsx(BrowserFrame, { url: `ptechsolutions.net/portal \xB7 ${safeName}`, children: [
+          { x: 28, title: "Code", sub: "GitHub \u2713" },
+          { x: 168, title: "Accounts", sub: "Verified \u2713" },
+          { x: 308, title: "Builds", sub: "Preview \u2713" },
+          { x: 448, title: "Release", sub: "You approve \u2713" }
+        ].map((node, i) => /* @__PURE__ */ jsxs("g", { children: [
+          /* @__PURE__ */ jsx("rect", { x: node.x, y: "98", width: "122", height: "102", rx: "10", fill: OK, fillOpacity: "0.12", stroke: OK, strokeWidth: "1.6" }),
+          /* @__PURE__ */ jsx("text", { x: node.x + 61, y: "140", textAnchor: "middle", fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: node.title }),
+          /* @__PURE__ */ jsx("text", { x: node.x + 61, y: "166", textAnchor: "middle", fill: OK, fontSize: "12", fontWeight: "600", fontFamily: "system-ui, sans-serif", children: node.sub }),
+          i < 3 ? /* @__PURE__ */ jsx("line", { x1: node.x + 122, y1: "149", x2: node.x + 140, y2: "149", stroke: OK, strokeWidth: "2.4" }) : null
+        ] }, node.title)) });
+        break;
+      case "solutions":
+      default:
+        label = "Visual guide: Choose your project type to load the tailored onboarding steps";
+        content = /* @__PURE__ */ jsxs(BrowserFrame, { url: `ptechsolutions.net \xB7 ${safeName}`, children: [
+          [
+            { x: 28, y: 72, label: "Website", sub: "GitHub + Cloudflare" },
+            { x: 218, y: 72, label: "iOS app", sub: "ASC + Xcode Cloud" },
+            { x: 408, y: 72, label: "Shopify", sub: "Admin API + Preview" },
+            { x: 28, y: 164, label: "Android", sub: "Play Console + CI" },
+            { x: 218, y: 164, label: "Cross-platform", sub: "Expo EAS + Stores" },
+            { x: 408, y: 164, label: "Cloud / Server", sub: "AWS / GCP / Docker" }
+          ].map((card, i) => /* @__PURE__ */ jsxs("g", { children: [
+            /* @__PURE__ */ jsx("rect", { x: card.x, y: card.y, width: "164", height: "76", rx: "9", fill: PANEL, stroke: i === 1 ? ACCENT2 : BORDER, strokeWidth: i === 1 ? "1.6" : "1.1" }),
+            /* @__PURE__ */ jsx("text", { x: card.x + 16, y: card.y + 32, fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: card.label }),
+            /* @__PURE__ */ jsx("text", { x: card.x + 16, y: card.y + 54, fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: card.sub })
+          ] }, card.label)),
+          /* @__PURE__ */ jsx(Badge, { x: "378", y: "74", n: "1" })
+        ] });
+        break;
+    }
+    return /* @__PURE__ */ jsx("svg", { viewBox: "0 0 600 280", role: "img", "aria-label": label, className: "aw-onb__svg", children: content });
+  }
+
+  // packages/admin-ui/src/project-onboarding.jsx
+  var pathFor2 = (project) => `/admin/projects/${encodeURIComponent(project.id)}`;
+  var IDLE3 = { loaded: false, snap: null, error: null };
+  var onboardingStore = {
+    byProject: /* @__PURE__ */ new Map(),
+    listeners: /* @__PURE__ */ new Set(),
+    inflight: /* @__PURE__ */ new Set(),
+    subscribe(listener) {
+      this.listeners.add(listener);
+      return () => this.listeners.delete(listener);
+    },
+    snapshot(id) {
+      return this.byProject.get(String(id)) ?? IDLE3;
+    },
+    emit() {
+      for (const listener of this.listeners) listener();
+    },
+    set(id, snap) {
+      this.byProject.set(String(id), { loaded: true, snap, error: null });
+      this.emit();
+    },
+    async load(api, id) {
+      const key = String(id);
+      if (this.inflight.has(key)) return;
+      this.inflight.add(key);
+      try {
+        const snap = await api("GET", `/admin/projects/${encodeURIComponent(key)}/onboarding`);
+        this.byProject.set(key, { loaded: true, snap: snap ?? null, error: null });
+      } catch (error) {
+        const previous = this.byProject.get(key) ?? IDLE3;
+        this.byProject.set(key, { ...previous, loaded: true, error });
+      } finally {
+        this.inflight.delete(key);
+      }
+      this.emit();
+    }
+  };
+  var stepDot = (state) => state === "done" ? "ok" : state === "error" ? "bad" : state === "warning" || state === "active" ? "warn" : "muted";
+  var stepStateLabel = (state, required) => state === "done" ? "done" : state === "skipped" ? "skipped" : state === "error" ? "needs fix" : state === "warning" ? "almost there" : required ? "required" : "optional";
+  function ProjectOnboarding({ project, refresh }) {
+    const { api, data, notify, setModal: setModal2, reload } = useAdmin();
+    const id = String(project.id);
+    const subscribe = useCallback((listener) => onboardingStore.subscribe(listener), []);
+    const read = useCallback(() => onboardingStore.snapshot(id), [id]);
+    const storeState = useSyncExternalStore(subscribe, read, read);
+    const load = useCallback(() => void onboardingStore.load(api, id), [api, id]);
+    useEffect(() => {
+      load();
+      if (typeof window === "undefined") return void 0;
+      const onFocus = () => load();
+      window.addEventListener("focus", onFocus);
+      return () => window.removeEventListener("focus", onFocus);
+    }, [load]);
+    const snap = storeState.snap;
+    const [draft, setDraft] = useState("");
+    const [sending, setSending] = useState(false);
+    const [busyAction, setBusyAction] = useState(null);
+    const [enteringIntegration, setEnteringIntegration] = useState(null);
+    const [creatingXc, setCreatingXc] = useState(false);
+    const chatEndRef = useRef(null);
+    const catalog = data?.catalog;
+    const solutionsCatalog = catalog?.solutions?.length ? catalog.solutions : SOLUTION_CATALOG;
+    const integrationsCatalog = catalog?.integrations?.length ? catalog.integrations : INTEGRATION_CATALOG;
+    const integrationById = new Map(integrationsCatalog.map((i) => [i.id, i]));
+    useEffect(() => {
+      chatEndRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+    }, [snap?.messages?.length]);
+    if (!snap) {
+      if (storeState.error) {
+        return /* @__PURE__ */ jsx("section", { className: "aw-project__section aw-onb", children: /* @__PURE__ */ jsx(ErrorNote, { error: storeState.error, onRetry: load }) });
+      }
+      return null;
+    }
+    const activeStep = snap.steps.find((s) => s.id === snap.activeStepId) ?? snap.steps[0];
+    const activeIndex = Math.max(0, snap.steps.findIndex((s) => s.id === activeStep?.id));
+    const collapsed = snap.state.dismissed;
+    const patchState = async (patch) => {
+      try {
+        const next = await api("PATCH", `${pathFor2(project)}/onboarding`, patch);
+        if (next) onboardingStore.set(id, next);
+      } catch (error) {
+        notify(errorText(error), "error");
+      }
+    };
+    const selectStep = (stepId) => {
+      void patchState({ currentStep: stepId, dismissed: false });
+    };
+    const sendChat = async (text) => {
+      const body = String(text ?? draft).trim();
+      if (!body || sending) return;
+      setSending(true);
+      setDraft("");
+      try {
+        const out = await api("POST", `${pathFor2(project)}/onboarding/chat`, {
+          message: body,
+          stepId: activeStep?.id
+        });
+        if (out?.onboarding) onboardingStore.set(id, out.onboarding);
+        else load();
+        void refresh?.();
+      } catch (error) {
+        setDraft(body);
+        notify(errorText(error), "error");
+      } finally {
+        setSending(false);
+      }
+    };
+    const verifyIntegration = async (integrationId) => {
+      if (busyAction) return;
+      setBusyAction(`verify:${integrationId}`);
+      try {
+        const out = await api("POST", `${pathFor2(project)}/integrations/${encodeURIComponent(integrationId)}/verify`);
+        notify(out?.ok ? `Verified: ${out.detail ?? "ok"}` : `Check failed: ${out?.error ?? "verification failed"}`, out?.ok ? "ok" : "error");
+        load();
+        void refresh?.();
+      } catch (error) {
+        notify(errorText(error), "error");
+      } finally {
+        setBusyAction(null);
+      }
+    };
+    const saveSolutions = async (nextSolutions) => {
+      if (busyAction) return;
+      setBusyAction("solutions");
+      try {
+        await api("PUT", `${pathFor2(project)}/solutions`, { solutions: nextSolutions });
+        notify("Project type updated.");
+        load();
+        void refresh?.();
+        void reload?.();
+      } catch (error) {
+        notify(errorText(error), "error");
+      } finally {
+        setBusyAction(null);
+      }
+    };
+    const draftCiTask = async (provider) => {
+      if (busyAction) return;
+      setBusyAction(`ci:${provider}`);
+      const title = provider === "eas" ? `Set up Expo EAS automated builds for ${project.name}` : `Set up GitHub Actions CI/CD for ${project.name}`;
+      const brief = provider === "eas" ? `Configure eas.json and a GitHub Actions workflow for automated Expo EAS builds on ${project.name}.` : `Inspect ${project.name} and add .github/workflows/ci-release.yml for automated build checks on PRs and release/TestFlight builds on main.`;
+      try {
+        const res = await api("POST", "/admin/work", { projectId: project.id, title, brief, approve: false, source: "dsh" });
+        notify(`Drafted task #${res?.id ?? ""} to set up ${provider === "eas" ? "Expo EAS" : "GitHub Actions"}.`);
+        void reload?.();
+      } catch (error) {
+        notify(errorText(error), "error");
+      } finally {
+        setBusyAction(null);
+      }
+    };
+    const copyClientGuideLink = async () => {
+      try {
+        await navigator.clipboard.writeText(snap.links.onboarding);
+        notify("Client onboarding guide link copied.");
+      } catch {
+        notify("Could not copy link.", "error");
+      }
+    };
+    if (collapsed) {
+      return /* @__PURE__ */ jsx("section", { className: "aw-project__section aw-onb aw-onb--bar", children: /* @__PURE__ */ jsxs("div", { className: "aw-onb__bar", children: [
+        /* @__PURE__ */ jsx(Dot, { state: snap.progress.ready ? "ok" : "warn" }),
+        /* @__PURE__ */ jsx("strong", { children: "Onboarding guide" }),
+        /* @__PURE__ */ jsx("span", { className: "aw-muted", children: snap.progress.ready ? `Ready \xB7 ${snap.progress.done}/${snap.progress.total} steps complete (${snap.progress.percent}%)` : `${snap.progress.done}/${snap.progress.total} steps complete (${snap.progress.percent}%)` }),
+        /* @__PURE__ */ jsxs("div", { className: "aw-onb__baract", children: [
+          /* @__PURE__ */ jsx(Button, { size: "sm", onClick: () => void patchState({ dismissed: false }), children: "Open guide" }),
+          /* @__PURE__ */ jsx(Button, { size: "sm", onClick: () => void copyClientGuideLink(), children: "Copy client link" })
+        ] })
+      ] }) });
+    }
+    const activeEntry = activeStep?.integrationId ? integrationById.get(activeStep.integrationId) : null;
+    return /* @__PURE__ */ jsxs("section", { className: "aw-project__section aw-onb", "aria-label": "Project onboarding guide", children: [
+      /* @__PURE__ */ jsxs("div", { className: "aw-onb__head", children: [
+        /* @__PURE__ */ jsxs("div", { className: "aw-onb__title", children: [
+          /* @__PURE__ */ jsx(Dot, { state: snap.progress.ready ? "ok" : "warn" }),
+          /* @__PURE__ */ jsx("h3", { children: "Onboarding guide" }),
+          /* @__PURE__ */ jsx(Tag, { tone: snap.progress.ready ? void 0 : "dash", children: snap.progress.ready ? "ready" : `${snap.progress.percent}% complete` }),
+          /* @__PURE__ */ jsxs("span", { className: "aw-muted", children: [
+            snap.progress.done,
+            " of ",
+            snap.progress.total,
+            " steps \xB7 saves automatically"
+          ] })
+        ] }),
+        /* @__PURE__ */ jsxs("div", { className: "aw-onb__headact", children: [
+          /* @__PURE__ */ jsx(Button, { size: "sm", onClick: () => void copyClientGuideLink(), children: "Copy client onboarding link" }),
+          /* @__PURE__ */ jsx(Button, { size: "sm", onClick: load, children: "Refresh" }),
+          /* @__PURE__ */ jsx(Button, { size: "sm", onClick: () => void patchState({ dismissed: true }), children: "Collapse" })
+        ] })
+      ] }),
+      /* @__PURE__ */ jsx("div", { className: "aw-onb__meter", role: "progressbar", "aria-valuenow": snap.progress.percent, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "Onboarding progress", children: /* @__PURE__ */ jsx("span", { className: "aw-onb__meterfill", style: { width: `${snap.progress.percent}%` } }) }),
+      /* @__PURE__ */ jsx("ol", { className: "aw-onb__rail", children: snap.steps.map((step, idx) => {
+        const isCurrent = step.id === activeStep?.id;
+        return /* @__PURE__ */ jsx("li", { children: /* @__PURE__ */ jsxs(
+          "button",
+          {
+            type: "button",
+            className: `aw-onb__stepbtn${isCurrent ? " is-current" : ""}${step.state === "done" ? " is-done" : ""}`,
+            "aria-current": isCurrent ? "step" : void 0,
+            onClick: () => selectStep(step.id),
+            children: [
+              /* @__PURE__ */ jsx("span", { className: "aw-onb__stepnum", children: step.state === "done" ? "\u2713" : idx + 1 }),
+              /* @__PURE__ */ jsx("span", { className: "aw-onb__steplabel", children: step.title }),
+              /* @__PURE__ */ jsx(Dot, { state: stepDot(step.state) })
+            ]
+          }
+        ) }, step.id);
+      }) }),
+      /* @__PURE__ */ jsxs("div", { className: "aw-onb__grid", children: [
+        /* @__PURE__ */ jsxs("div", { className: "aw-onb__spotlight", children: [
+          /* @__PURE__ */ jsxs("div", { className: "aw-onb__stephead", children: [
+            /* @__PURE__ */ jsxs("div", { children: [
+              /* @__PURE__ */ jsx("h4", { children: activeStep.title }),
+              /* @__PURE__ */ jsx("p", { className: "aw-muted", children: activeStep.summary })
+            ] }),
+            /* @__PURE__ */ jsx(Tag, { tone: activeStep.state === "done" ? void 0 : "dash", children: stepStateLabel(activeStep.state, activeStep.required) })
+          ] }),
+          /* @__PURE__ */ jsx("div", { className: "aw-onb__visual", children: /* @__PURE__ */ jsx(OnboardingVisual, { visual: activeStep.visual, projectName: project.name }) }),
+          /* @__PURE__ */ jsx("p", { className: activeStep.state === "error" ? "aw-psol__err" : "aw-onb__detail", children: activeStep.detail }),
+          activeStep.steps?.length ? /* @__PURE__ */ jsx("ol", { className: "aw-onb__howto", children: activeStep.steps.map((line, i) => /* @__PURE__ */ jsx("li", { children: line }, i)) }) : null,
+          activeStep.kind === "solutions" ? /* @__PURE__ */ jsx("div", { className: "aw-onb__inline", children: /* @__PURE__ */ jsx(
+            Chips,
+            {
+              value: snap.solutions,
+              options: solutionsCatalog.map((s) => ({ value: s.id, label: s.label, hint: s.summary })),
+              onChange: (next) => void saveSolutions(next),
+              disabled: busyAction === "solutions"
+            }
+          ) }) : null,
+          /* @__PURE__ */ jsxs("div", { className: "aw-onb__actions", children: [
+            activeStep.kind === "github" ? /* @__PURE__ */ jsx(
+              Button,
+              {
+                size: "sm",
+                kind: activeStep.state === "done" ? "default" : "primary",
+                onClick: () => setModal2({
+                  kind: "custom",
+                  render: (close) => /* @__PURE__ */ jsx(RepoModal, { project, onClose: () => {
+                    close();
+                    load();
+                    void refresh?.();
+                  } })
+                }),
+                children: activeStep.state === "done" ? "Manage repository" : "Connect GitHub repository"
+              }
+            ) : null,
+            activeStep.kind === "integration" && activeEntry ? /* @__PURE__ */ jsxs(Fragment2, { children: [
+              /* @__PURE__ */ jsx(Button, { size: "sm", kind: activeStep.state === "done" ? "default" : "primary", onClick: () => setEnteringIntegration(activeEntry), children: activeStep.state === "done" ? "Update values" : "Connect values (.p8 / key)" }),
+              /* @__PURE__ */ jsx(Button, { size: "sm", disabled: busyAction === `verify:${activeEntry.id}`, onClick: () => void verifyIntegration(activeEntry.id), children: busyAction === `verify:${activeEntry.id}` ? "Verifying\u2026" : "Verify now" }),
+              /* @__PURE__ */ jsx(
+                "button",
+                {
+                  type: "button",
+                  className: "aw-link aw-psol__copy",
+                  onClick: () => {
+                    navigator.clipboard?.writeText(clientStepsText(project, activeEntry)).then(
+                      () => notify(`${activeEntry.label} client steps copied.`),
+                      () => notify("Could not copy steps.", "error")
+                    );
+                  },
+                  children: "Copy client steps"
+                }
+              )
+            ] }) : null,
+            activeStep.kind === "pipelines" ? /* @__PURE__ */ jsxs(Fragment2, { children: [
+              snap.pipelines?.xcodeCloud?.linked ? /* @__PURE__ */ jsx(Button, { size: "sm", kind: "primary", onClick: () => setCreatingXc(true), children: "Create TestFlight workflow" }) : null,
+              snap.pipelines?.githubConnected ? /* @__PURE__ */ jsx(Button, { size: "sm", kind: snap.pipelines?.xcodeCloud?.linked ? "default" : "primary", disabled: busyAction === "ci:github-actions", onClick: () => void draftCiTask("github-actions"), children: busyAction === "ci:github-actions" ? "Drafting\u2026" : "Set up GitHub Actions" }) : null,
+              snap.solutions.includes("mobile-cross") && snap.pipelines?.githubConnected ? /* @__PURE__ */ jsx(Button, { size: "sm", disabled: busyAction === "ci:eas", onClick: () => void draftCiTask("eas"), children: busyAction === "ci:eas" ? "Drafting\u2026" : "Set up Expo EAS" }) : null
+            ] }) : null,
+            activeStep.deepLink ? /* @__PURE__ */ jsxs("a", { className: "aw-link aw-psol__copy", href: activeStep.deepLink, target: "_blank", rel: "noreferrer", children: [
+              activeStep.deepLinkLabel ?? "Open external page",
+              " \u2197"
+            ] }) : null,
+            activeStep.canSkip && activeStep.state !== "done" ? activeStep.state === "skipped" ? /* @__PURE__ */ jsx(Button, { size: "sm", onClick: () => void patchState({ unskipStep: activeStep.id }), children: "Unskip step" }) : /* @__PURE__ */ jsx(Button, { size: "sm", onClick: () => void patchState({ skipStep: activeStep.id }), children: "Skip for now" }) : null
+          ] }),
+          /* @__PURE__ */ jsxs("div", { className: "aw-onb__pager", children: [
+            /* @__PURE__ */ jsx(Button, { size: "sm", disabled: activeIndex <= 0, onClick: () => selectStep(snap.steps[activeIndex - 1].id), children: "\u2190 Previous" }),
+            /* @__PURE__ */ jsxs("span", { className: "aw-muted", children: [
+              "Step ",
+              activeIndex + 1,
+              " of ",
+              snap.steps.length
+            ] }),
+            /* @__PURE__ */ jsx(Button, { size: "sm", disabled: activeIndex >= snap.steps.length - 1, onClick: () => selectStep(snap.steps[activeIndex + 1].id), children: "Next \u2192" })
+          ] })
+        ] }),
+        /* @__PURE__ */ jsxs("div", { className: "aw-onb__chat", children: [
+          /* @__PURE__ */ jsxs("div", { className: "aw-onb__chathead", children: [
+            /* @__PURE__ */ jsxs("div", { className: "aw-onb__chattitle", children: [
+              /* @__PURE__ */ jsx(Dot, { state: "ok" }),
+              /* @__PURE__ */ jsx("strong", { children: "Dedicated onboarding agent" })
+            ] }),
+            snap.messages.length > 0 ? /* @__PURE__ */ jsx("button", { type: "button", className: "aw-link aw-psol__copy", onClick: () => void patchState({ resetChat: true }), children: "Reset chat" }) : null
+          ] }),
+          /* @__PURE__ */ jsxs("div", { className: "aw-onb__feed", role: "log", "aria-live": "polite", children: [
+            snap.messages.length === 0 ? /* @__PURE__ */ jsxs("div", { className: "aw-onb__welcome", children: [
+              /* @__PURE__ */ jsxs("p", { children: [
+                "I\u2019m watching ",
+                /* @__PURE__ */ jsx("strong", { children: project.name }),
+                "\u2019s setup live. Ask me where to click, what key type to pick, or tell me to verify your connections and create your build workflow."
+              ] }),
+              activeStep.quickQuestions?.length ? /* @__PURE__ */ jsx("div", { className: "aw-onb__chips", children: activeStep.quickQuestions.map((q) => /* @__PURE__ */ jsx("button", { type: "button", className: "aw-onb__qchip", disabled: sending, onClick: () => void sendChat(q), children: q }, q)) }) : null
+            ] }) : snap.messages.map((m) => /* @__PURE__ */ jsxs("div", { className: `aw-onb__msg aw-onb__msg--${m.role}`, children: [
+              /* @__PURE__ */ jsx("div", { className: "aw-onb__msgmeta", children: /* @__PURE__ */ jsx("span", { children: m.role === "user" ? m.authorName || "You" : "Onboarding guide" }) }),
+              /* @__PURE__ */ jsx("p", { className: "aw-onb__msgbody", children: m.body }),
+              m.actions?.length ? /* @__PURE__ */ jsx("div", { className: "aw-onb__msgactions", children: m.actions.map((act, i) => /* @__PURE__ */ jsxs(Tag, { tone: act.ok ? void 0 : "dash", children: [
+                act.ok ? "\u2713 " : "! ",
+                act.label
+              ] }, `${act.tool}-${i}`)) }) : null,
+              m.suggestedStep && m.suggestedStep !== activeStep?.id ? /* @__PURE__ */ jsxs("button", { type: "button", className: "aw-link aw-psol__copy", onClick: () => selectStep(m.suggestedStep), children: [
+                "Jump to ",
+                snap.steps.find((s) => s.id === m.suggestedStep)?.title ?? m.suggestedStep,
+                " \u2192"
+              ] }) : null
+            ] }, m.id)),
+            /* @__PURE__ */ jsx("div", { ref: chatEndRef })
+          ] }),
+          snap.messages.length > 0 && activeStep.quickQuestions?.length ? /* @__PURE__ */ jsx("div", { className: "aw-onb__chips aw-onb__chips--compact", children: activeStep.quickQuestions.slice(0, 2).map((q) => /* @__PURE__ */ jsx("button", { type: "button", className: "aw-onb__qchip", disabled: sending, onClick: () => void sendChat(q), children: q }, q)) }) : null,
+          /* @__PURE__ */ jsxs(
+            "form",
+            {
+              className: "aw-onb__composer",
+              onSubmit: (e) => {
+                e.preventDefault();
+                void sendChat(draft);
+              },
+              children: [
+                /* @__PURE__ */ jsx(
+                  "input",
+                  {
+                    type: "text",
+                    value: draft,
+                    disabled: sending,
+                    placeholder: `Ask about \u201C${activeStep.title}\u201D or say \u201Cverify now\u201D\u2026`,
+                    onChange: (e) => setDraft(e.target.value)
+                  }
+                ),
+                /* @__PURE__ */ jsx(Button, { size: "sm", kind: "primary", type: "submit", disabled: sending || !draft.trim(), children: sending ? "Thinking\u2026" : "Send" })
+              ]
+            }
+          )
+        ] })
+      ] }),
+      enteringIntegration ? /* @__PURE__ */ jsx(
+        IntegrationFieldsModal,
+        {
+          project,
+          entry: enteringIntegration,
+          onClose: () => setEnteringIntegration(null),
+          onSaved: () => {
+            load();
+            void refresh?.();
+          }
+        }
+      ) : null,
+      creatingXc && snap.pipelines ? /* @__PURE__ */ jsx(
+        XcodeCloudWorkflowModal,
+        {
+          project,
+          pipelines: snap.pipelines,
+          onClose: () => setCreatingXc(false),
+          onCreated: () => {
+            setCreatingXc(false);
+            load();
+            void refresh?.();
+          }
+        }
+      ) : null
+    ] });
   }
 
   // packages/admin-ui/src/project-model.js
@@ -17677,7 +18357,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
 
   // packages/admin-ui/src/project.jsx
   var errorText2 = (error) => error?.message || String(error || "Request failed");
-  var pathFor2 = (project) => `/admin/projects/${encodeURIComponent(project.id)}`;
+  var pathFor3 = (project) => `/admin/projects/${encodeURIComponent(project.id)}`;
   var TABS = ["Overview", "Work", "Setup"];
   var TAB_ALIASES = { Solutions: "Setup", Resources: "Setup", People: "Setup", "Activity & review": "Work" };
   var TABS_KEY = "aw-project-tab-v1";
@@ -17902,7 +18582,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     );
     const deploySiteId = sites.find((site) => site?.state === "ready" && site?.id)?.id ?? null;
     const loadDeploys = useCallback(
-      () => deploySiteId ? api("GET", `${pathFor2(project)}/site/deploys?siteId=${encodeURIComponent(deploySiteId)}`) : Promise.resolve(null),
+      () => deploySiteId ? api("GET", `${pathFor3(project)}/site/deploys?siteId=${encodeURIComponent(deploySiteId)}`) : Promise.resolve(null),
       [api, project.id, deploySiteId]
     );
     const [deployState, refreshDeploys] = useProjectResource(loadDeploys);
@@ -17997,7 +18677,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
       event.preventDefault();
       if (!payload) return;
       void write(async () => {
-        const result = await api("PATCH", pathFor2(project), { brief: payload });
+        const result = await api("PATCH", pathFor3(project), { brief: payload });
         setSaved(result.project?.brief ?? payload);
         setEditing(false);
         void refresh();
@@ -18085,6 +18765,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
   }
   function Setup({ project, refresh, host }) {
     return /* @__PURE__ */ jsxs(Fragment2, { children: [
+      /* @__PURE__ */ jsx(ProjectOnboarding, { project, refresh }),
       /* @__PURE__ */ jsx("section", { className: "aw-project__section", children: /* @__PURE__ */ jsx(ProjectSolutions, { project }) }),
       /* @__PURE__ */ jsx(Guardrails, { project, refresh }),
       /* @__PURE__ */ jsx(WatchmenDigest, { project, refresh }),
@@ -18111,7 +18792,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     const save = () => {
       if (!capValid) return;
       void write(async () => {
-        await api("PATCH", pathFor2(project), {
+        await api("PATCH", pathFor3(project), {
           houseRules: lines(rules),
           protectedAreas: lines(areas).map((line) => {
             const [path, ...rest] = line.split(" \u2014 ");
@@ -18185,7 +18866,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     const save = () => {
       if (!capValid) return;
       void write(async () => {
-        await api("PATCH", pathFor2(project), {
+        await api("PATCH", pathFor3(project), {
           watchmen: { enabled: enabled2, reliability, conversion, operations, dailyCap: capNumber },
           digestEnabled
         });
@@ -18193,12 +18874,12 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
       }, "Watchmen & digest saved.");
     };
     const runNow = () => void write(async () => {
-      const result = await api("POST", `${pathFor2(project)}/watchmen/run`);
+      const result = await api("POST", `${pathFor3(project)}/watchmen/run`);
       setRunNote(watchmenRunText(result?.result ?? null));
       void refresh();
     });
     const previewDigest = () => void write(async () => {
-      const result = await api("GET", `${pathFor2(project)}/digest`);
+      const result = await api("GET", `${pathFor3(project)}/digest`);
       setDigest(result?.digest ?? null);
     });
     const sendDigest = () => ask({
@@ -18206,7 +18887,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
       text: "The Friday executive digest goes to its recipients immediately, outside the usual Friday cadence.",
       confirm: "Send digest",
       run: () => write(async () => {
-        await api("POST", `${pathFor2(project)}/digest/send`, {});
+        await api("POST", `${pathFor3(project)}/digest/send`, {});
         void refresh();
       }, "Digest sent.")
     });
@@ -18299,8 +18980,8 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
       project.repo_error ? /* @__PURE__ */ jsx("p", { role: "alert", className: "aw-project__error", children: project.repo_error }) : null,
       project.repoStatus?.label ? /* @__PURE__ */ jsx("p", { className: "aw-muted", children: project.repoStatus.label }) : null,
       !project.repo ? /* @__PURE__ */ jsxs("div", { className: "aw-project__actions", children: [
-        /* @__PURE__ */ jsx(Button, { size: "sm", disabled: state.busy, onClick: () => mutate(() => api("POST", `${pathFor2(project)}/repo/create`, {}), "Repository creation requested."), children: "Create repository" }),
-        project.githubInstallationId ? /* @__PURE__ */ jsxs(Button, { size: "sm", disabled: state.busy, onClick: () => mutate(() => api("POST", `${pathFor2(project)}/repo/github`, {}), "GitHub repository creation requested."), children: [
+        /* @__PURE__ */ jsx(Button, { size: "sm", disabled: state.busy, onClick: () => mutate(() => api("POST", `${pathFor3(project)}/repo/create`, {}), "Repository creation requested."), children: "Create repository" }),
+        project.githubInstallationId ? /* @__PURE__ */ jsxs(Button, { size: "sm", disabled: state.busy, onClick: () => mutate(() => api("POST", `${pathFor3(project)}/repo/github`, {}), "GitHub repository creation requested."), children: [
           "Create in @",
           project.githubAccount || "connected GitHub"
         ] }) : null
@@ -18368,7 +19049,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
         /* @__PURE__ */ jsxs("div", { className: "aw-row-h", children: [
           /* @__PURE__ */ jsx("h3", { children: "Hosted destinations" }),
           /* @__PURE__ */ jsx("span", { className: "aw-toolbar__fill" }),
-          /* @__PURE__ */ jsx(Button, { size: "sm", disabled: state.busy, onClick: () => mutate(() => api("POST", `${pathFor2(project)}/site`, {}), "Hosting setup requested."), children: project.sites?.length ? "Add a site" : "Set up hosting" })
+          /* @__PURE__ */ jsx(Button, { size: "sm", disabled: state.busy, onClick: () => mutate(() => api("POST", `${pathFor3(project)}/site`, {}), "Hosting setup requested."), children: project.sites?.length ? "Add a site" : "Set up hosting" })
         ] }),
         /* @__PURE__ */ jsx("p", { className: "aw-muted", children: "Rebuild changes preview only. Publishing replaces the live site with preview; the publish action asks you to confirm the destination." }),
         /* @__PURE__ */ jsx(SitePanel, { project }),
@@ -18589,7 +19270,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
   }
   function DeployHistory({ project, site, refresh }) {
     const { api, ask } = useAdmin();
-    const load = useCallback(() => api("GET", `${pathFor2(project)}/site/deploys?siteId=${encodeURIComponent(site.id)}`), [api, project.id, site.id]);
+    const load = useCallback(() => api("GET", `${pathFor3(project)}/site/deploys?siteId=${encodeURIComponent(site.id)}`), [api, project.id, site.id]);
     const [state, refreshDeploys] = useProjectResource(load);
     const [writeState, write] = useWrite();
     return /* @__PURE__ */ jsxs("details", { children: [
@@ -18615,7 +19296,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
               text: `Replace ${site.productionUrl || site.name || project.name} with recorded deploy ${deploy.id}. This changes what visitors see.`,
               confirm: "Roll back",
               run: () => write(async () => {
-                await api("POST", `${pathFor2(project)}/site/rollback`, { deployId: deploy.id, siteId: site.id });
+                await api("POST", `${pathFor3(project)}/site/rollback`, { deployId: deploy.id, siteId: site.id });
                 void refresh();
                 void refreshDeploys();
               }, "Production rolled back.")
@@ -18664,7 +19345,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     const extract = () => {
       if (!transcript.trim() || state.busy) return;
       void write(async () => {
-        const result = await api("POST", `${pathFor2(project)}/transcript`, { transcript, ...title.trim() ? { title: title.trim() } : {} });
+        const result = await api("POST", `${pathFor3(project)}/transcript`, { transcript, ...title.trim() ? { title: title.trim() } : {} });
         const count = result?.created ?? result?.extracted ?? (Array.isArray(result?.tickets) ? result.tickets.length : result?.count);
         setExtracted(typeof count === "number" ? count : null);
         setTranscript("");
@@ -18801,7 +19482,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
   function PeopleTable({ project, recipients, clients, memberships, ownerUserId, canManage, canSetOwner, onPeopleChanged, onRemoveDeveloper, busy }) {
     const { api, act, ask, open } = useAdmin();
     const setMemberRole = (row, role) => void act(
-      () => api("PATCH", `${pathFor2(project)}/memberships/${encodeURIComponent(row.userId)}`, { role }),
+      () => api("PATCH", `${pathFor3(project)}/memberships/${encodeURIComponent(row.userId)}`, { role }),
       `${row.email} is now ${role === "approver" ? "an approver" : "a reporter"} on ${project.name}.`
     ).then(onPeopleChanged).catch(() => void 0);
     const byKey = /* @__PURE__ */ new Map();
@@ -18837,7 +19518,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
       title: `Make ${row.client.email} the owner of ${project.name}?`,
       text: "Their own Cloudflare and GitHub connections will be used for this project\u2019s deploys and repo access. The previous owner stops providing them.",
       confirm: "Make owner",
-      run: () => act(() => api("PATCH", pathFor2(project), { ownerUserId: row.client.id }), `${row.client.email} now owns ${project.name}; its deploys use their connections.`).then(onPeopleChanged).catch(() => void 0)
+      run: () => act(() => api("PATCH", pathFor3(project), { ownerUserId: row.client.id }), `${row.client.email} now owns ${project.name}; its deploys use their connections.`).then(onPeopleChanged).catch(() => void 0)
     });
     const removeClient = (row) => ask({
       title: `Remove ${row.client.email} from ${project.name}?`,
@@ -18941,9 +19622,9 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
   }
   function People({ project, refresh }) {
     const { api, data, ask, setModal: setModal2 } = useAdmin();
-    const load = useCallback(() => api("GET", `${pathFor2(project)}/memberships`), [api, project.id]);
+    const load = useCallback(() => api("GET", `${pathFor3(project)}/memberships`), [api, project.id]);
     const [state, refreshPeople] = useProjectResource(load);
-    const loadRecipients = useCallback(() => api("GET", `${pathFor2(project)}/recipients`), [api, project.id]);
+    const loadRecipients = useCallback(() => api("GET", `${pathFor3(project)}/recipients`), [api, project.id]);
     const [recipients, refreshRecipients] = useProjectResource(loadRecipients);
     const [email, setEmail] = useState("");
     const [writeState, write] = useWrite();
@@ -18961,7 +19642,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
       event.preventDefault();
       if (!email.trim() || !admin) return;
       void write(async () => {
-        await api("POST", `${pathFor2(project)}/memberships`, { email: email.trim() });
+        await api("POST", `${pathFor3(project)}/memberships`, { email: email.trim() });
         setEmail("");
         void peopleChanged();
       }, "Trusted project access granted.");
@@ -18973,7 +19654,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
         confirm: "Remove access",
         danger: true,
         run: () => write(async () => {
-          await api("DELETE", `${pathFor2(project)}/memberships/${encodeURIComponent(person.userId)}`);
+          await api("DELETE", `${pathFor3(project)}/memberships/${encodeURIComponent(person.userId)}`);
           void peopleChanged();
         }, "Trusted access removed.")
       });
@@ -19250,7 +19931,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     ] });
   }
   function SecretManager({ project, api, ask }) {
-    const load = useCallback(() => api("GET", `${pathFor2(project)}/secrets`), [api, project.id]);
+    const load = useCallback(() => api("GET", `${pathFor3(project)}/secrets`), [api, project.id]);
     const [state, refresh] = useProjectResource(load);
     const [name, setName] = useState("");
     const [value, setValue] = useState("");
@@ -19273,7 +19954,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
       event.preventDefault();
       if (!name.trim() || !value) return;
       void write(async () => {
-        await api("PUT", `${pathFor2(project)}/secrets/${encodeURIComponent(name.trim())}`, { value });
+        await api("PUT", `${pathFor3(project)}/secrets/${encodeURIComponent(name.trim())}`, { value });
         setValue("");
         setName("");
         hide();
@@ -19291,7 +19972,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
             disabled: writeState.busy,
             onClick: () => void write(async () => {
               hide();
-              const result = await api("POST", `${pathFor2(project)}/secrets/${encodeURIComponent(secret.name)}/reveal`, {});
+              const result = await api("POST", `${pathFor3(project)}/secrets/${encodeURIComponent(secret.name)}/reveal`, {});
               if (!alive.current) return;
               setRevealed({ name: secret.name, value: result.value });
               timer.current = setTimeout(() => setRevealed(null), 3e4);
@@ -19311,7 +19992,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
               confirm: "Delete secret",
               danger: true,
               run: () => write(async () => {
-                await api("DELETE", `${pathFor2(project)}/secrets/${encodeURIComponent(secret.name)}`);
+                await api("DELETE", `${pathFor3(project)}/secrets/${encodeURIComponent(secret.name)}`);
                 hide();
                 void refresh();
               }, "Secret deleted.")

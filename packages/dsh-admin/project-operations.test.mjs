@@ -31,3 +31,9 @@ test('pipelines operations map to the same build-pipeline routes as the Setup ta
   {method:'POST',path:'/admin/projects/shipfit/pipelines/xcode-cloud/workflow',body:{branch:'main',scheme:'ShipFit',containerFilePath:'ShipFit.xcodeproj',testFlight:true}},
  );
 });
+test('onboarding operations map to the live guide & agent endpoints',()=>{
+ assert.deepEqual(projectOperationRequest('onboarding.read',{projectId:'shipfit'}),{method:'GET',path:'/admin/projects/shipfit/onboarding'});
+ assert.deepEqual(projectOperationRequest('onboarding.update',{projectId:'shipfit',currentStep:'pipelines',skipStep:'pipelines',dismissed:false}),{method:'PATCH',path:'/admin/projects/shipfit/onboarding',body:{currentStep:'pipelines',skipStep:'pipelines',dismissed:false}});
+ assert.deepEqual(projectOperationRequest('onboarding.chat',{projectId:'shipfit',message:'Verify ASC',stepId:'integration:app-store-connect'}),{method:'POST',path:'/admin/projects/shipfit/onboarding/chat',body:{message:'Verify ASC',stepId:'integration:app-store-connect'}});
+ assert.throws(()=>projectOperationRequest('onboarding.chat',{projectId:'shipfit',message:'   '}),/message_required/);
+});

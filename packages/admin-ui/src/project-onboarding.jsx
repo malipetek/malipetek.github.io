@@ -1,0 +1,506 @@
+/*
+ * Project Onboarding Studio (Admin Setup tab).
+ *
+ * Combines a deterministic, solution-aware step checklist + illustrated SVG
+ * screen guides + inline actions (Connect values with .p8 drop, Verify, Create
+ * Xcode Cloud workflow, GitHub Actions draft, Copy client onboarding link)
+ * right beside the persistent Dedicated Onboarding Agent chat.
+ */
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useAdmin } from './store.js';
+import { INTEGRATION_CATALOG, SOLUTION_CATALOG } from './solutions.js';
+import { errorText } from './format.js';
+import { Button, Chips, Dot, ErrorNote, Tag } from './ui.jsx';
+import { IntegrationFieldsModal, XcodeCloudWorkflowModal, clientStepsText } from './project-solutions.jsx';
+import { RepoModal } from './fleet.jsx';
+import { OnboardingVisual } from './onboarding-visuals.jsx';
+
+const pathFor = (project) => `/admin/projects/${encodeURIComponent(project.id)}`;
+
+const IDLE = { loaded: false, snap: null, error: null };
+const onboardingStore = {
+  byProject: new Map(),
+  listeners: new Set(),
+  inflight: new Set(),
+  subscribe(listener) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  },
+  snapshot(id) {
+    return this.byProject.get(String(id)) ?? IDLE;
+  },
+  emit() {
+    for (const listener of this.listeners) listener();
+  },
+  set(id, snap) {
+    this.byProject.set(String(id), { loaded: true, snap, error: null });
+    this.emit();
+  },
+  async load(api, id) {
+    const key = String(id);
+    if (this.inflight.has(key)) return;
+    this.inflight.add(key);
+    try {
+      const snap = await api('GET', `/admin/projects/${encodeURIComponent(key)}/onboarding`);
+      this.byProject.set(key, { loaded: true, snap: snap ?? null, error: null });
+    } catch (error) {
+      const previous = this.byProject.get(key) ?? IDLE;
+      this.byProject.set(key, { ...previous, loaded: true, error });
+    } finally {
+      this.inflight.delete(key);
+    }
+    this.emit();
+  },
+};
+
+export const __onboardingStore = onboardingStore;
+
+const stepDot = (state) =>
+  state === 'done' ? 'ok'
+    : state === 'error' ? 'bad'
+      : state === 'warning' || state === 'active' ? 'warn'
+        : 'muted';
+
+const stepStateLabel = (state, required) =>
+  state === 'done' ? 'done'
+    : state === 'skipped' ? 'skipped'
+      : state === 'error' ? 'needs fix'
+        : state === 'warning' ? 'almost there'
+          : required ? 'required' : 'optional';
+
+export function ProjectOnboarding({ project, refresh }) {
+  const { api, data, notify, setModal, reload } = useAdmin();
+  const id = String(project.id);
+  const subscribe = useCallback((listener) => onboardingStore.subscribe(listener), []);
+  const read = useCallback(() => onboardingStore.snapshot(id), [id]);
+  const storeState = useSyncExternalStore(subscribe, read, read);
+  const load = useCallback(() => void onboardingStore.load(api, id), [api, id]);
+
+  useEffect(() => {
+    load();
+    if (typeof window === 'undefined') return undefined;
+    const onFocus = () => load();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [load]);
+
+  const snap = storeState.snap;
+  const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
+  const [busyAction, setBusyAction] = useState(null);
+  const [enteringIntegration, setEnteringIntegration] = useState(null);
+  const [creatingXc, setCreatingXc] = useState(false);
+  const chatEndRef = useRef(null);
+
+  const catalog = data?.catalog;
+  const solutionsCatalog = catalog?.solutions?.length ? catalog.solutions : SOLUTION_CATALOG;
+  const integrationsCatalog = catalog?.integrations?.length ? catalog.integrations : INTEGRATION_CATALOG;
+  const integrationById = new Map(integrationsCatalog.map((i) => [i.id, i]));
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+  }, [snap?.messages?.length]);
+
+  if (!snap) {
+    if (storeState.error) {
+      return (
+        <section className="aw-project__section aw-onb">
+          <ErrorNote error={storeState.error} onRetry={load} />
+        </section>
+      );
+    }
+    return null;
+  }
+
+  const activeStep = snap.steps.find((s) => s.id === snap.activeStepId) ?? snap.steps[0];
+  const activeIndex = Math.max(0, snap.steps.findIndex((s) => s.id === activeStep?.id));
+  const collapsed = snap.state.dismissed;
+
+  const patchState = async (patch) => {
+    try {
+      const next = await api('PATCH', `${pathFor(project)}/onboarding`, patch);
+      if (next) onboardingStore.set(id, next);
+    } catch (error) {
+      notify(errorText(error), 'error');
+    }
+  };
+
+  const selectStep = (stepId) => {
+    void patchState({ currentStep: stepId, dismissed: false });
+  };
+
+  const sendChat = async (text) => {
+    const body = String(text ?? draft).trim();
+    if (!body || sending) return;
+    setSending(true);
+    setDraft('');
+    try {
+      const out = await api('POST', `${pathFor(project)}/onboarding/chat`, {
+        message: body,
+        stepId: activeStep?.id,
+      });
+      if (out?.onboarding) onboardingStore.set(id, out.onboarding);
+      else load();
+      void refresh?.();
+    } catch (error) {
+      setDraft(body);
+      notify(errorText(error), 'error');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const verifyIntegration = async (integrationId) => {
+    if (busyAction) return;
+    setBusyAction(`verify:${integrationId}`);
+    try {
+      const out = await api('POST', `${pathFor(project)}/integrations/${encodeURIComponent(integrationId)}/verify`);
+      notify(out?.ok ? `Verified: ${out.detail ?? 'ok'}` : `Check failed: ${out?.error ?? 'verification failed'}`, out?.ok ? 'ok' : 'error');
+      load();
+      void refresh?.();
+    } catch (error) {
+      notify(errorText(error), 'error');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const saveSolutions = async (nextSolutions) => {
+    if (busyAction) return;
+    setBusyAction('solutions');
+    try {
+      await api('PUT', `${pathFor(project)}/solutions`, { solutions: nextSolutions });
+      notify('Project type updated.');
+      load();
+      void refresh?.();
+      void reload?.();
+    } catch (error) {
+      notify(errorText(error), 'error');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const draftCiTask = async (provider) => {
+    if (busyAction) return;
+    setBusyAction(`ci:${provider}`);
+    const title = provider === 'eas'
+      ? `Set up Expo EAS automated builds for ${project.name}`
+      : `Set up GitHub Actions CI/CD for ${project.name}`;
+    const brief = provider === 'eas'
+      ? `Configure eas.json and a GitHub Actions workflow for automated Expo EAS builds on ${project.name}.`
+      : `Inspect ${project.name} and add .github/workflows/ci-release.yml for automated build checks on PRs and release/TestFlight builds on main.`;
+    try {
+      const res = await api('POST', '/admin/work', { projectId: project.id, title, brief, approve: false, source: 'dsh' });
+      notify(`Drafted task #${res?.id ?? ''} to set up ${provider === 'eas' ? 'Expo EAS' : 'GitHub Actions'}.`);
+      void reload?.();
+    } catch (error) {
+      notify(errorText(error), 'error');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const copyClientGuideLink = async () => {
+    try {
+      await navigator.clipboard.writeText(snap.links.onboarding);
+      notify('Client onboarding guide link copied.');
+    } catch {
+      notify('Could not copy link.', 'error');
+    }
+  };
+
+  if (collapsed) {
+    return (
+      <section className="aw-project__section aw-onb aw-onb--bar">
+        <div className="aw-onb__bar">
+          <Dot state={snap.progress.ready ? 'ok' : 'warn'} />
+          <strong>Onboarding guide</strong>
+          <span className="aw-muted">
+            {snap.progress.ready
+              ? `Ready · ${snap.progress.done}/${snap.progress.total} steps complete (${snap.progress.percent}%)`
+              : `${snap.progress.done}/${snap.progress.total} steps complete (${snap.progress.percent}%)`}
+          </span>
+          <div className="aw-onb__baract">
+            <Button size="sm" onClick={() => void patchState({ dismissed: false })}>Open guide</Button>
+            <Button size="sm" onClick={() => void copyClientGuideLink()}>Copy client link</Button>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  const activeEntry = activeStep?.integrationId ? integrationById.get(activeStep.integrationId) : null;
+
+  return (
+    <section className="aw-project__section aw-onb" aria-label="Project onboarding guide">
+      <div className="aw-onb__head">
+        <div className="aw-onb__title">
+          <Dot state={snap.progress.ready ? 'ok' : 'warn'} />
+          <h3>Onboarding guide</h3>
+          <Tag tone={snap.progress.ready ? undefined : 'dash'}>
+            {snap.progress.ready ? 'ready' : `${snap.progress.percent}% complete`}
+          </Tag>
+          <span className="aw-muted">
+            {snap.progress.done} of {snap.progress.total} steps · saves automatically
+          </span>
+        </div>
+        <div className="aw-onb__headact">
+          <Button size="sm" onClick={() => void copyClientGuideLink()}>Copy client onboarding link</Button>
+          <Button size="sm" onClick={load}>Refresh</Button>
+          <Button size="sm" onClick={() => void patchState({ dismissed: true })}>Collapse</Button>
+        </div>
+      </div>
+
+      <div className="aw-onb__meter" role="progressbar" aria-valuenow={snap.progress.percent} aria-valuemin={0} aria-valuemax={100} aria-label="Onboarding progress">
+        <span className="aw-onb__meterfill" style={{ width: `${snap.progress.percent}%` }} />
+      </div>
+
+      <ol className="aw-onb__rail">
+        {snap.steps.map((step, idx) => {
+          const isCurrent = step.id === activeStep?.id;
+          return (
+            <li key={step.id}>
+              <button
+                type="button"
+                className={`aw-onb__stepbtn${isCurrent ? ' is-current' : ''}${step.state === 'done' ? ' is-done' : ''}`}
+                aria-current={isCurrent ? 'step' : undefined}
+                onClick={() => selectStep(step.id)}
+              >
+                <span className="aw-onb__stepnum">{step.state === 'done' ? '✓' : idx + 1}</span>
+                <span className="aw-onb__steplabel">{step.title}</span>
+                <Dot state={stepDot(step.state)} />
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+
+      <div className="aw-onb__grid">
+        {/* Left pane: Visual diagram + click-by-click instructions + inline actions */}
+        <div className="aw-onb__spotlight">
+          <div className="aw-onb__stephead">
+            <div>
+              <h4>{activeStep.title}</h4>
+              <p className="aw-muted">{activeStep.summary}</p>
+            </div>
+            <Tag tone={activeStep.state === 'done' ? undefined : 'dash'}>
+              {stepStateLabel(activeStep.state, activeStep.required)}
+            </Tag>
+          </div>
+
+          <div className="aw-onb__visual">
+            <OnboardingVisual visual={activeStep.visual} projectName={project.name} />
+          </div>
+
+          <p className={activeStep.state === 'error' ? 'aw-psol__err' : 'aw-onb__detail'}>
+            {activeStep.detail}
+          </p>
+
+          {activeStep.steps?.length ? (
+            <ol className="aw-onb__howto">
+              {activeStep.steps.map((line, i) => <li key={i}>{line}</li>)}
+            </ol>
+          ) : null}
+
+          {activeStep.kind === 'solutions' ? (
+            <div className="aw-onb__inline">
+              <Chips
+                value={snap.solutions}
+                options={solutionsCatalog.map((s) => ({ value: s.id, label: s.label, hint: s.summary }))}
+                onChange={(next) => void saveSolutions(next)}
+                disabled={busyAction === 'solutions'}
+              />
+            </div>
+          ) : null}
+
+          <div className="aw-onb__actions">
+            {activeStep.kind === 'github' ? (
+              <Button
+                size="sm"
+                kind={activeStep.state === 'done' ? 'default' : 'primary'}
+                onClick={() => setModal({
+                  kind: 'custom',
+                  render: (close) => <RepoModal project={project} onClose={() => { close(); load(); void refresh?.(); }} />,
+                })}
+              >
+                {activeStep.state === 'done' ? 'Manage repository' : 'Connect GitHub repository'}
+              </Button>
+            ) : null}
+
+            {activeStep.kind === 'integration' && activeEntry ? (
+              <>
+                <Button size="sm" kind={activeStep.state === 'done' ? 'default' : 'primary'} onClick={() => setEnteringIntegration(activeEntry)}>
+                  {activeStep.state === 'done' ? 'Update values' : 'Connect values (.p8 / key)'}
+                </Button>
+                <Button size="sm" disabled={busyAction === `verify:${activeEntry.id}`} onClick={() => void verifyIntegration(activeEntry.id)}>
+                  {busyAction === `verify:${activeEntry.id}` ? 'Verifying…' : 'Verify now'}
+                </Button>
+                <button
+                  type="button"
+                  className="aw-link aw-psol__copy"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(clientStepsText(project, activeEntry)).then(
+                      () => notify(`${activeEntry.label} client steps copied.`),
+                      () => notify('Could not copy steps.', 'error'),
+                    );
+                  }}
+                >
+                  Copy client steps
+                </button>
+              </>
+            ) : null}
+
+            {activeStep.kind === 'pipelines' ? (
+              <>
+                {snap.pipelines?.xcodeCloud?.linked ? (
+                  <Button size="sm" kind="primary" onClick={() => setCreatingXc(true)}>
+                    Create TestFlight workflow
+                  </Button>
+                ) : null}
+                {snap.pipelines?.githubConnected ? (
+                  <Button size="sm" kind={snap.pipelines?.xcodeCloud?.linked ? 'default' : 'primary'} disabled={busyAction === 'ci:github-actions'} onClick={() => void draftCiTask('github-actions')}>
+                    {busyAction === 'ci:github-actions' ? 'Drafting…' : 'Set up GitHub Actions'}
+                  </Button>
+                ) : null}
+                {snap.solutions.includes('mobile-cross') && snap.pipelines?.githubConnected ? (
+                  <Button size="sm" disabled={busyAction === 'ci:eas'} onClick={() => void draftCiTask('eas')}>
+                    {busyAction === 'ci:eas' ? 'Drafting…' : 'Set up Expo EAS'}
+                  </Button>
+                ) : null}
+              </>
+            ) : null}
+
+            {activeStep.deepLink ? (
+              <a className="aw-link aw-psol__copy" href={activeStep.deepLink} target="_blank" rel="noreferrer">
+                {activeStep.deepLinkLabel ?? 'Open external page'} ↗
+              </a>
+            ) : null}
+
+            {activeStep.canSkip && activeStep.state !== 'done' ? (
+              activeStep.state === 'skipped' ? (
+                <Button size="sm" onClick={() => void patchState({ unskipStep: activeStep.id })}>Unskip step</Button>
+              ) : (
+                <Button size="sm" onClick={() => void patchState({ skipStep: activeStep.id })}>Skip for now</Button>
+              )
+            ) : null}
+          </div>
+
+          <div className="aw-onb__pager">
+            <Button size="sm" disabled={activeIndex <= 0} onClick={() => selectStep(snap.steps[activeIndex - 1].id)}>
+              ← Previous
+            </Button>
+            <span className="aw-muted">Step {activeIndex + 1} of {snap.steps.length}</span>
+            <Button size="sm" disabled={activeIndex >= snap.steps.length - 1} onClick={() => selectStep(snap.steps[activeIndex + 1].id)}>
+              Next →
+            </Button>
+          </div>
+        </div>
+
+        {/* Right pane: Persistent Dedicated Onboarding Agent */}
+        <div className="aw-onb__chat">
+          <div className="aw-onb__chathead">
+            <div className="aw-onb__chattitle">
+              <Dot state="ok" />
+              <strong>Dedicated onboarding agent</strong>
+            </div>
+            {snap.messages.length > 0 ? (
+              <button type="button" className="aw-link aw-psol__copy" onClick={() => void patchState({ resetChat: true })}>
+                Reset chat
+              </button>
+            ) : null}
+          </div>
+
+          <div className="aw-onb__feed" role="log" aria-live="polite">
+            {snap.messages.length === 0 ? (
+              <div className="aw-onb__welcome">
+                <p>
+                  I’m watching <strong>{project.name}</strong>’s setup live. Ask me where to click, what key type to pick, or tell me to verify your connections and create your build workflow.
+                </p>
+                {activeStep.quickQuestions?.length ? (
+                  <div className="aw-onb__chips">
+                    {activeStep.quickQuestions.map((q) => (
+                      <button key={q} type="button" className="aw-onb__qchip" disabled={sending} onClick={() => void sendChat(q)}>
+                        {q}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              snap.messages.map((m) => (
+                <div key={m.id} className={`aw-onb__msg aw-onb__msg--${m.role}`}>
+                  <div className="aw-onb__msgmeta">
+                    <span>{m.role === 'user' ? (m.authorName || 'You') : 'Onboarding guide'}</span>
+                  </div>
+                  <p className="aw-onb__msgbody">{m.body}</p>
+                  {m.actions?.length ? (
+                    <div className="aw-onb__msgactions">
+                      {m.actions.map((act, i) => (
+                        <Tag key={`${act.tool}-${i}`} tone={act.ok ? undefined : 'dash'}>
+                          {act.ok ? '✓ ' : '! '}{act.label}
+                        </Tag>
+                      ))}
+                    </div>
+                  ) : null}
+                  {m.suggestedStep && m.suggestedStep !== activeStep?.id ? (
+                    <button type="button" className="aw-link aw-psol__copy" onClick={() => selectStep(m.suggestedStep)}>
+                      Jump to {snap.steps.find((s) => s.id === m.suggestedStep)?.title ?? m.suggestedStep} →
+                    </button>
+                  ) : null}
+                </div>
+              ))
+            )}
+            <div ref={chatEndRef} />
+          </div>
+
+          {snap.messages.length > 0 && activeStep.quickQuestions?.length ? (
+            <div className="aw-onb__chips aw-onb__chips--compact">
+              {activeStep.quickQuestions.slice(0, 2).map((q) => (
+                <button key={q} type="button" className="aw-onb__qchip" disabled={sending} onClick={() => void sendChat(q)}>
+                  {q}
+                </button>
+              ))}
+            </div>
+          ) : null}
+
+          <form
+            className="aw-onb__composer"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void sendChat(draft);
+            }}
+          >
+            <input
+              type="text"
+              value={draft}
+              disabled={sending}
+              placeholder={`Ask about “${activeStep.title}” or say “verify now”…`}
+              onChange={(e) => setDraft(e.target.value)}
+            />
+            <Button size="sm" kind="primary" type="submit" disabled={sending || !draft.trim()}>
+              {sending ? 'Thinking…' : 'Send'}
+            </Button>
+          </form>
+        </div>
+      </div>
+
+      {enteringIntegration ? (
+        <IntegrationFieldsModal
+          project={project}
+          entry={enteringIntegration}
+          onClose={() => setEnteringIntegration(null)}
+          onSaved={() => { load(); void refresh?.(); }}
+        />
+      ) : null}
+      {creatingXc && snap.pipelines ? (
+        <XcodeCloudWorkflowModal
+          project={project}
+          pipelines={snap.pipelines}
+          onClose={() => setCreatingXc(false)}
+          onCreated={() => { setCreatingXc(false); load(); void refresh?.(); }}
+        />
+      ) : null}
+    </section>
+  );
+}

@@ -5,6 +5,7 @@ import { Button, DataTable, Empty, ErrorNote, Field, Icon, Modal, OverflowMenu, 
 import { RepoModal, ProjectEditModal } from './fleet.jsx';
 import { LOCALES } from '../../../src/lib/locales.js';
 import { ProjectSolutions, SolutionTags } from './project-solutions.jsx';
+import { ProjectOnboarding } from './project-onboarding.jsx';
 import { SitePanel } from './ticket.jsx';
 import { AskSuperagentButton } from './superagent-ask.jsx';
 import { ago, money } from './format.js';
@@ -418,6 +419,7 @@ function Topology({ project, local, git }) {
 function Setup({ project, refresh, host }) {
   return (
     <>
+      <ProjectOnboarding project={project} refresh={refresh} />
       <section className="aw-project__section"><ProjectSolutions project={project} /></section>
       <Guardrails project={project} refresh={refresh} />
       <WatchmenDigest project={project} refresh={refresh} />

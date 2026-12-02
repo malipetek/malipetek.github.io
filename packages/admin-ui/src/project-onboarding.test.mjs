@@ -1,0 +1,126 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import { mkdtemp, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+const require = createRequire(import.meta.url);
+const { build } = await import(pathToFileURL(createRequire(require.resolve('astro/package.json')).resolve('esbuild')));
+const dir = await mkdtemp(path.join(os.tmpdir(), 'ponb-render-'));
+const entry = `
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { AdminContext } from './store.js';
+import { ProjectOnboarding, __onboardingStore } from './project-onboarding.jsx';
+import { OnboardingVisual } from './onboarding-visuals.jsx';
+
+const BASE = { api: async () => ({}), act: async (fn) => fn(), notify: () => {}, ask: () => {}, reload: async () => {}, openTicket: () => {}, setModal: () => {} };
+export function renderGuide(snap) {
+  __onboardingStore.set('p1', snap);
+  return renderToStaticMarkup(
+    React.createElement(
+      AdminContext.Provider,
+      { value: { ...BASE, data: { catalog: null } } },
+      React.createElement(ProjectOnboarding, { project: { id: 'p1', name: 'ShipFit', slug: 'shipfit', solutions: ['mobile-ios'] }, refresh: () => {} }),
+    ),
+  );
+}
+export function renderVisual(visual) {
+  return renderToStaticMarkup(React.createElement(OnboardingVisual, { visual, projectName: 'ShipFit' }));
+}
+`;
+await build({
+  stdin: { contents: entry, resolveDir: path.resolve('packages/admin-ui/src'), loader: 'jsx' },
+  outfile: path.join(dir, 'render.mjs'),
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  jsx: 'automatic',
+  external: ['react', 'react-dom/server'],
+  write: true,
+});
+let source = await (await import('node:fs/promises')).readFile(path.join(dir, 'render.mjs'), 'utf8');
+source = source
+  .replaceAll('"react"', JSON.stringify(pathToFileURL(require.resolve('react')).href))
+  .replaceAll('"react/jsx-runtime"', JSON.stringify(pathToFileURL(require.resolve('react/jsx-runtime')).href))
+  .replaceAll('"react-dom/server"', JSON.stringify(pathToFileURL(require.resolve('react-dom/server')).href));
+await writeFile(path.join(dir, 'render.mjs'), source);
+const view = await import(pathToFileURL(path.join(dir, 'render.mjs')));
+
+const SAMPLE_SNAP = {
+  projectId: 'p1',
+  projectName: 'ShipFit',
+  projectSlug: 'shipfit',
+  solutions: ['mobile-ios'],
+  progress: { done: 2, total: 4, requiredDone: 2, requiredTotal: 3, percent: 50, ready: false },
+  activeStepId: 'integration:app-store-connect',
+  nextStepId: 'integration:app-store-connect',
+  state: { currentStep: 'integration:app-store-connect', dismissed: false, skippedSteps: [], completedAt: null, updatedAt: 100 },
+  steps: [
+    { id: 'solutions', kind: 'solutions', title: 'Choose what we are building', summary: 'Pick type.', required: true, state: 'done', detail: 'Selected: iOS app', visual: 'solutions', steps: [], deepLink: null, deepLinkLabel: null, docsUrl: null, quickQuestions: [] },
+    { id: 'github', kind: 'github', title: 'Connect your code on GitHub', summary: 'Install app.', required: true, state: 'done', detail: 'Connected', visual: 'github', steps: [], deepLink: null, deepLinkLabel: null, docsUrl: null, quickQuestions: [] },
+    {
+      id: 'integration:app-store-connect',
+      kind: 'integration',
+      title: 'Connect App Store Connect',
+      summary: 'Individual keys inherit one user’s app access.',
+      required: true,
+      state: 'todo',
+      detail: 'Still needed: ASC_KEY_ID, ASC_PRIVATE_KEY.',
+      visual: 'app-store-connect',
+      steps: ['Open App Store Connect API keys.', 'Create an Individual Key and drop .p8.'],
+      deepLink: 'https://appstoreconnect.apple.com/access/integrations/api',
+      deepLinkLabel: 'Open App Store Connect API keys',
+      docsUrl: null,
+      integrationId: 'app-store-connect',
+      quickQuestions: ['Should I create an Individual Key or a Team Key?'],
+    },
+    { id: 'pipelines', kind: 'pipelines', title: 'Enable automated cloud builds', summary: 'Xcode Cloud.', required: false, state: 'todo', detail: 'No CI yet.', visual: 'xcode-cloud', steps: [], deepLink: null, deepLinkLabel: null, docsUrl: null, canSkip: true, quickQuestions: [] },
+  ],
+  messages: [
+    { id: 1, role: 'user', actorRole: 'admin', authorName: 'Ali', body: 'Check my setup', actions: [], suggestedStep: null, createdAt: 100 },
+    {
+      id: 2,
+      role: 'assistant',
+      actorRole: 'assistant',
+      authorName: 'PTech Onboarding Guide',
+      body: 'GitHub is connected. Next, drop your .p8 file.',
+      actions: [{ tool: 'inspect_pipelines', label: 'Checked Xcode Cloud & GitHub Actions', ok: true }],
+      suggestedStep: 'pipelines',
+      createdAt: 101,
+    },
+  ],
+  pipelines: null,
+  links: { connections: 'https://ptechsolutions.net/portal/#/connections', project: 'https://ptechsolutions.net/portal/#/project/p1', onboarding: 'https://ptechsolutions.net/portal/#/project/p1?onboarding=1', githubConnect: '', cloudflareConnect: '' },
+};
+
+test('ProjectOnboarding renders progress bar, illustrated SVG guide, inline actions, and persistent agent chat', () => {
+  const html = view.renderGuide(SAMPLE_SNAP);
+  assert.match(html, /Onboarding guide/);
+  assert.match(html, /50% complete/);
+  assert.match(html, /aria-valuenow="50"/);
+  assert.match(html, /Individual Keys \(1 app\)/);
+  assert.match(html, /Connect values \(\.p8 \/ key\)/);
+  assert.match(html, /Verify now/);
+  assert.match(html, /Copy client onboarding link/);
+  assert.match(html, /Dedicated onboarding agent/);
+  assert.match(html, /GitHub is connected\. Next, drop your \.p8 file\./);
+  assert.match(html, /Checked Xcode Cloud &amp; GitHub Actions/);
+  assert.match(html, /Jump to Enable automated cloud builds/);
+});
+
+test('ProjectOnboarding collapses cleanly when dismissed', () => {
+  const html = view.renderGuide({ ...SAMPLE_SNAP, state: { ...SAMPLE_SNAP.state, dismissed: true } });
+  assert.match(html, /aw-onb--bar/);
+  assert.match(html, /Open guide/);
+  assert.doesNotMatch(html, /Dedicated onboarding agent/);
+});
+
+test('OnboardingVisual renders tailored SVG illustrations for every onboarding step kind', () => {
+  for (const kind of ['solutions', 'owner', 'github', 'app-store-connect', 'xcode-cloud', 'github-actions', 'cloudflare', 'google-play', 'shopify', 'eas', 'ready']) {
+    const svg = view.renderVisual(kind);
+    assert.match(svg, /<svg[^>]*role="img"/, `${kind} renders accessible SVG`);
+  }
+});
