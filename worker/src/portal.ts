@@ -1276,9 +1276,14 @@ function projectIntegrationStatus(entry: (typeof INTEGRATION_CATALOG)[number], n
   if (!missingPreferred.length || !missingAlternate.length) return { connected: true, missing: [] };
   return { connected: false, missing: missingAlternate.length < missingPreferred.length ? missingAlternate : missingPreferred };
 }
-const memberSolutions = (c: Ctx) => c.env.DB.prepare(
-  'SELECT p.solutions FROM projects p JOIN user_projects up ON up.project_id = p.id WHERE p.id = ? AND up.user_id = ?',
-).bind(c.req.param('id'), c.get('user').id).first<{ solutions: string }>();
+const memberSolutions = (c: Ctx) => {
+  const user = c.get('user');
+  const id = c.req.param('id') ?? '';
+  if (user.role === 'admin') return projectSolutions(c.env, id);
+  return c.env.DB.prepare(
+    'SELECT p.solutions FROM projects p LEFT JOIN user_projects up ON up.project_id = p.id AND up.user_id = ? WHERE p.id = ? AND (up.user_id IS NOT NULL OR p.owner_user_id = ?)',
+  ).bind(user.id, id, user.id).first<{ solutions: string }>();
+};
 async function integrationView(c: Ctx, project: { solutions: string } | null) {
   if (!project) return reply(c, { error: 'not_found' }, 404);
   const solutions = parseSolutions(project.solutions);
@@ -1482,19 +1487,33 @@ portal.put('/portal/projects/:id/integrations/:integration', requireBrowser,
       return reply(c, { error: 'bad_fields' }, 400);
     }
     const timestamp = now();
-    const userId = c.get('user').id;
+    const user = c.get('user');
+    const userId = user.id;
+    const isAdmin = user.role === 'admin';
     const statements = await Promise.all(entries.map(async ([name, value]) => {
       const sealed = await sealProjectSecret(c.env, id, name, value);
-      return c.env.DB.prepare(`INSERT INTO project_secrets (project_id, name, value_enc, updated_by, updated_at)
-        SELECT p.id, ?, ?, ?, ? FROM projects p JOIN user_projects up ON up.project_id = p.id
-        WHERE p.id = ? AND up.user_id = ? AND p.solutions = ?
-        ON CONFLICT(project_id, name) DO UPDATE SET value_enc=excluded.value_enc, updated_by=excluded.updated_by, updated_at=excluded.updated_at`)
-        .bind(name, sealed, userId, timestamp, id, userId, project.solutions);
+      return isAdmin
+        ? c.env.DB.prepare(`INSERT INTO project_secrets (project_id, name, value_enc, updated_by, updated_at)
+            SELECT p.id, ?, ?, ?, ? FROM projects p
+            WHERE p.id = ? AND p.solutions = ?
+            ON CONFLICT(project_id, name) DO UPDATE SET value_enc=excluded.value_enc, updated_by=excluded.updated_by, updated_at=excluded.updated_at`)
+            .bind(name, sealed, userId, timestamp, id, project.solutions)
+        : c.env.DB.prepare(`INSERT INTO project_secrets (project_id, name, value_enc, updated_by, updated_at)
+            SELECT p.id, ?, ?, ?, ? FROM projects p LEFT JOIN user_projects up ON up.project_id = p.id AND up.user_id = ?
+            WHERE p.id = ? AND (up.user_id IS NOT NULL OR p.owner_user_id = ?) AND p.solutions = ?
+            ON CONFLICT(project_id, name) DO UPDATE SET value_enc=excluded.value_enc, updated_by=excluded.updated_by, updated_at=excluded.updated_at`)
+            .bind(name, sealed, userId, timestamp, userId, id, userId, project.solutions);
     }));
-    const results = await c.env.DB.batch([...statements, c.env.DB.prepare(`DELETE FROM project_integration_checks
-      WHERE project_id = ? AND integration = ? AND EXISTS (
-        SELECT 1 FROM projects p JOIN user_projects up ON up.project_id = p.id WHERE p.id = ? AND up.user_id = ? AND p.solutions = ?
-      )`).bind(id, integration, id, userId, project.solutions)]);
+    const clearCheck = isAdmin
+      ? c.env.DB.prepare(`DELETE FROM project_integration_checks
+          WHERE project_id = ? AND integration = ? AND EXISTS (
+            SELECT 1 FROM projects p WHERE p.id = ? AND p.solutions = ?
+          )`).bind(id, integration, id, project.solutions)
+      : c.env.DB.prepare(`DELETE FROM project_integration_checks
+          WHERE project_id = ? AND integration = ? AND EXISTS (
+            SELECT 1 FROM projects p LEFT JOIN user_projects up ON up.project_id = p.id AND up.user_id = ? WHERE p.id = ? AND (up.user_id IS NOT NULL OR p.owner_user_id = ?) AND p.solutions = ?
+          )`).bind(id, integration, userId, id, userId, project.solutions);
+    const results = await c.env.DB.batch([...statements, clearCheck]);
     results.pop(); // The check may not yet exist; only the credential writes must change rows.
     c.header('Cache-Control', 'no-store');
     return results.every(row => row.meta.changes) ? reply(c, { ok: true }) : reply(c, { error: 'not_found' }, 404);

@@ -135,7 +135,7 @@ async function bearerUser(env: Env, c: { req: { header: (n: string) => string | 
 github.get('/auth/github/callback', async (c) => {
   const siteUrl = c.env.PORTAL_URL ?? c.env.SITE_URL ?? 'https://ptechsolutions.net';
   const userId = await userFromState(c.env, c.req.query('state') ?? '');
-  const user = userId ? await c.env.DB.prepare(`SELECT id, role FROM users WHERE id = ? AND role = 'client'`).bind(userId).first<{ id: string; role: string }>() : null;
+  const user = userId ? await c.env.DB.prepare(`SELECT id, role FROM users WHERE id = ?`).bind(userId).first<{ id: string; role: string }>() : null;
   if (!user) return c.redirect(`${siteUrl}/portal/?github=signin`);
   const code = c.req.query('code') ?? '';
   const installationId = Number(c.req.query('installation_id'));
@@ -193,7 +193,7 @@ export async function linkProjects(env: Env, userId: string) {
            LIMIT 1),
         repo_error = NULL
       WHERE github_installation_id IS NULL AND repo IS NOT NULL
-        AND id IN (SELECT project_id FROM user_projects WHERE user_id = ?1)
+        AND (id IN (SELECT project_id FROM user_projects WHERE user_id = ?1) OR owner_user_id = ?1)
         AND EXISTS (SELECT 1 FROM github_installations i
                      WHERE i.user_id = ?1 AND i.account_login <> ''
                        AND lower(projects.repo) LIKE 'https://github.com/' || lower(i.account_login) || '/%')`,
@@ -209,10 +209,10 @@ export async function linkProjects(env: Env, userId: string) {
   const { results: owned } = await env.DB.prepare(
     `SELECT p.id, p.repo FROM projects p
       WHERE p.repo IS NOT NULL AND p.repo <> '' AND p.github_installation_id IS NULL
-        AND p.repo_error IS NULL AND p.id IN (SELECT project_id FROM user_projects WHERE user_id = ?)
+        AND p.repo_error IS NULL AND (p.id IN (SELECT project_id FROM user_projects WHERE user_id = ?) OR p.owner_user_id = ?)
       LIMIT 5`,
   )
-    .bind(userId)
+    .bind(userId, userId)
     .all<{ id: string; repo: string }>();
   const { results: grants } = await env.DB.prepare(
     'SELECT id FROM github_installations WHERE user_id = ? AND account_login <> ? ORDER BY account_login',
@@ -322,11 +322,14 @@ github.delete('/portal/github/:id', async (c) => {
 github.post('/portal/projects/:id/github', async (c) => {
   const user = await bearerUser(c.env, c);
   if (!user) return reply(c, { error: 'unauthorized' }, 401);
-  const project = await c.env.DB.prepare(
-    `SELECT p.id FROM projects p JOIN user_projects up ON up.project_id = p.id WHERE p.id = ? AND up.user_id = ?`,
-  )
-    .bind(c.req.param('id'), user.id)
-    .first<{ id: string }>();
+  const project = user.role === 'admin'
+    ? await c.env.DB.prepare('SELECT id FROM projects WHERE id = ?').bind(c.req.param('id')).first<{ id: string }>()
+    : await c.env.DB.prepare(
+        `SELECT p.id FROM projects p LEFT JOIN user_projects up ON up.project_id = p.id AND up.user_id = ?
+          WHERE p.id = ? AND (up.user_id IS NOT NULL OR p.owner_user_id = ?)`,
+      )
+        .bind(user.id, c.req.param('id'), user.id)
+        .first<{ id: string }>();
   if (!project) return reply(c, { error: 'not_found' }, 404);
   const body = (await c.req.json().catch(() => null)) as { repo?: unknown; installationId?: unknown } | null;
   const repo = typeof body?.repo === 'string' ? body.repo.trim() : '';
@@ -346,14 +349,31 @@ github.post('/portal/projects/:id/github', async (c) => {
 
 /* ——————————————————————— portal: a project's repo, chosen by the client ——————————————————————— */
 
-/** The project, when the caller is linked to it. */
-async function ownProject(env: Env, projectId: string, userId: string) {
+/** The project, when the caller is linked to it, owns it, or is an admin. */
+async function ownProject(env: Env, projectId: string, user: { id: string; role: string }) {
+  if (user.role === 'admin') {
+    return env.DB.prepare(
+      `SELECT id, slug, name, repo, repo_kind, repo_wanted, repo_error, github_installation_id
+         FROM projects WHERE id = ?`,
+    )
+      .bind(projectId)
+      .first<{
+        id: string;
+        slug: string;
+        name: string;
+        repo: string | null;
+        repo_kind: string;
+        repo_wanted: number;
+        repo_error: string | null;
+        github_installation_id: number | null;
+      }>();
+  }
   return env.DB.prepare(
     `SELECT p.id, p.slug, p.name, p.repo, p.repo_kind, p.repo_wanted, p.repo_error, p.github_installation_id
-       FROM projects p JOIN user_projects up ON up.project_id = p.id
-      WHERE p.id = ? AND up.user_id = ?`,
+       FROM projects p LEFT JOIN user_projects up ON up.project_id = p.id AND up.user_id = ?
+      WHERE p.id = ? AND (up.user_id IS NOT NULL OR p.owner_user_id = ?)`,
   )
-    .bind(projectId, userId)
+    .bind(user.id, projectId, user.id)
     .first<{
       id: string;
       slug: string;
@@ -370,7 +390,7 @@ async function ownProject(env: Env, projectId: string, userId: string) {
 github.get('/portal/projects/:id/repo', async (c) => {
   const user = await bearerUser(c.env, c);
   if (!user) return reply(c, { error: 'unauthorized' }, 401);
-  const project = await ownProject(c.env, c.req.param('id'), user.id);
+  const project = await ownProject(c.env, c.req.param('id'), user);
   if (!project) return reply(c, { error: 'not_found' }, 404);
   const installation = project.github_installation_id
     ? await c.env.DB.prepare('SELECT id, account_login FROM github_installations WHERE id = ?')
@@ -404,7 +424,7 @@ github.get('/portal/projects/:id/repo', async (c) => {
 github.post('/portal/projects/:id/repo', async (c) => {
   const user = await bearerUser(c.env, c);
   if (!user) return reply(c, { error: 'unauthorized' }, 401);
-  const project = await ownProject(c.env, c.req.param('id'), user.id);
+  const project = await ownProject(c.env, c.req.param('id'), user);
   if (!project) return reply(c, { error: 'not_found' }, 404);
   const body = (await c.req.json().catch(() => null)) as { repo?: unknown; create?: unknown; installationId?: unknown } | null;
 

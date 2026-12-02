@@ -152,7 +152,7 @@ cfconnect.get('/portal/cloudflare', async (c) => {
       created_at: number;
     }>();
   const configured = Boolean(env.CLOUDFLARE_OAUTH_CLIENT_ID && env.CLOUDFLARE_OAUTH_CLIENT_SECRET);
-  const connectUrl = configured && user.role === 'client' ? await cloudflareConnectUrl(env, user.id) : null;
+  const connectUrl = configured ? await cloudflareConnectUrl(env, user.id) : null;
   return reply(c, {
     connections: (results ?? []).map((r) => ({
       id: r.id,
@@ -176,7 +176,7 @@ cfconnect.get('/portal/cloudflare/callback', async (c) => {
   if (c.req.query('error')) return back(c.req.query('error') === 'access_denied' ? 'declined' : 'failed');
   const userId = await userFromState(env, c.req.query('state') ?? '');
   const user = userId
-    ? await env.DB.prepare(`SELECT id FROM users WHERE id = ? AND role = 'client'`).bind(userId).first<{ id: string }>()
+    ? await env.DB.prepare(`SELECT id FROM users WHERE id = ?`).bind(userId).first<{ id: string }>()
     : null;
   if (!user) return back('signin');
   const code = c.req.query('code') ?? '';
