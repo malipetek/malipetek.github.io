@@ -137,6 +137,7 @@ import { grantedAccounts, connectionRow } from './cfaccess.ts';
 import { registerProjectCollaborationRoutes } from './projectCollaboration.ts';
 import { ensureRepo, useClientRepo, installationToken } from './ghapp.ts';
 import { accessFor, authorizeWorkbenchRoute, canWorkProject, isSuperAdmin, ownsProject, projectScope, sealProjectSecret, openProjectSecret } from './projectAccess.ts';
+import { hasVaultKey } from './vault.ts';
 import { moveSite, moveTicket, promotePrimary } from './move.ts';
 import { runIntake } from './intake.ts';
 import { detectProviderBuild, listDomains, listPages, listWorkers, normalizeRepo, parseDeployTarget, pickConnection, readDeployTarget, type ConnectionSummary } from './hosting.ts';
@@ -172,6 +173,7 @@ import {
   verifySlackSignature,
   type ProjectRole,
 } from './frontline.ts';
+import { publishEvent, type EventSource, type EventTrustTier } from './eventBus.ts';
 
 // Kept exported from here for the modules that already import them from the
 // portal; the implementations live in shared.ts.
@@ -221,6 +223,115 @@ export type PortalEnv = HonoEnv & { Variables: { user: User; viaAgent: boolean }
 type Ctx = Context<PortalEnv>;
 
 /* ——————————————————————— helpers ——————————————————————— */
+
+type FactoryEventsEnv = Env & { FACTORY_EVENTS_QUEUE?: { send(msg: unknown): Promise<void> } };
+
+async function publishOrganicEvent(
+  env: Env,
+  input: {
+    tenantId: string;
+    projectId: string | null;
+    source: EventSource;
+    eventType: 'feedback.submitted' | 'notes.dropped';
+    trustTier?: EventTrustTier;
+    idempotencyKey: string;
+    payload: Record<string, unknown>;
+  },
+): Promise<boolean> {
+  try {
+    await publishEvent(env, {
+      tenantId: input.tenantId,
+      projectId: input.projectId,
+      source: input.source,
+      eventType: input.eventType,
+      trustTier: input.trustTier,
+      idempotencyKey: input.idempotencyKey,
+      payload: input.payload,
+      queue: (env as FactoryEventsEnv).FACTORY_EVENTS_QUEUE,
+    });
+    return true;
+  } catch (error) {
+    console.warn('p6_event_publish_failed', input.eventType, String(error));
+    return false;
+  }
+}
+
+export async function publishFeedbackSubmittedEvent(
+  env: Env,
+  args: {
+    tenantId: string;
+    projectId: string | null;
+    ticketId: number;
+    messageId: number;
+    userId: string;
+    vote: 1 | -1 | 0;
+    messageBody?: string | null;
+  },
+): Promise<boolean> {
+  try {
+    return await publishOrganicEvent(env, {
+      tenantId: args.tenantId,
+      projectId: args.projectId,
+      source: 'feedback',
+      eventType: 'feedback.submitted',
+      idempotencyKey: `feedback:${args.ticketId}:${args.messageId}:${args.userId}:${args.vote}`,
+      payload: {
+        ticketId: args.ticketId,
+        messageId: args.messageId,
+        userId: args.userId,
+        vote: args.vote,
+        note: (args.messageBody ?? '').slice(0, 1000) || null,
+      },
+    });
+  } catch (error) {
+    console.warn('p6_event_publish_failed', 'feedback.submitted', String(error));
+    return false;
+  }
+}
+
+export async function publishNotesDroppedEvent(
+  env: Env,
+  args: {
+    tenantId: string;
+    projectId: string;
+    title?: string | null;
+    transcript: string;
+    createdTicketIds?: number[];
+  },
+): Promise<boolean> {
+  try {
+    const contentHash = await sha256(`${args.projectId}\n${args.title ?? ''}\n${args.transcript}`);
+    return await publishOrganicEvent(env, {
+      tenantId: args.tenantId,
+      projectId: args.projectId,
+      source: 'file',
+      eventType: 'notes.dropped',
+      trustTier: 'trusted',
+      idempotencyKey: `notes:${args.projectId}:${contentHash}`,
+      payload: {
+        title: args.title || null,
+        text: args.transcript,
+        createdTicketIds: args.createdTicketIds ?? [],
+      },
+    });
+  } catch (error) {
+    console.warn('p6_event_publish_failed', 'notes.dropped', String(error));
+    return false;
+  }
+}
+
+async function projectTenantId(env: Env, projectId: string | null): Promise<string | null> {
+  if (!projectId) return null;
+  try {
+    const row = await env.DB.prepare('SELECT tenant_id FROM projects WHERE id = ?')
+      .bind(projectId)
+      .first<{ tenant_id: string | null }>();
+    return row?.tenant_id ?? null;
+  } catch (error) {
+    console.warn('p6_tenant_lookup_failed', String(error));
+    return null;
+  }
+}
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -1204,7 +1315,7 @@ for (const prefix of ['/portal/admin', '/admin']) {
     if (!project || !entry || !integrationsFor(parseSolutions(project.solutions)).some(ref => ref.id === integration)) {
       return reply(c, { ok: false, error: 'not_found' }, 404);
     }
-    if (!c.env.SESSION_SECRET) return reply(c, { ok: false, error: 'secrets_unavailable' }, 503);
+    if (!hasVaultKey(c.env)) return reply(c, { ok: false, error: 'secrets_unavailable' }, 503);
     const names = entry.fields.map(field => field.name);
     const rows = (await c.env.DB.prepare(`SELECT name,value_enc FROM project_secrets WHERE project_id = ? AND name IN (${names.map(() => '?').join(', ')}) ORDER BY name`)
       .bind(id, ...names).all<{ name: string; value_enc: string }>()).results ?? [];
@@ -1256,7 +1367,7 @@ portal.put('/portal/projects/:id/integrations/:integration', requireBrowser,
     if (!project || !integrationsFor(parseSolutions(project.solutions)).some(ref => ref.id === integration)) {
       return reply(c, { error: 'not_found' }, 404);
     }
-    if (!c.env.SESSION_SECRET) return reply(c, { error: 'secrets_unavailable' }, 503);
+    if (!hasVaultKey(c.env)) return reply(c, { error: 'secrets_unavailable' }, 503);
     const fields = (await readJson<{ fields?: unknown }>(c))?.fields;
     if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return reply(c, { error: 'bad_fields' }, 400);
     const entries = Object.entries(fields);
@@ -2956,11 +3067,23 @@ portal.post('/portal/tickets/:id/messages/:messageId/feedback', async (c) => {
   const body = await readJson<{ vote?: unknown }>(c);
   const vote = body?.vote;
   if (vote !== 1 && vote !== -1 && vote !== 0) return reply(c, { error: 'bad_vote' }, 400);
-  const message = await c.env.DB.prepare('SELECT id FROM ticket_messages WHERE id = ? AND ticket_id = ? AND internal = 0')
+  const message = await c.env.DB.prepare('SELECT id, body FROM ticket_messages WHERE id = ? AND ticket_id = ? AND internal = 0')
     .bind(messageId, ticket.id)
-    .first();
+    .first<{ id: number; body: string }>();
   if (!message) return reply(c, { error: 'not_found' }, 404);
   await c.env.DB.prepare('UPDATE ticket_messages SET feedback = ? WHERE id = ?').bind(vote === 0 ? null : vote, messageId).run();
+  const tenantId = await projectTenantId(c.env, ticket.project_id);
+  if (tenantId) {
+    await publishFeedbackSubmittedEvent(c.env, {
+      tenantId,
+      projectId: ticket.project_id,
+      ticketId: ticket.id,
+      messageId,
+      userId: c.get('user').id,
+      vote,
+      messageBody: message.body,
+    });
+  }
   return reply(c, { ok: true, feedback: vote || null });
 });
 
@@ -2981,11 +3104,14 @@ async function fileMeetingProposals(c: Ctx, projectId: string) {
     .first<{ name: string; owner_user_id: string | null; created_by: string | null; protected_areas: string | null }>();
   if (!project) return reply(c, { error: 'not_found' }, 404);
   const protectedAreas = parseProtectedAreas(project.protected_areas);
+  const tenantId = await projectTenantId(env, projectId);
   const proposals = await extractMeetingProposals(env, {
     projectName: project.name,
     transcript,
     meetingTitle: title || undefined,
     protectedAreas,
+    tenantId,
+    projectId,
   });
   const created: { id: number; title: string; summary: string }[] = [];
   const t = now();
@@ -3012,6 +3138,15 @@ async function fileMeetingProposals(c: Ctx, projectId: string) {
     if (!inserted) continue;
     await postMessage(env, inserted.id, 'client', `“${p.quote}”\n\n${p.summary}`, false, [], t);
     created.push({ id: inserted.id, title: ticketTitle, summary: p.summary });
+  }
+  if (tenantId) {
+    await publishNotesDroppedEvent(env, {
+      tenantId,
+      projectId,
+      title: title || null,
+      transcript,
+      createdTicketIds: created.map((ticket) => ticket.id),
+    });
   }
   return reply(c, { ok: true, count: created.length, tickets: created }, 201);
 }
@@ -4371,7 +4506,7 @@ portal.get('/admin/projects/:id/cloudflare', async (c) => {
   const rows = (await c.env.DB.prepare(`SELECT name, value_enc FROM project_secrets WHERE project_id=? AND name IN ('CLOUDFLARE_ACCOUNT_ID','CLOUDFLARE_API_TOKEN')`)
     .bind(id).all<{ name: string; value_enc: string }>()).results ?? [];
   if (rows.length < 2) return reply(c, { connected: false, connections, owner: project.owner_email, projectRepo, detected: null, target });
-  if (!c.env.SESSION_SECRET) return reply(c, { error: 'secrets_unavailable' }, 503);
+  if (!hasVaultKey(c.env)) return reply(c, { error: 'secrets_unavailable' }, 503);
   let accountId = '';
   let token = '';
   try {
@@ -4460,12 +4595,12 @@ const invalidateSecretChecks = (env: Env, id: string, name: string) => INTEGRATI
   .filter(entry => fieldBelongs(entry.id, name))
   .map(entry => env.DB.prepare('DELETE FROM project_integration_checks WHERE project_id=? AND integration=?').bind(id, entry.id));
 portal.get('/admin/projects/:id/secrets', async (c) => {
-  if (!c.env.SESSION_SECRET) return reply(c,{error:'secrets_unavailable'},503);
+  if (!hasVaultKey(c.env)) return reply(c,{error:'secrets_unavailable'},503);
   const rows=await c.env.DB.prepare('SELECT name,updated_at AS updatedAt FROM project_secrets WHERE project_id=? ORDER BY name').bind(c.req.param('id')).all();
   return reply(c,{secrets:rows.results??[]});
 });
 portal.put('/admin/projects/:id/secrets/:name', async (c) => {
-  if (!c.env.SESSION_SECRET) return reply(c,{error:'secrets_unavailable'},503);
+  if (!hasVaultKey(c.env)) return reply(c,{error:'secrets_unavailable'},503);
   const name=c.req.param('name'),id=c.req.param('id');
   const body=await readJson<{value?:unknown}>(c);
   if (!secretName(name) || typeof body?.value!=='string' || body.value.length>16384) return reply(c,{error:'bad_secret'},400);
@@ -4477,7 +4612,7 @@ portal.put('/admin/projects/:id/secrets/:name', async (c) => {
   return reply(c,{ok:true});
 });
 portal.post('/admin/projects/:id/secrets/:name/reveal', async (c) => {
-  if (!c.env.SESSION_SECRET) return reply(c,{error:'secrets_unavailable'},503);
+  if (!hasVaultKey(c.env)) return reply(c,{error:'secrets_unavailable'},503);
   const id=c.req.param('id'),name=c.req.param('name');
   const row=await c.env.DB.prepare('SELECT value_enc FROM project_secrets WHERE project_id=? AND name=?').bind(id,name).first<{value_enc:string}>();
   if (!row) return reply(c,{error:'not_found'},404);
@@ -4486,7 +4621,7 @@ portal.post('/admin/projects/:id/secrets/:name/reveal', async (c) => {
   catch { return reply(c,{error:'secrets_unavailable'},503); }
 });
 portal.delete('/admin/projects/:id/secrets/:name', async (c) => {
-  if (!c.env.SESSION_SECRET) return reply(c,{error:'secrets_unavailable'},503);
+  if (!hasVaultKey(c.env)) return reply(c,{error:'secrets_unavailable'},503);
   const id=c.req.param('id'),name=c.req.param('name');
   await c.env.DB.batch([
     c.env.DB.prepare('DELETE FROM project_secrets WHERE project_id=? AND name=?').bind(id,name),

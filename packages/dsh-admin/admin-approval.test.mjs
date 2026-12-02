@@ -11,6 +11,7 @@ test('reads pass without a card', () => {
     ['admin_project_local', { action: 'info', projectId: 'p2' }],
     ['admin_project_operations', { operation: 'project.read', projectId: 'p2' }],
     ['admin_fleet', { action: 'queue' }],
+    ['admin_fleet', { action: 'factory_node_tokens_list', nodeId: 'n1' }],
     ['admin_work', { action: 'claim', ticketId: 214 }],
     ['some_other_tool', { action: 'set_status' }],
   ]) assert.equal(writeApproval(name, args), null, `${name} ${JSON.stringify(args)}`);
@@ -45,6 +46,10 @@ test('every operator-facing write asks, and names the object', () => {
     ['admin_fleet', { action: 'drain', nodeId: 'n1' }, /Stop node n1/],
     ['admin_fleet', { action: 'undrain', nodeId: 'n1' }, /Let node n1/],
     ['admin_fleet', { action: 'node_control' }, /this machine's work node/],
+    ['admin_fleet', { action: 'factory_breaker_reset', tenantId: 'tenant-a', scopeType: 'project', scopeId: 'project-a' }, /Reset the project circuit breaker for project-a in tenant tenant-a/],
+    ['admin_fleet', { action: 'factory_node_token_mint', nodeId: 'n1' }, /Mint a new operational ntk token for node n1/],
+    ['admin_fleet', { action: 'factory_node_token_revoke', nodeId: 'n1', tokenId: 'nt_1' }, /Revoke token nt_1 on node n1/],
+    ['admin_fleet', { action: 'factory_vault_rewrap' }, /Rewrap legacy vault secrets/],
   ];
   for (const [name, args, pattern] of cases) {
     const ask = writeApproval(name, args);

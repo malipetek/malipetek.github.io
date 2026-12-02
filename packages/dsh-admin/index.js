@@ -1204,6 +1204,26 @@ const publishSite = (config, projectId) =>
 const cancelRun = (config, runId) =>
   request(config, `/admin/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST' });
 
+const factoryOpsHealth = (config) => request(config, '/factory/ops/health');
+const runFactoryChassisCanary = (config, targetChassisVersion = 'latest', sampleLimit = 10) =>
+  request(config, '/factory/ops/chassis-canary', {
+    method: 'POST',
+    body: { targetChassisVersion, sampleLimit },
+  });
+const resetFactoryBreaker = (config, tenantId, scopeType, scopeId) =>
+  request(
+    config,
+    `/factory/tenants/${encodeURIComponent(tenantId)}/breakers/${encodeURIComponent(scopeType)}/${encodeURIComponent(scopeId)}/reset`,
+    { method: 'POST', body: {} },
+  );
+const listFactoryNodeTokens = (config, nodeId) =>
+  request(config, `/factory/ops/nodes/${encodeURIComponent(nodeId)}/tokens`);
+const mintFactoryNodeToken = (config, nodeId, body) =>
+  request(config, `/factory/ops/nodes/${encodeURIComponent(nodeId)}/tokens`, { method: 'POST', body });
+const revokeFactoryNodeToken = (config, nodeId, tokenId) =>
+  request(config, `/factory/ops/nodes/${encodeURIComponent(nodeId)}/tokens/${encodeURIComponent(tokenId)}`, { method: 'DELETE' });
+const rewrapFactoryVault = (config) => request(config, '/factory/ops/vault/rewrap', { method: 'POST', body: {} });
+
 const setDraining = (config, nodeId, draining) =>
   request(config, `/admin/nodes/${encodeURIComponent(nodeId)}`, { method: 'PATCH', body: { draining } });
 
@@ -2947,6 +2967,8 @@ export function apply(ctx) {
           'Action "file_task" files a system task on one of Ali\'s projects (title, brief, slug; optional priority, requires such as ["os:macos"], executor claude|opencode|dsh|devin). Filing approves it, so only file what Ali asked for.',
           'Action "route" changes priority, requires or executor on an item; client items only ever run on claude.',
           'Action "cancel" stops a running run (it goes to review). "drain"/"undrain" stop or resume a node taking new work. "node_control" starts, stops or restarts this machine\'s node.',
+          'Action "factory_health" reads the cross-tenant Software Factory ops health view (failing automations, unhealthy connectors, open breakers, dead-letter events). "factory_canary" runs the staged chassis rollout canary check across representative Portal Apps.',
+          'Action "factory_breaker_reset" resets one tripped circuit breaker by tenant, scope type and scope id. Actions "factory_node_tokens_list", "factory_node_token_mint" and "factory_node_token_revoke" manage a node\'s operational ntk tokens; a minted token is plaintext exactly once. "factory_vault_rewrap" re-encrypts legacy vault secrets onto the current key ring.',
         ].join(' '),
         parameters: {
           type: 'object',
@@ -2955,7 +2977,11 @@ export function apply(ctx) {
           properties: {
             action: {
               type: 'string',
-              enum: ['queue', 'nodes', 'local', 'file_task', 'route', 'cancel', 'drain', 'undrain', 'node_control'],
+              enum: [
+                'queue', 'nodes', 'local', 'file_task', 'route', 'cancel', 'drain', 'undrain', 'node_control',
+                'factory_health', 'factory_canary', 'factory_breaker_reset', 'factory_node_tokens_list',
+                'factory_node_token_mint', 'factory_node_token_revoke', 'factory_vault_rewrap',
+              ],
             },
             title: { type: 'string', description: 'For file_task.' },
             brief: { type: 'string', description: 'For file_task: what to do. Trusted, so write it as Ali would.' },
@@ -2966,8 +2992,17 @@ export function apply(ctx) {
             executor: { type: 'string', description: 'claude, opencode, dsh or devin; empty lets the node choose. For file_task and route.' },
             ticketId: { type: 'number', description: 'For route.' },
             runId: { type: 'number', description: 'For cancel.' },
-            nodeId: { type: 'string', description: 'For drain and undrain.' },
+            nodeId: { type: 'string', description: 'For drain, undrain and the factory_node_token_* actions.' },
             verb: { type: 'string', enum: ['start', 'stop', 'restart', 'install'], description: 'For node_control.' },
+            targetChassisVersion: { type: 'string', description: 'For factory_canary: target chassis version tag (default "latest").' },
+            sampleLimit: { type: 'integer', description: 'For factory_canary: max representative Portal Apps to probe (default 10).' },
+            tenantId: { type: 'string', description: 'For factory_breaker_reset; optionally scopes factory_node_token_mint to one tenant.' },
+            scopeType: { type: 'string', enum: ['tenant', 'project', 'change', 'automation'], description: 'For factory_breaker_reset.' },
+            scopeId: { type: 'string', description: 'For factory_breaker_reset.' },
+            tokenId: { type: 'string', description: 'For factory_node_token_revoke.' },
+            projectIds: { type: 'array', items: { type: 'string' }, description: 'For factory_node_token_mint: optional project ids the token may access.' },
+            label: { type: 'string', description: 'For factory_node_token_mint: operator-readable token label.' },
+            expiresAt: { type: 'integer', description: 'For factory_node_token_mint: optional expiry as a Unix timestamp in seconds.' },
           },
         },
         output: {
@@ -3044,6 +3079,81 @@ export function apply(ctx) {
             }
             case 'node_control':
               return { message: await controlLocalNode(args.verb) };
+            case 'factory_health': {
+              const health = await factoryOpsHealth(config);
+              const alerts =
+                (health.failingAutomations?.length ?? 0) +
+                (health.unhealthyConnectors?.length ?? 0) +
+                (health.openBreakers?.length ?? 0) +
+                (health.deadLetterEvents?.length ?? 0);
+              return {
+                message: [
+                  `Factory ops health: ${alerts === 0 ? 'all clear' : `${alerts} alert(s)`}`,
+                  `Failing automations: ${health.failingAutomations?.length ?? 0} · Unhealthy connectors: ${health.unhealthyConnectors?.length ?? 0} · Open breakers: ${health.openBreakers?.length ?? 0} · Dead-letter events: ${health.deadLetterEvents?.length ?? 0}`,
+                  `Review queue: ${health.reviewQueue?.ticketsInReview ?? 0} tickets · ${health.reviewQueue?.pendingWrites ?? 0} queued writes · ${health.reviewQueue?.pausedAutomations ?? 0} paused automations`,
+                ].join('\n'),
+              };
+            }
+            case 'factory_canary': {
+              const report = await runFactoryChassisCanary(
+                config,
+                typeof args.targetChassisVersion === 'string' && args.targetChassisVersion.trim()
+                  ? args.targetChassisVersion.trim()
+                  : 'latest',
+                typeof args.sampleLimit === 'number' ? args.sampleLimit : 10,
+              );
+              return {
+                message: `Chassis canary (${report.targetChassisVersion}): ${report.pass ? 'PASS' : 'FAIL'} — checked ${report.checkedCount} representative app(s), ${report.failures?.length ?? 0} failure(s).`,
+              };
+            }
+            case 'factory_breaker_reset': {
+              for (const [name, value] of [['tenantId', args.tenantId], ['scopeType', args.scopeType], ['scopeId', args.scopeId]]) {
+                if (typeof value !== 'string' || value.trim().length === 0) throw new Error(`${name} is required.`);
+              }
+              await resetFactoryBreaker(config, args.tenantId.trim(), args.scopeType.trim(), args.scopeId.trim());
+              return { message: `Reset the ${args.scopeType} circuit breaker for ${args.scopeId} in tenant ${args.tenantId}. Automations for that scope may run again.` };
+            }
+            case 'factory_node_tokens_list': {
+              if (typeof args.nodeId !== 'string' || args.nodeId.trim().length === 0) throw new Error('nodeId is required.');
+              const result = await listFactoryNodeTokens(config, args.nodeId.trim());
+              const tokens = Array.isArray(result?.tokens) ? result.tokens : [];
+              if (tokens.length === 0) return { message: `Node ${args.nodeId} has no operational ntk tokens.` };
+              const state = (token) => (token.revokedAt ? 'revoked' : (Number(token.expiresAt ?? 0) > 0 && Number(token.expiresAt) * 1000 <= Date.now() ? 'expired' : 'active'));
+              return {
+                message: [
+                  `Node ${args.nodeId} has ${tokens.length} operational ntk token(s):`,
+                  ...tokens.map((token) => `- ${token.id ?? '(no id)'} · ${state(token)}${token.label ? ` · ${token.label}` : ''}${token.tenantId ? ` · tenant ${token.tenantId}` : ''}${Array.isArray(token.projectIds) && token.projectIds.length ? ` · projects ${token.projectIds.join(', ')}` : ''}`),
+                ].join('\n'),
+              };
+            }
+            case 'factory_node_token_mint': {
+              if (typeof args.nodeId !== 'string' || args.nodeId.trim().length === 0) throw new Error('nodeId is required.');
+              const body = {};
+              if (typeof args.tenantId === 'string' && args.tenantId.trim()) body.tenantId = args.tenantId.trim();
+              if (Array.isArray(args.projectIds)) body.projectIds = args.projectIds.filter((id) => typeof id === 'string' && id.trim()).map((id) => id.trim());
+              if (typeof args.label === 'string' && args.label.trim()) body.label = args.label.trim();
+              if (typeof args.expiresAt === 'number') body.expiresAt = args.expiresAt;
+              const minted = await mintFactoryNodeToken(config, args.nodeId.trim(), body);
+              return {
+                message: [
+                  `Minted operational ntk token ${minted?.record?.id ?? '(id missing)'} for node ${args.nodeId}.`,
+                  'Store the plaintext token now; the portal never shows it again:',
+                  String(minted?.token ?? '(token missing from response)'),
+                ].join('\n'),
+              };
+            }
+            case 'factory_node_token_revoke': {
+              if (typeof args.nodeId !== 'string' || args.nodeId.trim().length === 0) throw new Error('nodeId is required.');
+              if (typeof args.tokenId !== 'string' || args.tokenId.trim().length === 0) throw new Error('tokenId is required.');
+              const result = await revokeFactoryNodeToken(config, args.nodeId.trim(), args.tokenId.trim());
+              return { message: result?.revoked === false ? `Token ${args.tokenId} on node ${args.nodeId} was already revoked.` : `Revoked token ${args.tokenId} on node ${args.nodeId}.` };
+            }
+            case 'factory_vault_rewrap': {
+              const report = await rewrapFactoryVault(config);
+              return {
+                message: `Vault rewrap: scanned ${report?.scanned ?? 0} secret(s); rewrapped ${report?.rewrapped ?? 0}, already current ${report?.alreadyCurrent ?? 0}, failed ${report?.failed ?? 0}.`,
+              };
+            }
             default:
               throw new Error(`Unknown action "${args.action}".`);
           }

@@ -53,7 +53,20 @@
  * only the admin role can set (portal.ts).
  */
 import { Hono } from 'hono';
-import { encoder, type HonoEnv } from './shared.ts';
+import { type HonoEnv } from './shared.ts';
+import { hasVaultKey } from './vault.ts';
+import { evaluateGrants, resolvePrincipalGrants } from './grants.ts';
+import { invokeConnectorOperation } from './connectors.ts';
+import {
+  assertNodeIdentity,
+  assertProjectAccess,
+  assertRunAccess,
+  authenticateNode,
+  filterProjectsForAuth,
+  mintRunToken,
+  revokeRunTokens,
+  type NodeAuth,
+} from './nodeAuth.ts';
 import { mailAli, notifyRunFinished, replyAddress, siteUrl } from './portal.ts';
 import { finishRun, normalizeReport, sessionKey } from './runs.ts';
 import { completeFirstPreview } from './firstPreview.ts';
@@ -75,7 +88,42 @@ import { now } from './shared.ts';
 import { appendSteps, cleanSteps } from './steps.ts';
 import { saveScreenshots } from './screenshots.ts';
 
-export const node = new Hono<HonoEnv>();
+export const node = new Hono<HonoEnv & { Variables: { nodeAuth: NodeAuth } }>();
+
+/**
+ * Authenticate every /node/* route — registered BEFORE all handlers (including
+ * /node/probe) so Hono never lets an unauthenticated request reach a route.
+ */
+node.use('/node/*', async (c, next) => {
+  const header = c.req.header('authorization') ?? '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+  const auth = await authenticateNode(c.env, token);
+  if (!auth) return c.json({ error: 'unauthorized' }, 401);
+  c.set('nodeAuth', auth);
+  return next();
+});
+
+/** Project rows are looked up before mutation so a scoped node token cannot write across tenants. */
+async function projectAccessForSlug(env: HonoEnv['Bindings'], auth: NodeAuth, slug: string): Promise<boolean> {
+  const row = await env.DB.prepare('SELECT id FROM projects WHERE slug = ?').bind(slug).first<{ id: string }>();
+  return !row || assertProjectAccess(auth, row.id);
+}
+
+/** Site routes authorize against the project the site belongs to. Missing sites keep their old not_found path. */
+async function siteAccessForSlug(env: HonoEnv['Bindings'], auth: NodeAuth, slug: string): Promise<boolean> {
+  const row = await env.DB.prepare('SELECT project_id FROM sites WHERE slug = ?').bind(slug).first<{ project_id: string }>();
+  return !row || assertProjectAccess(auth, row.project_id);
+}
+
+/** A run's tenant scope comes from its ticket's project; project-less rows keep the legacy behavior. */
+async function runProjectAccess(env: HonoEnv['Bindings'], auth: NodeAuth, runId: number): Promise<boolean> {
+  const row = await env.DB.prepare(
+    `SELECT t.project_id FROM ticket_runs r JOIN tickets t ON t.id = r.ticket_id WHERE r.id = ?`,
+  )
+    .bind(runId)
+    .first<{ project_id: string | null }>();
+  return !row?.project_id || assertProjectAccess(auth, row.project_id);
+}
 
 /**
  * A node runs outside Cloudflare, so its fetch of the public site, API and
@@ -109,29 +157,6 @@ node.post('/node/probe', async (c) => {
   return c.json({ ok: true });
 });
 
-/** Constant-time string compare via HMAC digests of both sides. */
-async function sameSecret(a: string, b: string): Promise<boolean> {
-  const key = await crypto.subtle.importKey('raw', crypto.getRandomValues(new Uint8Array(32)), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const [x, y] = await Promise.all([
-    crypto.subtle.sign('HMAC', key, encoder.encode(a)),
-    crypto.subtle.sign('HMAC', key, encoder.encode(b)),
-  ]);
-  const ua = new Uint8Array(x);
-  const ub = new Uint8Array(y);
-  let diff = 0;
-  for (let i = 0; i < ua.length; i += 1) diff |= ua[i] ^ ub[i];
-  return diff === 0;
-}
-
-node.use('/node/*', async (c, next) => {
-  const expected = c.env.RUNNER_TOKEN;
-  if (!expected) return c.json({ error: 'nodes_disabled' }, 503);
-  const header = c.req.header('authorization') ?? '';
-  const token = header.startsWith('Bearer ') ? header.slice(7) : '';
-  if (!token || !(await sameSecret(token, expected))) return c.json({ error: 'unauthorized' }, 401);
-  return next();
-});
-
 /**
  * The portal's project slugs. Repo paths are deliberately never stored in the
  * Worker, so this is how a node learns which projects it should look for.
@@ -155,8 +180,9 @@ node.get('/node/projects', async (c) => {
     site_slug: string | null;
     template: string | null;
   }>();
+  const visible = filterProjectsForAuth(c.get('nodeAuth'), results ?? []);
   return c.json({
-    projects: (results ?? []).map((p) => ({
+    projects: visible.map((p) => ({
       id: p.id,
       slug: p.slug,
       name: p.name,
@@ -208,6 +234,9 @@ node.post('/node/projects/:slug/repo-claim', async (c) => {
   const body = (await c.req.json().catch(() => null)) as { nodeId?: unknown } | null;
   const nodeId = typeof body?.nodeId === 'string' ? body.nodeId.trim().toLowerCase().slice(0, 64) : '';
   if (!nodeId) return c.json({ error: 'bad_node' }, 400);
+  const auth = c.get('nodeAuth');
+  if (!assertNodeIdentity(auth, nodeId)) return c.json({ error: 'forbidden' }, 403);
+  if (!(await projectAccessForSlug(c.env, auth, c.req.param('slug')))) return c.json({ error: 'forbidden' }, 403);
   const t = now();
   const row = await c.env.DB.prepare(
     `UPDATE projects SET repo_claim_node = ?, repo_claim_at = ?
@@ -233,9 +262,13 @@ node.post('/node/projects/:slug/repo-claim', async (c) => {
  */
 node.post('/node/projects/:slug/clone-failed', async (c) => {
   const body = (await c.req.json().catch(() => null)) as { nodeId?: unknown; error?: unknown } | null;
-  const nodeId = typeof body?.nodeId === 'string' ? body.nodeId.trim().slice(0, 64) : 'a node';
+  const claimedNodeId = typeof body?.nodeId === 'string' ? body.nodeId.trim().slice(0, 64) : '';
+  const nodeId = claimedNodeId || 'a node';
   const error = typeof body?.error === 'string' ? body.error.trim().slice(0, 300) : '';
   if (!error) return c.json({ error: 'bad_error' }, 400);
+  const auth = c.get('nodeAuth');
+  if (claimedNodeId && !assertNodeIdentity(auth, claimedNodeId)) return c.json({ error: 'forbidden' }, 403);
+  if (!(await projectAccessForSlug(c.env, auth, c.req.param('slug')))) return c.json({ error: 'forbidden' }, 403);
   await c.env.DB.prepare(`UPDATE projects SET repo_error = ? WHERE slug = ? AND repo IS NOT NULL AND repo <> ''`)
     .bind(`${nodeId}: ${error}`, c.req.param('slug'))
     .run();
@@ -246,6 +279,10 @@ node.post('/node/projects/:slug/repo-failed', async (c) => {
   const body = (await c.req.json().catch(() => null)) as { nodeId?: unknown; error?: unknown } | null;
   const error = typeof body?.error === 'string' ? body.error.trim().slice(0, 500) : '';
   if (!error) return c.json({ error: 'bad_error' }, 400);
+  const nodeId = typeof body?.nodeId === 'string' ? body.nodeId.trim().toLowerCase().slice(0, 64) : '';
+  const auth = c.get('nodeAuth');
+  if (nodeId && !assertNodeIdentity(auth, nodeId)) return c.json({ error: 'forbidden' }, 403);
+  if (!(await projectAccessForSlug(c.env, auth, c.req.param('slug')))) return c.json({ error: 'forbidden' }, 403);
   await c.env.DB.prepare(
     `UPDATE projects SET repo_error = ?, repo_claim_node = NULL, repo_claim_at = NULL
       WHERE slug = ? AND (repo IS NULL OR repo = '')`,
@@ -261,6 +298,7 @@ node.post('/node/projects/:slug/repo-failed', async (c) => {
  * repo the client or Ali named is never overwritten.
  */
 node.post('/node/projects/:slug/repo', async (c) => {
+  if (!(await projectAccessForSlug(c.env, c.get('nodeAuth'), c.req.param('slug')))) return c.json({ error: 'forbidden' }, 403);
   const body = (await c.req.json().catch(() => null)) as { repo?: unknown } | null;
   const repo = cleanRepo(body?.repo);
   if (!repo || /^https:\/\/[^/]*@/i.test(repo)) return c.json({ error: 'bad_repo' }, 400);
@@ -279,6 +317,7 @@ node.post('/node/projects/:slug/repo', async (c) => {
  * pushed main + preview. Fills the project's blank repo and moves the site on.
  */
 node.post('/node/sites/:slug/repo', async (c) => {
+  if (!(await siteAccessForSlug(c.env, c.get('nodeAuth'), c.req.param('slug')))) return c.json({ error: 'forbidden' }, 403);
   const body = (await c.req.json().catch(() => null)) as { repo?: unknown } | null;
   const repo = cleanRepo(body?.repo);
   if (!repo || /^https:\/\/[^/]*@/i.test(repo)) return c.json({ error: 'bad_repo' }, 400);
@@ -290,6 +329,7 @@ node.post('/node/sites/:slug/repo', async (c) => {
 /* —— deploys: a node's built site output, content-addressed —— */
 
 node.post('/node/sites/:slug/deploys', async (c) => {
+  if (!(await siteAccessForSlug(c.env, c.get('nodeAuth'), c.req.param('slug')))) return c.json({ error: 'forbidden' }, 403);
   const body = (await c.req.json().catch(() => null)) as
     | { files?: unknown; source?: unknown; siteConfig?: unknown }
     | null;
@@ -299,6 +339,7 @@ node.post('/node/sites/:slug/deploys', async (c) => {
 });
 
 node.put('/node/sites/:slug/deploys/:id/files/:sha', async (c) => {
+  if (!(await siteAccessForSlug(c.env, c.get('nodeAuth'), c.req.param('slug')))) return c.json({ error: 'forbidden' }, 403);
   const size = Number(c.req.header('content-length') ?? NaN);
   if (!Number.isFinite(size) || size <= 0) return c.json({ error: 'length_required' }, 411);
   if (size > DEPLOY_LIMITS.fileBytes) return c.json({ error: 'too_large' }, 413);
@@ -309,15 +350,23 @@ node.put('/node/sites/:slug/deploys/:id/files/:sha', async (c) => {
 });
 
 node.post('/node/sites/:slug/deploys/:id/finish', async (c) => {
+  if (!(await siteAccessForSlug(c.env, c.get('nodeAuth'), c.req.param('slug')))) return c.json({ error: 'forbidden' }, 403);
   const body = (await c.req.json().catch(() => null)) as { ticketId?: unknown; commitSha?: unknown; nodeId?: unknown } | null;
   const ticketId = Number(body?.ticketId);
   const nodeId = typeof body?.nodeId === 'string' ? body.nodeId.trim().toLowerCase() : '';
   // A deploy tied to a request must come from the node that holds its run.
   if (Number.isInteger(ticketId) && ticketId > 0) {
-    const holds = await c.env.DB.prepare(`SELECT 1 FROM ticket_runs WHERE ticket_id = ? AND node_id = ? AND status = 'running'`)
+    const auth = c.get('nodeAuth');
+    if (!assertNodeIdentity(auth, nodeId)) return c.json({ error: 'forbidden' }, 403);
+    const holds = await c.env.DB.prepare(
+      `SELECT r.id, t.project_id FROM ticket_runs r JOIN tickets t ON t.id = r.ticket_id
+        WHERE r.ticket_id = ? AND r.node_id = ? AND r.status = 'running'`,
+    )
       .bind(ticketId, nodeId)
-      .first();
+      .first<{ id: number; project_id: string | null }>();
     if (!holds) return c.json({ error: 'not_holding' }, 403);
+    if (!assertRunAccess(auth, holds.id, nodeId)) return c.json({ error: 'forbidden' }, 403);
+    if (holds.project_id && !assertProjectAccess(auth, holds.project_id)) return c.json({ error: 'forbidden' }, 403);
   }
   const commitSha = typeof body?.commitSha === 'string' && /^[0-9a-f]{40}$/i.test(body.commitSha) ? body.commitSha : undefined;
   const out = await finishDeploy(
@@ -341,6 +390,7 @@ node.post('/node/sites/:slug/deploys/:id/finish', async (c) => {
 
 /** How a rebuild the admin asked for went. A good one already moved the preview (finish). */
 node.post('/node/sites/:slug/rebuilt', async (c) => {
+  if (!(await siteAccessForSlug(c.env, c.get('nodeAuth'), c.req.param('slug')))) return c.json({ error: 'forbidden' }, 403);
   const body = (await c.req.json().catch(() => null)) as { ok?: unknown; error?: unknown } | null;
   const error = body?.ok === true ? null : typeof body?.error === 'string' ? body.error.slice(0, 500) : 'failed';
   await c.env.DB.prepare('UPDATE sites SET rebuild_error = ?, updated_at = ? WHERE slug = ?').bind(error, now(), c.req.param('slug')).run();
@@ -351,26 +401,35 @@ node.post('/node/heartbeat', async (c) => {
   const body = (await c.req.json().catch(() => null)) as { node?: unknown; running?: unknown } | null;
   const report = cleanNodeReport(body?.node);
   if (!report) return c.json({ error: 'bad_node' }, 400);
+  if (!assertNodeIdentity(c.get('nodeAuth'), report.id)) return c.json({ error: 'forbidden' }, 403);
   const running = Array.isArray(body?.running) ? body.running.filter((id): id is number => typeof id === 'number') : [];
-  return c.json(await heartbeat(c.env, report, running));
+  const auth = c.get('nodeAuth');
+  return c.json(await heartbeat(c.env, report, running, auth.kind === 'node' ? auth.allowedProjectIds : null));
 });
 
 node.post('/node/claim', async (c) => {
+  const auth = c.get('nodeAuth');
+  if (auth.kind === 'run') return c.json({ error: 'forbidden' }, 403);
   const body = (await c.req.json().catch(() => null)) as { nodeId?: unknown } | null;
   const nodeId = typeof body?.nodeId === 'string' ? body.nodeId.trim().toLowerCase() : '';
   if (!nodeId) return c.json({ error: 'bad_node' }, 400);
-  const { claim, reason } = await claimForNode(c.env, nodeId);
-  if (!claim) return c.json({ ticket: null, reason });
+  if (!assertNodeIdentity(auth, nodeId)) return c.json({ error: 'forbidden' }, 403);
+  const { claim, reason } = await claimForNode(c.env, nodeId, auth.kind === 'node' ? auth.allowedProjectIds : null);
+  if (!claim) {
+    if (reason === 'project_scope_excluded') return c.json({ error: 'forbidden' }, 403);
+    return c.json({ ticket: null, reason });
+  }
   // A hosted site gets a build + preview deploy after the run; `site` names it.
   const slug = (claim as { ticket?: { slug?: string | null } }).ticket?.slug;
-  const site = slug
+  const project = slug
     ? await c.env.DB.prepare(
-        `SELECT s.slug FROM sites s JOIN projects p ON p.id = s.project_id WHERE p.slug = ? AND s.state = 'ready'`,
+        `SELECT p.id, s.slug AS site_slug FROM projects p LEFT JOIN sites s ON s.project_id = p.id AND s.state = 'ready' WHERE p.slug = ?`,
       )
         .bind(slug)
-        .first<{ slug: string }>()
+        .first<{ id: string; site_slug: string | null }>()
     : null;
-  return c.json({ ...claim, site: site?.slug ?? null });
+  const minted = await mintRunToken(c.env, { runId: claim.runId, nodeId, projectId: project?.id ?? null });
+  return c.json({ ...claim, site: project?.site_slug ?? null, runToken: minted.token });
 });
 
 /**
@@ -381,14 +440,15 @@ node.get('/node/builds/:ticketId', async (c) => {
   const ticketId = Number(c.req.param('ticketId'));
   if (!Number.isInteger(ticketId) || ticketId <= 0 || !c.env.FILES) return c.json({ error: 'not_found' }, 404);
   const ticket = await c.env.DB.prepare(
-    `SELECT t.id, t.title, p.slug, s.slug AS site
+    `SELECT t.id, t.title, p.id AS project_id, p.slug, s.slug AS site
        FROM tickets t JOIN projects p ON p.id = t.project_id
        JOIN sites s ON s.project_id = p.id AND s.state = 'ready'
       WHERE t.id = ? AND t.build_requested_at IS NOT NULL`,
   )
     .bind(ticketId)
-    .first<{ id: number; title: string; slug: string; site: string }>();
+    .first<{ id: number; title: string; project_id: string; slug: string; site: string }>();
   if (!ticket) return c.json({ error: 'not_found' }, 404);
+  if (!assertProjectAccess(c.get('nodeAuth'), ticket.project_id)) return c.json({ error: 'forbidden' }, 403);
   const object = await c.env.FILES.get(`changes/${ticketId}.json`);
   if (!object) return c.json({ error: 'no_change' }, 404);
   const change = (await object.json().catch(() => null)) as { files?: { path: string; content: string }[] } | null;
@@ -418,6 +478,12 @@ node.post('/node/builds/:ticketId/result', async (c) => {
   const previewUrl = typeof body?.previewUrl === 'string' && /^https:\/\/[^\s]+$/.test(body.previewUrl) ? body.previewUrl : '';
   const reason = typeof body?.error === 'string' ? body.error.slice(0, 500) : 'unknown error';
   if (!Number.isInteger(ticketId) || ticketId <= 0 || !nodeId) return c.json({ error: 'not_found' }, 404);
+  const auth = c.get('nodeAuth');
+  if (!assertNodeIdentity(auth, nodeId)) return c.json({ error: 'forbidden' }, 403);
+  const buildTicket = await c.env.DB.prepare('SELECT project_id FROM tickets WHERE id = ?')
+    .bind(ticketId)
+    .first<{ project_id: string | null }>();
+  if (buildTicket?.project_id && !assertProjectAccess(auth, buildTicket.project_id)) return c.json({ error: 'forbidden' }, 403);
   const t = now();
   const statements = [
     c.env.DB.prepare('UPDATE tickets SET build_requested_at = NULL, updated_at = ? WHERE id = ?').bind(t, ticketId),
@@ -493,6 +559,10 @@ async function mailAliOfAssistantChange(env: HonoEnv['Bindings'], ticketId: numb
 node.post('/node/land/:ticketId/result', async (c) => {
   const id = Number(c.req.param('ticketId'));
   if (!Number.isInteger(id) || id <= 0) return c.json({ error: 'not_found' }, 404);
+  const landTicket = await c.env.DB.prepare('SELECT project_id FROM tickets WHERE id = ?')
+    .bind(id)
+    .first<{ project_id: string | null }>();
+  if (landTicket?.project_id && !assertProjectAccess(c.get('nodeAuth'), landTicket.project_id)) return c.json({ error: 'forbidden' }, 403);
   const body = (await c.req.json().catch(() => null)) as
     | { ok?: unknown; ref?: unknown; sha?: unknown; error?: unknown }
     | null;
@@ -522,6 +592,8 @@ node.post('/node/runs/:runId/release', async (c) => {
   const body = (await c.req.json().catch(() => null)) as { nodeId?: unknown } | null;
   const nodeId = typeof body?.nodeId === 'string' ? body.nodeId.trim().toLowerCase() : '';
   if (!Number.isInteger(runId) || runId <= 0 || !nodeId) return c.json({ error: 'not_found' }, 404);
+  if (!assertRunAccess(c.get('nodeAuth'), runId, nodeId)) return c.json({ error: 'forbidden' }, 403);
+  if (!(await runProjectAccess(c.env, c.get('nodeAuth'), runId))) return c.json({ error: 'forbidden' }, 403);
   const t = now();
   const run = await c.env.DB.prepare(
     `UPDATE ticket_runs SET status = 'failed', released = 1, finished_at = ?,
@@ -531,6 +603,7 @@ node.post('/node/runs/:runId/release', async (c) => {
     .bind(t, runId, nodeId)
     .first<{ ticket_id: number }>();
   if (!run) return c.json({ error: 'not_running' }, 409);
+  await revokeRunTokens(c.env, runId);
   await c.env.DB.batch([
     c.env.DB.prepare(`UPDATE tickets SET status = 'approved', updated_at = ? WHERE id = ? AND status = 'in_progress'`).bind(t, run.ticket_id),
     c.env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, 'system', ?, 1, ?)`).bind(
@@ -555,6 +628,7 @@ node.get('/node/runs/:runId/credentials', async (c) => {
   const runId = Number(c.req.param('runId'));
   const nodeId = (c.req.query('nodeId') ?? '').trim().toLowerCase();
   if (!Number.isInteger(runId) || runId <= 0 || !nodeId) return c.json({ error: 'not_found' }, 404);
+  if (!assertRunAccess(c.get('nodeAuth'), runId, nodeId)) return c.json({ error: 'forbidden' }, 403);
   const run = await c.env.DB.prepare('SELECT ticket_id, node_id, status FROM ticket_runs WHERE id = ?')
     .bind(runId)
     .first<{ ticket_id: number; node_id: string | null; status: string }>();
@@ -562,11 +636,31 @@ node.get('/node/runs/:runId/credentials', async (c) => {
   // Same identity as /node/runs/:runId/release: the node names itself, and it
   // must match the run's holder while the run is live.
   if (run.status !== 'running' || run.node_id !== nodeId) return c.json({ error: 'forbidden' }, 403);
-  const project = await c.env.DB.prepare('SELECT p.id, p.solutions, p.deploy_target, p.owner_user_id FROM tickets t JOIN projects p ON p.id = t.project_id WHERE t.id = ?')
+  const project = await c.env.DB.prepare('SELECT p.id, p.tenant_id, p.solutions, p.deploy_target, p.owner_user_id FROM tickets t JOIN projects p ON p.id = t.project_id WHERE t.id = ?')
     .bind(run.ticket_id)
-    .first<{ id: string; solutions: string; deploy_target: string | null; owner_user_id: string | null }>();
+    .first<{ id: string; tenant_id: string | null; solutions: string; deploy_target: string | null; owner_user_id: string | null }>();
   // A ticket without a project has no client accounts to hand out.
   if (!project) return c.json({ error: 'not_found' }, 404);
+  if (!assertProjectAccess(c.get('nodeAuth'), project.id)) return c.json({ error: 'forbidden' }, 403);
+
+  // B7: When strict credential isolation is enabled, untrusted agent/build runs
+  // cannot download raw client secrets unless explicitly granted `node:credentials:read`.
+  if (c.env.DENY_UNTRUSTED_NODE_CREDENTIALS === '1') {
+    const tenantId = project.tenant_id;
+    const runnerGrants = tenantId
+      ? [
+          ...(await resolvePrincipalGrants(c.env, tenantId, 'runner', nodeId)),
+          ...(await resolvePrincipalGrants(c.env, tenantId, 'runner', `run:${runId}`)),
+        ]
+      : [];
+    const allowed = evaluateGrants(runnerGrants, {
+      operation: 'node:credentials:read',
+      resource: `project:${project.id}`,
+    });
+    if (!allowed.allowed) {
+      return c.json({ error: 'credentials_isolated_for_untrusted_run' }, 403);
+    }
+  }
 
   // Only what the project's own solutions ask for, and only what the client
   // actually stored: an integration with no stored field hands out nothing,
@@ -581,7 +675,7 @@ node.get('/node/runs/:runId/credentials', async (c) => {
         `SELECT name, value_enc FROM project_secrets WHERE project_id = ? AND name IN (${names.map(() => '?').join(', ')})`,
       ).bind(project.id, ...names).all<{ name: string; value_enc: string }>()).results ?? []
     : [];
-  if (rows.length && !c.env.SESSION_SECRET) return c.json({ error: 'secrets_unavailable' }, 503);
+  if (rows.length && !hasVaultKey(c.env)) return c.json({ error: 'secrets_unavailable' }, 503);
   const stored = new Map(rows.map((row) => [row.name, row.value_enc]));
   const env: Record<string, string> = {};
   const integrations: { id: string; label: string; names: string[] }[] = [];
@@ -640,10 +734,17 @@ node.get('/node/tickets/:ticketId/files/:fileId', async (c) => {
   const ticketId = Number(c.req.param('ticketId'));
   const nodeId = (c.req.query('nodeId') ?? '').trim().toLowerCase();
   if (!Number.isInteger(ticketId) || ticketId <= 0 || !nodeId) return c.json({ error: 'not_found' }, 404);
-  const holds = await c.env.DB.prepare(`SELECT 1 FROM ticket_runs WHERE ticket_id = ? AND node_id = ? AND status = 'running'`)
+  if (!assertNodeIdentity(c.get('nodeAuth'), nodeId)) return c.json({ error: 'forbidden' }, 403);
+  const holds = await c.env.DB.prepare(
+    `SELECT r.id, t.project_id FROM ticket_runs r JOIN tickets t ON t.id = r.ticket_id
+      WHERE r.ticket_id = ? AND r.node_id = ? AND r.status = 'running'`,
+  )
     .bind(ticketId, nodeId)
-    .first();
+    .first<{ id: number; project_id: string | null }>();
   if (!holds) return c.json({ error: 'not_holding' }, 403);
+  const auth = c.get('nodeAuth');
+  if (!assertRunAccess(auth, holds.id, nodeId)) return c.json({ error: 'forbidden' }, 403);
+  if (holds.project_id && !assertProjectAccess(auth, holds.project_id)) return c.json({ error: 'forbidden' }, 403);
   return (await fileResponse(c.env, ticketId, c.req.param('fileId'), true)) ?? c.json({ error: 'not_found' }, 404);
 });
 
@@ -655,14 +756,19 @@ node.put('/node/runs/:runId/bundle', async (c) => {
   const runId = Number(c.req.param('runId'));
   const nodeId = (c.req.query('nodeId') ?? '').trim().toLowerCase();
   if (!Number.isInteger(runId) || runId <= 0 || !nodeId) return c.json({ error: 'not_found' }, 404);
+  if (!assertRunAccess(c.get('nodeAuth'), runId, nodeId)) return c.json({ error: 'forbidden' }, 403);
   if (!c.env.FILES) return c.json({ error: 'files_unavailable' }, 503);
   const size = Number(c.req.header('content-length') ?? NaN);
   if (!Number.isFinite(size) || size <= 0) return c.json({ error: 'length_required' }, 411);
   if (size > BUNDLE_LIMIT) return c.json({ error: 'too_large' }, 413);
-  const run = await c.env.DB.prepare(`SELECT ticket_id FROM ticket_runs WHERE id = ? AND node_id = ? AND status = 'running'`)
+  const run = await c.env.DB.prepare(
+    `SELECT r.ticket_id, t.project_id FROM ticket_runs r JOIN tickets t ON t.id = r.ticket_id
+      WHERE r.id = ? AND r.node_id = ? AND r.status = 'running'`,
+  )
     .bind(runId, nodeId)
-    .first<{ ticket_id: number }>();
+    .first<{ ticket_id: number; project_id: string | null }>();
   if (!run) return c.json({ error: 'not_running' }, 409);
+  if (run.project_id && !assertProjectAccess(c.get('nodeAuth'), run.project_id)) return c.json({ error: 'forbidden' }, 403);
   const body = await c.req.arrayBuffer();
   if (body.byteLength > BUNDLE_LIMIT) return c.json({ error: 'too_large' }, 413);
   await c.env.FILES.put(bundleKey(run.ticket_id, runId), body, { httpMetadata: { contentType: 'application/octet-stream' } });
@@ -672,16 +778,24 @@ node.put('/node/runs/:runId/bundle', async (c) => {
 node.get('/node/runs/:runId/bundle', async (c) => {
   const runId = Number(c.req.param('runId'));
   const nodeId = (c.req.query('nodeId') ?? '').trim().toLowerCase();
-  if (!Number.isInteger(runId) || runId <= 0 || !nodeId || !c.env.FILES) return c.json({ error: 'not_found' }, 404);
-  const run = await c.env.DB.prepare(`SELECT ticket_id FROM ticket_runs WHERE id = ? AND shared_to = 'bundle'`)
+  if (!Number.isInteger(runId) || runId <= 0 || !nodeId) return c.json({ error: 'not_found' }, 404);
+  const auth = c.get('nodeAuth');
+  if (!assertNodeIdentity(auth, nodeId)) return c.json({ error: 'forbidden' }, 403);
+  if (!c.env.FILES) return c.json({ error: 'files_unavailable' }, 503);
+  const run = await c.env.DB.prepare(
+    `SELECT r.ticket_id, t.project_id FROM ticket_runs r JOIN tickets t ON t.id = r.ticket_id
+      WHERE r.id = ? AND r.shared_to = 'bundle'`,
+  )
     .bind(runId)
-    .first<{ ticket_id: number }>();
+    .first<{ ticket_id: number; project_id: string | null }>();
   if (!run) return c.json({ error: 'not_found' }, 404);
-  // Only for a node working on the same ticket.
-  const holds = await c.env.DB.prepare(`SELECT 1 FROM ticket_runs WHERE ticket_id = ? AND node_id = ? AND status = 'running'`)
+  if (run.project_id && !assertProjectAccess(auth, run.project_id)) return c.json({ error: 'forbidden' }, 403);
+  // Only for the run this caller holds on the same ticket. The bundle itself
+  // may belong to an earlier run, so access is checked against the live run.
+  const holds = await c.env.DB.prepare(`SELECT id FROM ticket_runs WHERE ticket_id = ? AND node_id = ? AND status = 'running'`)
     .bind(run.ticket_id, nodeId)
-    .first();
-  if (!holds) return c.json({ error: 'not_holding' }, 403);
+    .first<{ id: number }>();
+  if (!holds || !assertRunAccess(auth, holds.id, nodeId)) return c.json({ error: 'not_holding' }, 403);
   const object = await c.env.FILES.get(bundleKey(run.ticket_id, runId));
   if (!object) return c.json({ error: 'not_found' }, 404);
   return new Response(object.body, { headers: { 'content-type': 'application/octet-stream', 'content-length': String(object.size) } });
@@ -697,14 +811,19 @@ node.put('/node/runs/:runId/session', async (c) => {
   const runId = Number(c.req.param('runId'));
   const nodeId = (c.req.query('nodeId') ?? '').trim().toLowerCase();
   if (!Number.isInteger(runId) || runId <= 0 || !nodeId) return c.json({ error: 'not_found' }, 404);
+  if (!assertRunAccess(c.get('nodeAuth'), runId, nodeId)) return c.json({ error: 'forbidden' }, 403);
   if (!c.env.FILES) return c.json({ error: 'files_unavailable' }, 503);
   const size = Number(c.req.header('content-length') ?? NaN);
   if (!Number.isFinite(size) || size <= 0) return c.json({ error: 'length_required' }, 411);
   if (size > SESSION_LIMIT) return c.json({ error: 'too_large' }, 413);
-  const run = await c.env.DB.prepare(`SELECT ticket_id FROM ticket_runs WHERE id = ? AND node_id = ? AND status = 'running'`)
+  const run = await c.env.DB.prepare(
+    `SELECT r.ticket_id, t.project_id FROM ticket_runs r JOIN tickets t ON t.id = r.ticket_id
+      WHERE r.id = ? AND r.node_id = ? AND r.status = 'running'`,
+  )
     .bind(runId, nodeId)
-    .first<{ ticket_id: number }>();
+    .first<{ ticket_id: number; project_id: string | null }>();
   if (!run) return c.json({ error: 'not_running' }, 409);
+  if (run.project_id && !assertProjectAccess(c.get('nodeAuth'), run.project_id)) return c.json({ error: 'forbidden' }, 403);
   const body = await c.req.arrayBuffer();
   if (body.byteLength > SESSION_LIMIT) return c.json({ error: 'too_large' }, 413);
   await c.env.FILES.put(sessionKey(run.ticket_id, runId), body, { httpMetadata: { contentType: 'application/zstd' } });
@@ -720,6 +839,8 @@ node.post('/node/runs/:runId/steps', async (c) => {
   const body = (await c.req.json().catch(() => null)) as { nodeId?: unknown; steps?: unknown } | null;
   const nodeId = typeof body?.nodeId === 'string' ? body.nodeId.trim().toLowerCase() : '';
   if (!Number.isInteger(runId) || runId <= 0 || !nodeId) return c.json({ error: 'not_found' }, 404);
+  if (!assertRunAccess(c.get('nodeAuth'), runId, nodeId)) return c.json({ error: 'forbidden' }, 403);
+  if (!(await runProjectAccess(c.env, c.get('nodeAuth'), runId))) return c.json({ error: 'forbidden' }, 403);
   const result = await appendSteps(c.env, runId, nodeId, cleanSteps(body?.steps));
   if (!result.ok) return c.json({ error: result.error }, 409);
   return c.json(result);
@@ -732,10 +853,16 @@ node.post('/node/runs/:runId/steps', async (c) => {
 node.post('/node/runs/:runId/screenshots', async (c) => {
   const runId = Number(c.req.param('runId'));
   if (!Number.isInteger(runId) || runId <= 0) return c.json({ error: 'not_found' }, 404);
-  const run = await c.env.DB.prepare("SELECT ticket_id FROM ticket_runs WHERE id = ? AND status = 'running'")
+  const auth = c.get('nodeAuth');
+  const run = await c.env.DB.prepare(
+    `SELECT r.ticket_id, r.node_id, t.project_id FROM ticket_runs r JOIN tickets t ON t.id = r.ticket_id
+      WHERE r.id = ? AND r.status = 'running'`,
+  )
     .bind(runId)
-    .first<{ ticket_id: number }>();
+    .first<{ ticket_id: number; node_id: string | null; project_id: string | null }>();
   if (!run) return c.json({ error: 'not_running' }, 409);
+  if (!assertRunAccess(auth, runId, run.node_id)) return c.json({ error: 'forbidden' }, 403);
+  if (run.project_id && !assertProjectAccess(auth, run.project_id)) return c.json({ error: 'forbidden' }, 403);
   const body = (await c.req.json().catch(() => null)) as { before?: unknown; after?: unknown } | null;
   if (!body) return c.json({ error: 'bad_body' }, 400);
   const saved = await saveScreenshots(c.env, run.ticket_id, runId, body);
@@ -747,10 +874,14 @@ node.post('/node/runs/:runId/result', async (c) => {
   if (!Number.isInteger(runId) || runId <= 0) return c.json({ error: 'not_found' }, 404);
   const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
   const nodeId = typeof body?.nodeId === 'string' ? body.nodeId.trim().toLowerCase() : '';
-  const run = await c.env.DB.prepare('SELECT ticket_id FROM ticket_runs WHERE id = ?')
+  const run = await c.env.DB.prepare(
+    `SELECT r.ticket_id, t.project_id FROM ticket_runs r JOIN tickets t ON t.id = r.ticket_id WHERE r.id = ?`,
+  )
     .bind(runId)
-    .first<{ ticket_id: number }>();
+    .first<{ ticket_id: number; project_id: string | null }>();
   if (!run || !nodeId) return c.json({ error: 'not_found' }, 404);
+  if (!assertRunAccess(c.get('nodeAuth'), runId, nodeId)) return c.json({ error: 'forbidden' }, 403);
+  if (run.project_id && !assertProjectAccess(c.get('nodeAuth'), run.project_id)) return c.json({ error: 'forbidden' }, 403);
 
   const report = normalizeReport(body, 'claude');
   // A bundle the node says it left must really be there.
@@ -759,6 +890,7 @@ node.post('/node/runs/:runId/result', async (c) => {
   if (report.sessionLog && !(await c.env.FILES?.head(sessionKey(run.ticket_id, runId)))) report.sessionLog = false;
   const done = await finishRun(c.env, run.ticket_id, report, { runId, nodeId });
   if (!done.ok) return c.json({ error: done.error }, done.error === 'not_found' ? 404 : 409);
+  await revokeRunTokens(c.env, runId);
 
   // A content cycle reads its outbox from the summary. A failure here is not
   // worth failing the report: the run is already closed.
@@ -773,4 +905,62 @@ node.post('/node/runs/:runId/result', async (c) => {
   if (!done.late) c.executionCtx.waitUntil(completeFirstPreview(c.env, id));
   c.executionCtx.waitUntil(notifyRunFinished(c.env, id, report, done, nodeId));
   return c.json({ ok: true, runCostUsd: report.costUsd });
+});
+
+/**
+ * B7: Mediated connector proxy for isolated build/agent sandboxes.
+ * Executes a P4 connector operation on behalf of a live run without ever
+ * exposing raw vault secrets to the runner process.
+ */
+node.post('/node/runs/:runId/connector-proxy', async (c) => {
+  const runId = Number(c.req.param('runId'));
+  if (!Number.isInteger(runId) || runId <= 0) return c.json({ error: 'not_found' }, 404);
+  const body = (await c.req.json().catch(() => null)) as {
+    nodeId?: string;
+    bindingId?: string;
+    operation?: string;
+    resource?: string;
+    params?: Record<string, string>;
+    body?: unknown;
+    dryRun?: boolean;
+  } | null;
+  const nodeId = typeof body?.nodeId === 'string' ? body.nodeId.trim().toLowerCase() : '';
+  if (!nodeId || !body?.bindingId || !body?.operation) return c.json({ error: 'bad_request' }, 400);
+  if (!assertRunAccess(c.get('nodeAuth'), runId, nodeId)) return c.json({ error: 'forbidden' }, 403);
+
+  const run = await c.env.DB.prepare(
+    `SELECT r.ticket_id, r.node_id, r.status, p.id AS project_id, p.tenant_id
+       FROM ticket_runs r
+       JOIN tickets t ON t.id = r.ticket_id
+       JOIN projects p ON p.id = t.project_id
+      WHERE r.id = ?`,
+  )
+    .bind(runId)
+    .first<{ ticket_id: number; node_id: string | null; status: string; project_id: string; tenant_id: string | null }>();
+  if (!run || !run.tenant_id) return c.json({ error: 'not_found' }, 404);
+  if (run.status !== 'running' || run.node_id !== nodeId) return c.json({ error: 'forbidden' }, 403);
+  if (!assertProjectAccess(c.get('nodeAuth'), run.project_id)) return c.json({ error: 'forbidden' }, 403);
+
+  const grants = [
+    ...(await resolvePrincipalGrants(c.env, run.tenant_id, 'runner', nodeId)),
+    ...(await resolvePrincipalGrants(c.env, run.tenant_id, 'runner', `run:${runId}`)),
+  ];
+  try {
+    const out = await invokeConnectorOperation(c.env, {
+      tenantId: run.tenant_id,
+      projectId: run.project_id,
+      bindingId: body.bindingId,
+      operation: body.operation,
+      resource: body.resource || `project:${run.project_id}`,
+      params: body.params,
+      body: body.body,
+      principalType: 'runner',
+      principalId: `run:${runId}`,
+      callerGrants: grants,
+      writeMode: body.dryRun ? 'dry_run' : 'deferred_outbox',
+    });
+    return c.json(out, out.status === 'blocked' ? 403 : 200);
+  } catch (err) {
+    return c.json({ error: String((err as Error).message || 'proxy_error') }, 400);
+  }
 });

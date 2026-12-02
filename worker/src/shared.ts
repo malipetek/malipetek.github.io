@@ -16,6 +16,13 @@ export interface Env {
   CONTACT_FROM_EMAIL?: string;
   /** Secret. Signs short-lived chat session tokens. */
   SESSION_SECRET?: string;
+  /**
+   * Secret. Versioned master key ring for project secrets and OAuth tokens,
+   * decoupled from SESSION_SECRET so rotating session signing never bricks
+   * stored client credentials. Format: "k2:<secret>,k1:<secret>" (first key
+   * seals new values; all keys can decrypt) or a single raw secret ("default").
+   */
+  SECRETS_MASTER_KEY?: string;
   /** Cloudflare Email Service send binding. */
   EMAIL?: SendEmail;
   /** KV namespace for per-IP rate limiting. */
@@ -80,6 +87,10 @@ export interface Env {
   AWS_SES_CONFIGURATION_SET?: string;
   /** Secret. Shared with the local runner on Ali's machine; unset disables /runner/*. */
   RUNNER_TOKEN?: string;
+  /** Var. Set to "1" once all fleet nodes use per-node tokens to disable legacy RUNNER_TOKEN auth. */
+  DISABLE_LEGACY_RUNNER_TOKEN?: string;
+  /** Var. Set to "1" to enforce B7 credential isolation on GET /node/runs/:runId/credentials unless runner holds an explicit node:credentials:read grant. */
+  DENY_UNTRUSTED_NODE_CREDENTIALS?: string;
   /** R2 — ticket attachments (src/files.ts). Unbound = uploads are refused. */
   FILES?: R2Bucket;
   /** R2 — hosted site deploys (src/sites.ts). Unbound = no site setup or deploys. */
@@ -93,6 +104,27 @@ export interface Env {
   /** Secrets — the `Ptech Solutions` Cloudflare OAuth client (src/cfconnect.ts). */
   CLOUDFLARE_OAUTH_CLIENT_ID?: string;
   CLOUDFLARE_OAUTH_CLIENT_SECRET?: string;
+  /** Secrets — native OAuth provider clients (src/nativeOAuth.ts). */
+  OAUTH_GOOGLE_CLIENT_ID?: string;
+  OAUTH_GOOGLE_CLIENT_SECRET?: string;
+  OAUTH_SLACK_CLIENT_ID?: string;
+  OAUTH_SLACK_CLIENT_SECRET?: string;
+  OAUTH_NOTION_CLIENT_ID?: string;
+  OAUTH_NOTION_CLIENT_SECRET?: string;
+  OAUTH_STRIPE_CLIENT_ID?: string;
+  OAUTH_STRIPE_CLIENT_SECRET?: string;
+  OAUTH_LINEAR_CLIENT_ID?: string;
+  OAUTH_LINEAR_CLIENT_SECRET?: string;
+  OAUTH_HUBSPOT_CLIENT_ID?: string;
+  OAUTH_HUBSPOT_CLIENT_SECRET?: string;
+  OAUTH_SHOPIFY_CLIENT_ID?: string;
+  OAUTH_SHOPIFY_CLIENT_SECRET?: string;
+  OAUTH_AIRTABLE_CLIENT_ID?: string;
+  OAUTH_AIRTABLE_CLIENT_SECRET?: string;
+  OAUTH_CALENDLY_CLIENT_ID?: string;
+  OAUTH_CALENDLY_CLIENT_SECRET?: string;
+  OAUTH_DISCORD_CLIENT_ID?: string;
+  OAUTH_DISCORD_CLIENT_SECRET?: string;
   /** Var, tests only: where the Cloudflare OAuth and API calls go. */
   CLOUDFLARE_OAUTH_BASE?: string;
   CLOUDFLARE_API_BASE?: string;
@@ -112,6 +144,14 @@ export interface Env {
   DEEPSEEK_MODEL?: string;
   /** Var, tests only: where the DeepSeek calls go. */
   DEEPSEEK_API_BASE?: string;
+  /** Secret. Optional dedicated API key for cross-family independent diff review (OpenAI-compatible endpoint). */
+  REVIEW_API_KEY?: string;
+  /** Var. Optional OpenAI-compatible base URL for REVIEW_API_KEY (defaults to https://openrouter.ai/api/v1 when using OPENROUTER_API_KEY). */
+  REVIEW_API_BASE?: string;
+  /** Var. Optional model id for REVIEW_API_KEY. */
+  REVIEW_MODEL?: string;
+  /** Var. Optional cross-family model id when routing independent review via OPENROUTER_API_KEY. */
+  REVIEW_CROSS_MODEL?: string;
   /** Workers AI: m2m100, the translation fallback (and the engine for 'cloudflare' clients). */
   AI?: Ai;
   /** Var, set by CI at deploy time: the commit this Worker was built from (health checks it). */

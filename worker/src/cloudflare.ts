@@ -14,6 +14,58 @@ import { runI18nSync } from './i18nSync.ts';
 import type { Env } from './shared.ts';
 import { advanceSites, pruneDeploys } from './sites.ts';
 import { runProjectWatchmen, sendWeeklyDigests } from './watchmen.ts';
+import {
+  handleFactoryEmailIngress,
+  handleFactoryEventQueue,
+  runScheduledAutomations,
+  type FactoryQueueMessage,
+} from './factoryRuntime.ts';
+
+import { DurableObject, WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
+import {
+  FactoryAutomationWorkflow as FactoryAutomationWorkflowCore,
+  PortalAppStateDO as PortalAppStateDOCore,
+  type FactoryAutomationWorkflowParams,
+} from './factoryCloudflare.ts';
+
+export class FactoryAutomationWorkflow extends WorkflowEntrypoint<Env, FactoryAutomationWorkflowParams> {
+  async run(event: Readonly<WorkflowEvent<FactoryAutomationWorkflowParams>>, step: WorkflowStep): Promise<unknown> {
+    return new FactoryAutomationWorkflowCore(this.ctx, this.env).run(event, step);
+  }
+}
+
+export class PortalAppStateDO extends DurableObject<Env> {
+  private readonly core: PortalAppStateDOCore;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.core = new PortalAppStateDOCore(ctx, env);
+  }
+
+  getStateValue(key: string): Promise<unknown> {
+    return this.core.getStateValue(key);
+  }
+
+  setStateValue(key: string, value: unknown): Promise<{ ok: true }> {
+    return this.core.setStateValue(key, value);
+  }
+
+  deleteStateValue(key: string): Promise<{ deleted: boolean }> {
+    return this.core.deleteStateValue(key);
+  }
+
+  exportState(): Promise<Uint8Array> {
+    return this.core.exportState();
+  }
+
+  importState(bytes: Uint8Array | ArrayBuffer): Promise<{ ok: true; rows: number }> {
+    return this.core.importState(bytes);
+  }
+
+  fetch(request: Request): Promise<Response> {
+    return this.core.fetch(request);
+  }
+}
 
 /**
  * The five-minute watchdog.
@@ -36,7 +88,15 @@ async function watchQueue(env: Env) {
 
 export default {
   async email(message: ForwardableEmailMessage, env: Env, _ctx: ExecutionContext) {
+    const dropped = await handleFactoryEmailIngress(message, env).catch((error) => {
+      console.error('factory_email_ingress_failed', error);
+      return { handled: false };
+    });
+    if (dropped.handled) return;
     await handleInbound(message, env);
+  },
+  async queue(batch: { messages: readonly FactoryQueueMessage[] }, env: Env, _ctx: ExecutionContext) {
+    await handleFactoryEventQueue(batch, env);
   },
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
     ctx.waitUntil(
@@ -67,8 +127,14 @@ export default {
         // Watchmen file capped, deduplicated proposals once per UTC day per
         // project; the Friday digest mails owners once per ISO week. Neither
         // may ever affect the other cron jobs.
-        runProjectWatchmen(env).catch((error) => console.error('watchmen_failed', error)),
-        sendWeeklyDigests(env).catch((error) => console.error('digest_failed', error)),
+        (env as Env & { SF_V3_REPLACE_LEGACY_CRON?: string }).SF_V3_REPLACE_LEGACY_CRON === '1'
+          ? Promise.resolve()
+          : runProjectWatchmen(env).catch((error) => console.error('watchmen_failed', error)),
+        (env as Env & { SF_V3_REPLACE_LEGACY_CRON?: string }).SF_V3_REPLACE_LEGACY_CRON === '1'
+          ? Promise.resolve()
+          : sendWeeklyDigests(env).catch((error) => console.error('digest_failed', error)),
+        // Software Factory v3: scheduled P5 automations and pending P6 event drain.
+        runScheduledAutomations(env).catch((error) => console.error('factory_schedule_failed', error)),
       ]),
     );
   },

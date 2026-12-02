@@ -11,6 +11,7 @@
 import { ATTENTION_KEYS, reviewEstimate } from '../../src/lib/pricing.js';
 import { BOARD_UI_URI } from './boardUi.ts';
 import { portal } from './portal.ts';
+import { factoryApi } from './factoryApi.ts';
 import type { Env } from './shared.ts';
 
 /** What Hono hands its routes as the execution context. */
@@ -416,6 +417,134 @@ export const CLIENT_TOOLS: ClientTool[] = [
     },
     readOnly: false,
   },
+  {
+    name: 'factory_inbox',
+    title: 'Approval inbox',
+    description: 'List pending approvals across proposed changes, queued external writes, paused automations, context proposals, and template updates for a tenant.',
+    inputSchema: {
+      type: 'object',
+      properties: { tenant_id: { type: 'string', description: 'Tenant ID.' } },
+      required: ['tenant_id'],
+      additionalProperties: false,
+    },
+    readOnly: true,
+  },
+  {
+    name: 'factory_tenants',
+    title: 'My factory tenants',
+    description: 'List the Software Factory tenants this account belongs to, with each membership role.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    readOnly: true,
+  },
+  {
+    name: 'factory_meter',
+    title: 'Tenant meter summary',
+    description: 'Read a tenant’s serving, variable, and total billable spend summary.',
+    inputSchema: {
+      type: 'object',
+      properties: { tenant_id: { type: 'string', description: 'Tenant ID.' } },
+      required: ['tenant_id'],
+      additionalProperties: false,
+    },
+    readOnly: true,
+  },
+  {
+    name: 'factory_breakers',
+    title: 'Tenant circuit breakers',
+    description: 'List active circuit breakers for a tenant and its projects.',
+    inputSchema: {
+      type: 'object',
+      properties: { tenant_id: { type: 'string', description: 'Tenant ID.' } },
+      required: ['tenant_id'],
+      additionalProperties: false,
+    },
+    readOnly: true,
+  },
+  {
+    name: 'factory_templates',
+    title: 'Tenant templates',
+    description: 'List the Software Factory templates visible to a tenant.',
+    inputSchema: {
+      type: 'object',
+      properties: { tenant_id: { type: 'string', description: 'Tenant ID.' } },
+      required: ['tenant_id'],
+      additionalProperties: false,
+    },
+    readOnly: true,
+  },
+  {
+    name: 'factory_export',
+    title: 'Export tenant data',
+    description: 'Export a tenant’s definitions, repo pointers, snapshot keys, context, and journal. Secrets are never included.',
+    inputSchema: {
+      type: 'object',
+      properties: { tenant_id: { type: 'string', description: 'Tenant ID.' } },
+      required: ['tenant_id'],
+      additionalProperties: false,
+    },
+    readOnly: true,
+  },
+  {
+    name: 'factory_inbox_decide',
+    title: 'Approve or reject inbox items',
+    description: 'Batch approve or reject one or more items from factory_inbox under the caller’s exact tenant grants.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tenant_id: { type: 'string' },
+        decision: { type: 'string', enum: ['approve', 'reject'] },
+        items: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              kind: {
+                type: 'string',
+                enum: ['proposed_ticket', 'queued_write', 'automation_approval', 'context_proposal', 'template_update'],
+              },
+              id: { type: 'string' },
+            },
+            required: ['kind', 'id'],
+            additionalProperties: false,
+          },
+        },
+        note: { type: 'string' },
+      },
+      required: ['tenant_id', 'decision', 'items'],
+      additionalProperties: false,
+    },
+    readOnly: false,
+  },
+  {
+    name: 'factory_artifacts',
+    title: 'Tenant artifacts',
+    description: 'List Portal Apps and External/Adopted Targets for a tenant (optionally filtered by project_id).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tenant_id: { type: 'string' },
+        project_id: { type: 'string' },
+      },
+      required: ['tenant_id'],
+      additionalProperties: false,
+    },
+    readOnly: true,
+  },
+  {
+    name: 'factory_automations',
+    title: 'Tenant automations',
+    description: 'List P5 automations for a tenant (optionally filtered by project_id).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tenant_id: { type: 'string' },
+        project_id: { type: 'string' },
+      },
+      required: ['tenant_id'],
+      additionalProperties: false,
+    },
+    readOnly: true,
+  },
 ];
 
 /**
@@ -549,6 +678,25 @@ async function portalCall(env: Env, ctx: Ctx, token: string, method: string, pat
       bad_project: 'That project is not on this account. Use an id from portal_projects.',
     };
     throw new Error(`${code}${hint[code] ? `: ${hint[code]}` : ''}`);
+  }
+  return data;
+}
+
+/** Same in-process single-parity call path against the /factory/* control-plane router (K2). */
+async function factoryCall(env: Env, ctx: Ctx, token: string, method: string, path: string, body?: unknown) {
+  const res = await factoryApi.request(
+    path,
+    {
+      method,
+      headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    },
+    env,
+    ctx,
+  );
+  const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!res.ok) {
+    throw new Error(String(data?.error ?? res.status));
   }
   return data;
 }
@@ -755,6 +903,54 @@ export async function callClientTool(env: Env, ctx: Ctx, token: string | null, n
       return portalCall(env, ctx, token, 'POST', `/portal/projects/${String(args.project_id ?? '')}/site/publish`, {});
     case 'site_rollback':
       return portalCall(env, ctx, token, 'POST', `/portal/projects/${String(args.project_id ?? '')}/site/rollback`, { deployId: args.deploy_id });
+    case 'factory_inbox': {
+      const tid = encodeURIComponent(String(args.tenant_id ?? '').trim());
+      if (!tid) throw new Error('bad_request: tenant_id is required.');
+      return factoryCall(env, ctx, token, 'GET', `/factory/tenants/${tid}/inbox`);
+    }
+    case 'factory_tenants':
+      return factoryCall(env, ctx, token, 'GET', '/factory/tenants');
+    case 'factory_meter': {
+      const tid = encodeURIComponent(String(args.tenant_id ?? '').trim());
+      if (!tid) throw new Error('bad_request: tenant_id is required.');
+      return factoryCall(env, ctx, token, 'GET', `/factory/tenants/${tid}/meter/summary`);
+    }
+    case 'factory_breakers': {
+      const tid = encodeURIComponent(String(args.tenant_id ?? '').trim());
+      if (!tid) throw new Error('bad_request: tenant_id is required.');
+      return factoryCall(env, ctx, token, 'GET', `/factory/tenants/${tid}/breakers`);
+    }
+    case 'factory_templates': {
+      const tid = encodeURIComponent(String(args.tenant_id ?? '').trim());
+      if (!tid) throw new Error('bad_request: tenant_id is required.');
+      return factoryCall(env, ctx, token, 'GET', `/factory/tenants/${tid}/templates`);
+    }
+    case 'factory_export': {
+      const tid = encodeURIComponent(String(args.tenant_id ?? '').trim());
+      if (!tid) throw new Error('bad_request: tenant_id is required.');
+      return factoryCall(env, ctx, token, 'GET', `/factory/tenants/${tid}/export`);
+    }
+    case 'factory_inbox_decide': {
+      const tid = encodeURIComponent(String(args.tenant_id ?? '').trim());
+      if (!tid) throw new Error('bad_request: tenant_id is required.');
+      return factoryCall(env, ctx, token, 'POST', `/factory/tenants/${tid}/inbox/batch`, {
+        decision: args.decision,
+        items: args.items,
+        ...(typeof args.note === 'string' && args.note.trim() ? { note: args.note.trim() } : {}),
+      });
+    }
+    case 'factory_artifacts': {
+      const tid = encodeURIComponent(String(args.tenant_id ?? '').trim());
+      if (!tid) throw new Error('bad_request: tenant_id is required.');
+      const pid = typeof args.project_id === 'string' && args.project_id.trim() ? `?projectId=${encodeURIComponent(args.project_id.trim())}` : '';
+      return factoryCall(env, ctx, token, 'GET', `/factory/tenants/${tid}/artifacts${pid}`);
+    }
+    case 'factory_automations': {
+      const tid = encodeURIComponent(String(args.tenant_id ?? '').trim());
+      if (!tid) throw new Error('bad_request: tenant_id is required.');
+      const pid = typeof args.project_id === 'string' && args.project_id.trim() ? `?projectId=${encodeURIComponent(args.project_id.trim())}` : '';
+      return factoryCall(env, ctx, token, 'GET', `/factory/tenants/${tid}/automations${pid}`);
+    }
     case 'owner_requests':
       return portalCall(env, ctx, token, 'GET', '/admin/tickets?status=new');
     case 'owner_request':

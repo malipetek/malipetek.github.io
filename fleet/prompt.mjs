@@ -177,6 +177,27 @@ export function credentialSection(integrations = []) {
 }
 
 /**
+ * The mediated connector-proxy section: on a run whose raw client credentials
+ * are isolated (B7), the agent reaches the client's accounts through the
+ * portal's mediated endpoint instead. The environment carries the endpoint in
+ * $PTECH_CONNECTOR_PROXY_URL and the run's own ephemeral token in
+ * $PTECH_RUN_TOKEN — scoped to this one run, useless once it ends.
+ * @param {boolean} active - whether this run is mediated.
+ * @returns {string} a prompt section, or '' when the run is not mediated.
+ */
+export function connectorProxySection(active) {
+  if (!active) return '';
+  return [
+    '## Client accounts are mediated on this run',
+    'Raw client secrets are NOT in your environment on this run. To use a client integration, call the mediated connector proxy:',
+    '- POST `$PTECH_CONNECTOR_PROXY_URL` with header `Authorization: Bearer $PTECH_RUN_TOKEN` and a JSON body `{ "connectorId", "operation", "input", "dryRun" }`. The portal executes the operation server-side and returns only its result.',
+    '- Prefer `"dryRun": true` first when the operation changes anything, and prefer read-only operations unless the ticket asks for a change.',
+    '- Never print, echo, log or commit `$PTECH_RUN_TOKEN`, and never write it into files in this repository. It is scoped to this one run and dies with it.',
+    '- If the proxy answers 403, the operation is not allowed for this run — say so in your result instead of looking for another way in.',
+  ].join('\n');
+}
+
+/**
  * The Software Factory sections: a project's house rules, its frozen corners
  * and the ticket's work packet. They arrive on the ticket as `houseRules`
  * (array of plain-English strings), `protectedAreas` (array of `{ path, note? }`

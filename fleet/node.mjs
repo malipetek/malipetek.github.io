@@ -41,10 +41,11 @@ import { fileURLToPath } from 'node:url';
 import { sourceManifest } from './source.mjs';
 import { homedir, hostname, platform } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { ACCOUNT, DSH_FAMILY, DSH_MODELS, EXECUTORS, agentProfileReady, fallbackChain, findSessionLog, isQuotaError, routeTask, run } from './executors.mjs';
+import { ACCOUNT, DSH_FAMILY, DSH_MODELS, EXECUTORS, NEVER_PASS_ENV, agentProfileReady, fallbackChain, findSessionLog, isQuotaError, routeTask, run } from './executors.mjs';
 import { landWork, mainBranch, pushTarget, shareWork } from './share.mjs';
 import { health } from './health.mjs';
-import { buildFollowUp, buildPrompt, credentialSection, deploySection, factorySection } from './prompt.mjs';
+import { buildFollowUp, buildPrompt, connectorProxySection, credentialSection, deploySection, factorySection } from './prompt.mjs';
+import { connectorProxyEnv } from './connector-proxy.mjs';
 import { capture } from './shot.mjs';
 
 const VERSION = '2.11.0';
@@ -197,7 +198,7 @@ const SESSION_LOG_LIMIT = 50 * 1024 * 1024;
  * and the run goes on. Returns the fields for the result body.
  */
 
-async function uploadSession(config, runId, sessionId, ticketId) {
+async function uploadSession(config, runId, sessionId, ticketId, token) {
   const fields = { sessionId, sessionLog: false };
   const found = findSessionLog(sessionId, config.dshHome);
   if (!found) {
@@ -216,7 +217,7 @@ async function uploadSession(config, runId, sessionId, ticketId) {
     const res = await fetch(`${config.endpoint}/node/runs/${runId}/session?nodeId=${encodeURIComponent(config.nodeId)}`, {
       method: 'PUT',
       headers: {
-        authorization: `Bearer ${config.token}`,
+        authorization: `Bearer ${token ?? config.token}`,
         'content-type': 'application/octet-stream',
         'content-length': String(data.length),
       },
@@ -421,6 +422,10 @@ function deployManifest(dir) {
  */
 async function buildAndDeploy(config, claim, dir, head, steps) {
   const ticket = claim.ticket;
+  // A deploy opened inside a run is run-scoped: the ephemeral run token when
+  // the claim minted one, the node credential for legacy servers and for the
+  // run-less builds/rebuilds the heartbeat hands down.
+  const bearer = runTokenFor(config, claim);
   try {
     const conf = existsSync(join(dir, 'malipetek.site.json'))
       ? JSON.parse(readFileSync(join(dir, 'malipetek.site.json'), 'utf8'))
@@ -430,7 +435,7 @@ async function buildAndDeploy(config, claim, dir, head, steps) {
       // pnpm where it exists: npm may be blocked on a node, and a template has no lockfile for `npm ci`.
       const command = conf?.build ?? ((await onPath('pnpm')) ? 'pnpm install --no-frozen-lockfile && pnpm run build' : 'npm install && npm run build');
       steps.push('node', `Site build: ${command}`);
-      const built = await run('/bin/sh', ['-c', command], { cwd: dir, env: { ...process.env, CI: '1' }, signal: AbortSignal.timeout(10 * 60_000) });
+      const built = await run('/bin/sh', ['-c', command], { cwd: dir, env: childEnv({ CI: '1' }), signal: AbortSignal.timeout(10 * 60_000) });
       if (built.code !== 0) {
         steps.push('error', `Site build failed: ${lastLine(built.stderr) || `exit ${built.code}`}`);
         return { note: `site build failed (${lastLine(built.stderr).slice(0, 200)})` };
@@ -453,14 +458,14 @@ async function buildAndDeploy(config, claim, dir, head, steps) {
       files: files.map(({ buf, ...f }) => f),
       source: source.map(({ buf, ...f }) => f),
       siteConfig: conf ?? {},
-    });
+    }, bearer);
     const bySha = new Map([...files, ...source].map((f) => [f.sha256, f]));
     for (const sha of made.needed ?? []) {
       const file = bySha.get(sha);
       if (!file) throw new Error(`the portal asked for an unknown blob ${sha.slice(0, 12)}`);
       const res = await fetch(`${config.endpoint}/node/sites/${claim.site}/deploys/${made.deployId}/files/${sha}`, {
         method: 'PUT',
-        headers: { authorization: `Bearer ${config.token}`, 'content-type': 'application/octet-stream', 'content-length': String(file.size) },
+        headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/octet-stream', 'content-length': String(file.size) },
         body: file.buf,
         signal: AbortSignal.timeout(120_000),
       });
@@ -470,7 +475,7 @@ async function buildAndDeploy(config, claim, dir, head, steps) {
       ...(ticket?.id ? { ticketId: ticket.id } : {}),
       commitSha: head,
       nodeId: config.nodeId,
-    });
+    }, bearer);
     steps.push('node', `Preview deployed: ${done.previewUrl}`);
     return { note: `preview at ${done.previewUrl}`, previewUrl: done.previewUrl };
   } catch (error) {
@@ -697,11 +702,17 @@ export async function fetchCredentials(config, claim, ticket, fetchImpl = fetch,
   if (!claim?.runId) return none;
   try {
     const res = await fetchImpl(`${config.endpoint}/node/runs/${claim.runId}/credentials?nodeId=${encodeURIComponent(config.nodeId)}`, {
-      headers: { authorization: `Bearer ${config.token}` },
+      headers: { authorization: `Bearer ${runTokenFor(config, claim)}` },
       signal: AbortSignal.timeout(20_000),
     });
     // 404: no project, or a Worker that predates the endpoint.
     if (res.status === 404) return none;
+    // 403: B7 credential isolation — this run may not hold raw client secrets.
+    // Not a failure: the caller switches to the mediated connector proxy.
+    if (res.status === 403) {
+      say(`#${ticket?.id} credentials: isolated for this run (403) — mediated connector-proxy mode`);
+      return { ...none, denied: true };
+    }
     if (!res.ok) {
       say(`#${ticket?.id} credentials: refused (${res.status})`);
       return none;
@@ -725,10 +736,31 @@ export async function fetchCredentials(config, claim, ticket, fetchImpl = fetch,
   }
 }
 
-async function api(config, method, path, body) {
+/**
+ * The bearer for a run-scoped request: the ephemeral rtk_ token the claim
+ * minted for this one run, falling back to the node's own credential only for
+ * a legacy server that mints none. Node-scoped calls (claim, heartbeat,
+ * projects, probe, land) never use it — a run token cannot claim and dies
+ * with its run.
+ */
+export const runTokenFor = (config, claim) => (typeof claim?.runToken === 'string' && claim.runToken ? claim.runToken : config.token);
+
+/**
+ * The environment for child processes that execute repo-controlled code (the
+ * site's own build command, a project's verify script): process.env minus the
+ * node's long-lived fleet credentials. A cloned client repo's build scripts
+ * are untrusted code on this machine; what they cannot see, they cannot sell.
+ */
+export function childEnv(extra = {}) {
+  const env = { ...process.env, ...extra };
+  for (const name of NEVER_PASS_ENV) delete env[name];
+  return env;
+}
+
+export async function api(config, method, path, body, token) {
   const res = await fetch(`${config.endpoint}${path}`, {
     method,
-    headers: { authorization: `Bearer ${config.token}`, 'content-type': 'application/json' },
+    headers: { authorization: `Bearer ${token ?? config.token}`, 'content-type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(20_000),
   });
@@ -752,7 +784,7 @@ const STEP_FLUSH_MS = 4000;
  * arrive never fails the run, and once the portal says the run is over the
  * sink stops sending.
  */
-function stepSink(config, runId) {
+export function stepSink(config, runId, token) {
   const buffer = [];
   let closed = !runId;
   let sending = Promise.resolve();
@@ -760,7 +792,7 @@ function stepSink(config, runId) {
     if (closed || buffer.length === 0) return sending;
     const steps = buffer.splice(0, 100);
     sending = sending.then(() =>
-      api(config, 'POST', `/node/runs/${runId}/steps`, { nodeId: config.nodeId, steps }).catch((error) => {
+      api(config, 'POST', `/node/runs/${runId}/steps`, { nodeId: config.nodeId, steps }, token).catch((error) => {
         if (error.code === 'not_running') closed = true;
       }),
     );
@@ -851,7 +883,7 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
   const shared = `malipetek/${prefix}-${ticket.id}`;
   const previousRuns = Array.isArray(claim.previousRuns) ? claim.previousRuns : [];
   const remote = await remoteTip(repo, shared);
-  const pickup = await pickUp(config, repo, previousRuns, remote);
+  const pickup = await pickUp(config, repo, previousRuns, remote, claim.runToken);
   const checkout = {};
   if (pickup.commit) {
     base = pickup.commit;
@@ -891,12 +923,39 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
   // executor this node runs, skipping any that spends the exhausted account.
   // The client's connected accounts, when the project uses any: the values go
   // only into the agent's environment, the prompt names them.
-  const credentials = await fetchCredentials(config, claim, ticket);
+  // B7: a run the portal (or this node's own config) does not trust with raw
+  // client secrets never fetches them. It reaches the client's accounts
+  // through the mediated connector proxy instead, authenticated with the
+  // run's own ephemeral token — the one credential the executor may hold.
+  const denyRaw = claim.denyUntrustedCredentials === true || process.env.DENY_UNTRUSTED_NODE_CREDENTIALS === '1';
+  let credentials = { env: {}, integrations: [] };
+  let mediated = false;
+  if (denyRaw) {
+    mediated = true;
+    steps.push('node', 'Client credentials are isolated on this run — mediated connector-proxy mode');
+  } else {
+    credentials = await fetchCredentials(config, claim, ticket);
+    if (credentials.denied === true) {
+      mediated = true;
+      credentials = { env: {}, integrations: [] };
+      steps.push('node', 'Client credentials are isolated on this run — mediated connector-proxy mode');
+    }
+  }
+  if (mediated) {
+    const proxyEnv = connectorProxyEnv(config, claim);
+    if (proxyEnv) {
+      // Only the ephemeral rtk_ reaches the child, never the node's ntk_.
+      credentials.env = { ...credentials.env, ...proxyEnv };
+    } else {
+      steps.push('error', 'Mediated mode needs a run token; this server mints none — the run goes on without client accounts');
+    }
+  }
   if (credentials.integrations.length) steps.push('node', `Client accounts: ${credentials.integrations.map((i) => i.label).join(', ')}`);
   const accounts = credentialSection(credentials.integrations);
   const deploy = deploySection(credentials.env);
+  const proxy = connectorProxySection(mediated && Boolean(connectorProxyEnv(config, claim)));
   const factory = factorySection(ticket);
-  const prompt = [buildPrompt(ticket, attached.messages, previousRuns, checkout), factory, accounts, deploy].filter(Boolean).join('\n\n');
+  const prompt = [buildPrompt(ticket, attached.messages, previousRuns, checkout), factory, accounts, deploy, proxy].filter(Boolean).join('\n\n');
   // A rerun continues the ticket's own conversation when it can, so one ticket
   // is one thread in the sidebar rather than one per run.
   const resume = resumableSession(config, previousRuns, dir);
@@ -923,7 +982,7 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
     const exConfig = config.executors[name] ?? {};
     const resumeSessionId = resume && resume.executor === name ? resume.sessionId : undefined;
     result = await EXECUTORS[name]({
-      prompt: resumeSessionId ? [buildFollowUp(ticket, attached.messages, previousRuns, checkout), factory, accounts].filter(Boolean).join('\n\n') : prompt,
+      prompt: resumeSessionId ? [buildFollowUp(ticket, attached.messages, previousRuns, checkout), factory, accounts, proxy].filter(Boolean).join('\n\n') : prompt,
       extraEnv: credentials.env,
       resumeSessionId,
       cwd: dir,
@@ -953,7 +1012,7 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
   let verifyReport = null;
   let verified = true;
   if (project.verify && !signal.aborted) {
-    const res = await run('/bin/sh', ['-c', project.verify], { cwd: dir, signal });
+    const res = await run('/bin/sh', ['-c', project.verify], { cwd: dir, env: childEnv(), signal });
     verified = res.code === 0;
     const output = (res.stdout + res.stderr).trim().slice(-4000);
     verify = `\n\nVerify \`${project.verify}\`: ${verified ? 'passed' : `FAILED (exit ${res.code})`}\n${output.slice(-1500)}`;
@@ -988,6 +1047,7 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
         remote,
         start,
         runId: claim.runId,
+        runToken: claim.runToken,
         pushTo,
         changed,
         hostedPreview: Boolean(claim.site),
@@ -1025,14 +1085,14 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
   // A run handed back on shutdown reports nothing, so it uploads nothing.
   const hasSession = DSH_FAMILY.includes(used) && typeof result.sessionId === 'string' && result.sessionId;
   const session =
-    hasSession && signal.reason !== SHUTDOWN ? await uploadSession(config, claim.runId, result.sessionId, ticket.id) : undefined;
+    hasSession && signal.reason !== SHUTDOWN ? await uploadSession(config, claim.runId, result.sessionId, ticket.id, claim.runToken) : undefined;
 
   // Before the result closes the run, so the server still accepts them.
   if (beforeShot || afterShot) {
     await api(config, 'POST', `/node/runs/${claim.runId}/screenshots`, {
       ...(beforeShot ? { before: beforeShot } : {}),
       ...(afterShot ? { after: afterShot } : {}),
-    }).catch((error) => log(`#${ticket.id} screenshots not saved: ${error.message}`));
+    }, runTokenFor(config, claim)).catch((error) => log(`#${ticket.id} screenshots not saved: ${error.message}`));
   }
 
   return {
@@ -1149,7 +1209,7 @@ const hasCommit = async (repo, sha) => (await run('git', ['cat-file', '-e', `${s
  * found locally (this node ran it), on origin's work branch, or in its bundle.
  * Returns { commit, from } or { elsewhere } when it cannot be reached.
  */
-async function pickUp(config, repo, previousRuns, remote) {
+async function pickUp(config, repo, previousRuns, remote, token) {
   const last = [...previousRuns].reverse().find((r) => r.status === 'ok' && (r.commit_sha || r.branch));
   if (!last) return {};
   // A run from before commits were reported: only its own node has it.
@@ -1169,7 +1229,7 @@ async function pickUp(config, repo, previousRuns, remote) {
     return { commit: sha, from: `run ${last.id}'s commit ${sha.slice(0, 8)}${last.shared_ref ? ` (origin/${last.shared_ref})` : ''}` };
   }
   if (last.shared_to === 'bundle') {
-    const got = await fromBundle(config, repo, last.id);
+    const got = await fromBundle(config, repo, last.id, token);
     if (got && (await hasCommit(repo, sha))) return { commit: sha, from: `run ${last.id}'s bundle (${sha.slice(0, 8)})` };
     return { elsewhere: `${last.node_id ?? 'another node'}: run ${last.id}'s bundle could not be read${got === false ? '' : ` (${got})`}` };
   }
@@ -1177,9 +1237,9 @@ async function pickUp(config, repo, previousRuns, remote) {
 }
 
 /** Fetch a run's bundle from the portal into this repo. Returns true, or why not. */
-async function fromBundle(config, repo, runId) {
+async function fromBundle(config, repo, runId, token) {
   const res = await fetch(`${config.endpoint}/node/runs/${runId}/bundle?nodeId=${encodeURIComponent(config.nodeId)}`, {
-    headers: { authorization: `Bearer ${config.token}` },
+    headers: { authorization: `Bearer ${token ?? config.token}` },
     signal: AbortSignal.timeout(NETWORK_MS),
   }).catch((error) => ({ ok: false, status: error.message }));
   if (!res.ok) return `portal answered ${res.status}`;
@@ -1226,7 +1286,7 @@ async function fetchAttachments(config, claim, dir) {
       try {
         const res = await fetch(
           `${config.endpoint}/node/tickets/${claim.ticket.id}/files/${encodeURIComponent(f.id)}?nodeId=${encodeURIComponent(config.nodeId)}`,
-          { headers: { authorization: `Bearer ${config.token}` }, signal: AbortSignal.timeout(60_000) },
+          { headers: { authorization: `Bearer ${runTokenFor(config, claim)}` }, signal: AbortSignal.timeout(60_000) },
         );
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         writeFileSync(join(target, safe), Buffer.from(await res.arrayBuffer()));
@@ -1454,7 +1514,7 @@ class Node {
 
     entry.done = (async () => {
       let report;
-      const steps = stepSink(this.config, runId);
+      const steps = stepSink(this.config, runId, claim.runToken);
       try {
         report = await work(this.config, claim, controller.signal, this.executors, steps);
       } catch (error) {
@@ -1470,13 +1530,13 @@ class Node {
       // the queue now, without counting as an attempt. If that call fails the
       // lease lapses instead, which also requeues it.
       if (controller.signal.reason === SHUTDOWN) {
-        await api(this.config, 'POST', `/node/runs/${runId}/release`, { nodeId: this.config.nodeId }).catch(() => {});
+        await api(this.config, 'POST', `/node/runs/${runId}/release`, { nodeId: this.config.nodeId }, runTokenFor(this.config, claim)).catch(() => {});
         log(`#${ticket.id} handed back to the queue (node stopping)`);
         this.running.delete(runId);
         return;
       }
       try {
-        await api(this.config, 'POST', `/node/runs/${runId}/result`, { nodeId: this.config.nodeId, ...report });
+        await api(this.config, 'POST', `/node/runs/${runId}/result`, { nodeId: this.config.nodeId, ...report }, runTokenFor(this.config, claim));
         log(`#${ticket.id} reported (${report.ok ? 'ok' : 'failed'}) → In review`);
       } catch (error) {
         // lease_lost: the queue gave this item to someone else while we were away.
@@ -1606,7 +1666,11 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(error.message);
-  process.exit(1);
-});
+// Only run when invoked as `node fleet/node.mjs` — importing the module (a
+// test, a tool) must never start a node.
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    console.error(error.message);
+    process.exit(1);
+  });
+}

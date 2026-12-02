@@ -270,3 +270,14 @@ test('a JSX closing tag before a template on the same line does not hide later w
   const { writes } = extractUiWrites([{ path: 'view.jsx', source }]);
   assert.deepEqual(writes, ['POST /admin/projects/:param/repo/create']);
 });
+
+test('admin_fleet covers Software Factory ops canary and breaker reset writes, never as baseline gaps', () => {
+  const superagent = extractSuperagentEndpoints({ indexSource, projectOperationsSource });
+  const fleet = superagent.tools.find((tool) => tool.name === 'admin_fleet');
+  assert.ok(fleet, 'admin_fleet is registered');
+  assert.ok(fleet.endpoints.includes('POST /factory/ops/chassis-canary'));
+  assert.ok(fleet.endpoints.includes('POST /factory/tenants/:param/breakers/:param/:param/reset'));
+  assert.match(indexSource, /case 'factory_canary'/);
+  assert.match(indexSource, /case 'factory_breaker_reset'/);
+  assert.equal(baseline.some((entry) => entry.endpoint === 'POST /factory/tenants/:param/breakers/:param/:param/reset'), false);
+});

@@ -9,6 +9,34 @@
   // is user-owned — append new entries, never rewrite deployed tags.
   "migrations": [
     { "tag": "flue-class-FlueIntercomAgent", "new_sqlite_classes": ["FlueIntercomAgent"] },
+    { "tag": "sf-v3-portal-app-state", "new_sqlite_classes": ["PortalAppStateDO"] },
+  ],
+
+  "durable_objects": {
+    "bindings": [
+      { "name": "APP_STATE", "class_name": "PortalAppStateDO" },
+    ],
+  },
+
+  "workflows": [
+    {
+      "binding": "AUTOMATION_WORKFLOW",
+      "name": "factory-automation",
+      "class_name": "FactoryAutomationWorkflow",
+    },
+  ],
+
+  "queues": {
+    "producers": [
+      { "binding": "FACTORY_EVENTS_QUEUE", "queue": "factory-events" },
+    ],
+    "consumers": [
+      { "queue": "factory-events", "max_batch_size": 10, "max_batch_timeout": 5, "max_retries": 3 },
+    ],
+  },
+
+  "worker_loaders": [
+    { "binding": "TENANT_WORKERS" },
   ],
 
   // The work queue's watchdog (src/cloudflare.ts): reap lapsed leases and mail
@@ -50,6 +78,8 @@
     "MARKETING_FROM_EMAIL": "hello@ptechsolutions.net",
     // Amazon SES, when the desk's sender is set to it (keys are secrets).
     "AWS_SES_REGION": "us-east-1",
+    // B7 lockdown: all active fleet nodes (macbook, g500) run on per-node ntk_ tokens.
+    "DISABLE_LEGACY_RUNNER_TOKEN": "1",
   },
 
   // A path on the zone that already resolves, so nothing depends on

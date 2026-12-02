@@ -24,6 +24,7 @@ import { MachineOnboarding, MachineStatusPill } from './machine.jsx';
 import { MarketingView } from './marketing.jsx';
 import { SeoView } from './seo.jsx';
 import { HealthView } from './health.jsx';
+import { FactoryOpsView } from './factory-ops.jsx';
 import { STYLES } from './styles.js';
 import { ProjectView } from './project.jsx';
 import { createTaskSubmission, createProjectSubmission, destinationFromHash, workbenchAllowed, projectCreationRequest } from './workbench.js';
@@ -37,6 +38,7 @@ const VIEWS = [
   { key: 'marketing', label: 'Marketing', icon: 'megaphone' },
   { key: 'seo', label: 'SEO', icon: 'seo' },
   { key: 'fleet', label: 'Fleet', icon: 'fleet' },
+  { key: 'factory', label: 'Factory', icon: 'spark' },
   { key: 'clients', label: 'Clients', icon: 'clients' },
   { key: 'settings', label: 'Settings', icon: 'settings' },
 ];
@@ -533,6 +535,8 @@ function View({ name }) {
       return <HealthView />;
     case 'fleet':
       return <FleetView />;
+    case 'factory':
+      return <FactoryOpsView />;
     case 'clients':
       return <ClientsView />;
     case 'superagent':

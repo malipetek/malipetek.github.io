@@ -38,6 +38,15 @@ import readline from 'node:readline';
  * agent's event stream without waiting for it to finish.
  */
 /**
+ * Names that must never reach an executor's child environment: the node's
+ * long-lived fleet credentials. The node process speaks to the portal for the
+ * run; the child gets at most the ephemeral per-run rtk_ (PTECH_RUN_TOKEN),
+ * which dies with its run. A stolen child env must never carry a token that
+ * outlives it.
+ */
+export const NEVER_PASS_ENV = ['NODE_TOKEN', 'RUNNER_TOKEN'];
+
+/**
  * A run's child environment: this process's, plus the client credentials the
  * run fetched (fleet/node.mjs `fetchCredentials`). The values exist only in the
  * child's environment; DSH_PASS_ENV names them so the Harness's external agents
@@ -45,9 +54,11 @@ import readline from 'node:readline';
  * @param extra - NAME → value, or undefined.
  */
 export function runEnv(extra) {
+  const base = { ...process.env };
+  for (const name of NEVER_PASS_ENV) delete base[name];
   const names = extra ? Object.keys(extra) : [];
-  if (!names.length) return { ...process.env };
-  return { ...process.env, ...extra, DSH_PASS_ENV: names.join(',') };
+  if (!names.length) return base;
+  return { ...base, ...extra, DSH_PASS_ENV: names.join(',') };
 }
 
 export function run(cmd, args, { cwd, input, signal, env, finishOn, onLine } = {}) {

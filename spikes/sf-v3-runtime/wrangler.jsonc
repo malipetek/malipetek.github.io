@@ -1,0 +1,33 @@
+{
+  // Validated against wrangler@4.132.0's config-schema.json (../../worker/node_modules/wrangler).
+  "$schema": "../../worker/node_modules/wrangler/config-schema.json",
+  "name": "sf-v3-runtime-spike",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-29",
+
+  // PortalAppSupervisor: SQLite-backed DO. new_sqlite_classes is required —
+  // `new_classes` would give it the legacy KV storage engine instead.
+  "durable_objects": {
+    "bindings": [
+      { "name": "PORTAL_APP_SUPERVISOR", "class_name": "PortalAppSupervisor" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["PortalAppSupervisor"] }
+  ],
+
+  // ONE statically registered workflow class; the dag it runs is a param.
+  "workflows": [
+    {
+      "binding": "AUTOMATION_WORKFLOW",
+      "name": "automation",
+      "class_name": "AutomationWorkflow"
+    }
+  ],
+
+  // Worker Loader (dynamic worker loading). First-class config key in
+  // wrangler 4.x — earlier betas used unsafe.bindings / dispatch_namespaces.
+  "worker_loaders": [
+    { "binding": "TENANT_WORKERS" }
+  ]
+}

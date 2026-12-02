@@ -31,6 +31,7 @@ import { marketing, publisher, unsubscribe } from './marketing.ts';
 import { seo } from './seo.ts';
 import { kb, kbMcp, mcp } from './kb.ts';
 import { oauth } from './oauth.ts';
+import { factoryApi } from './factoryApi.ts';
 import {
   isAllowedOrigin,
   clientIp,
@@ -140,6 +141,8 @@ app.route('/mcp', mcp);
 app.route('/kb-mcp', kbMcp);
 // OAuth for MCP clients that will not take a pasted key. See src/oauth.ts.
 app.route('/', oauth);
+// Software Factory v3 control-plane API & generic ingress. See src/factoryApi.ts.
+app.route('/', factoryApi);
 
 app.get('/health', (c) =>
   json(
