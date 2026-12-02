@@ -328,11 +328,14 @@ export async function buildProjectOnboarding(
     env.DB.prepare('SELECT integration, ok, detail, checked_at FROM project_integration_checks WHERE project_id = ?')
       .bind(projectId)
       .all<{ integration: string; ok: number; detail: string | null; checked_at: number }>(),
-    env.DB.prepare('SELECT id, name, state, production_url FROM sites WHERE project_id = ?').bind(projectId).all<{
+    env.DB.prepare('SELECT id, name, slug, state, host, custom_domain, cloudflare_production_url FROM sites WHERE project_id = ?').bind(projectId).all<{
       id: string;
       name: string | null;
+      slug: string | null;
       state: string;
-      production_url: string | null;
+      host: string | null;
+      custom_domain: string | null;
+      cloudflare_production_url: string | null;
     }>(),
     env.DB.prepare(`SELECT count(*) AS n FROM tickets WHERE project_id = ? AND kind != 'intake'`).bind(projectId).first<{ n: number }>(),
     env.DB.prepare('SELECT project_id, current_step, dismissed, skipped_steps, completed_at, updated_at FROM project_onboarding_state WHERE project_id = ?')
@@ -501,6 +504,11 @@ export async function buildProjectOnboarding(
   // 5a. Hosting (for websites)
   if (needsWebHosting) {
     const readySite = sites.find((s) => s.state === 'ready');
+    const readySiteUrl = readySite
+      ? readySite.custom_domain
+        ? `https://${readySite.custom_domain}`
+        : readySite.cloudflare_production_url || (readySite.slug ? `https://${readySite.slug}.ptechsolutions.dev` : null)
+      : null;
     const hostingDone = Boolean(deployTarget || readySite);
     const hostingSkipped = skipped.has('hosting');
     steps.push({
@@ -513,7 +521,7 @@ export async function buildProjectOnboarding(
       detail: deployTarget
         ? `Adopted ${deployTarget.provider} (${deployTarget.name} · branch ${deployTarget.productionBranch}).`
         : readySite
-          ? `Live preview active${readySite.production_url ? ` at ${readySite.production_url}` : ''}.`
+          ? `Live preview active${readySiteUrl ? ` at ${readySiteUrl}` : ''}.`
           : 'No hosting target linked yet — connect Cloudflare OAuth to adopt your existing site, or skip to use PTech previews.',
       visual: 'cloudflare',
       steps: [

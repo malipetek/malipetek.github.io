@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import {
   __resetOnboardingCacheForTests,
@@ -228,5 +230,65 @@ test('chatProjectOnboarding runs tool calls, verifies ASC Individual Key, and pe
     assert.equal(out.onboarding.progress.ready, true);
     assert.equal(out.onboarding.messages.length, 2);
     assert.equal(messages.length, 2);
+  }
+});
+
+test('buildProjectOnboarding, updateOnboardingState and chatProjectOnboarding run cleanly against real SQLite migrations (0001..0057 auto-bootstrap)', async () => {
+  __resetOnboardingCacheForTests();
+  const sql = new DatabaseSync(':memory:');
+  for (const file of readdirSync(new URL('../migrations/', import.meta.url))
+    .filter((f) => f.endsWith('.sql') && !f.startsWith('0058_'))
+    .sort()) {
+    sql.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  }
+  sql.exec(`
+    INSERT INTO users (id, email, role, created_at, verified_at) VALUES ('u-admin', 'malipetek@gmail.com', 'admin', 100, 100);
+    INSERT INTO projects (id, slug, name, kind, solutions, owner_user_id, created_at) VALUES ('p-leziz', 'leziz-app', 'Leziz App', 'existing', '["mobile-cross"]', 'u-admin', 100);
+    INSERT INTO sites (id, project_id, slug, name, state, host, custom_domain, created_at, updated_at) VALUES ('s-1', 'p-leziz', 'leziz-app', 'Leziz Web', 'ready', 'ours', 'leziz.example.com', 100, 100);
+  `);
+  const DB = {
+    prepare(query: string) {
+      let values: unknown[] = [];
+      const stmt = {
+        bind(...args: unknown[]) {
+          values = args.map((v) => (v === undefined ? null : v));
+          return stmt;
+        },
+        async first() {
+          return sql.prepare(query).get(...(values as never[])) ?? null;
+        },
+        async all() {
+          return { results: sql.prepare(query).all(...(values as never[])) };
+        },
+        async run() {
+          const r = sql.prepare(query).run(...(values as never[]));
+          return { meta: { changes: Number(r.changes) } };
+        },
+      };
+      return stmt;
+    },
+    async batch(statements: { run: () => Promise<unknown> }[]) {
+      return Promise.all(statements.map((s) => s.run()));
+    },
+  };
+  const env = { DB, SESSION_SECRET: 'test-session-secret-0123456789abcdef', PORTAL_URL: 'https://ptechsolutions.net' } as any;
+
+  const snap = await buildProjectOnboarding(env, 'p-leziz', 'admin');
+  assert.ok(snap);
+  assert.equal(snap.projectName, 'Leziz App');
+  assert.ok(snap.steps.some((s) => s.id === 'pipelines'));
+
+  await updateOnboardingState(env, 'p-leziz', { currentStep: 'pipelines', skipStep: 'pipelines' });
+  const chat = await chatProjectOnboarding(
+    env,
+    'p-leziz',
+    { userId: 'u-admin', email: 'malipetek@gmail.com', name: 'Ali', role: 'admin' },
+    'How should we build this app?',
+    { stepId: 'pipelines' },
+  );
+  assert.equal(chat.ok, true);
+  if (chat.ok) {
+    assert.equal(chat.onboarding.messages.length, 2);
+    assert.equal(chat.onboarding.steps.find((s) => s.id === 'pipelines')?.state, 'skipped');
   }
 });
