@@ -43,6 +43,7 @@ import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { SOLUTION_CATALOG, INTEGRATION_CATALOG, cleanSolutions, fieldBelongs, integrationStatus, integrationsFor, parseSolutions, requiresFor } from './solutions.ts';
 import { verifyIntegration } from './integrations.ts';
+import { createXcodeCloudWorkflow, inspectProjectPipelines, type CreateXcodeCloudWorkflowInput } from './pipelines.ts';
 import { ATTENTION_KEYS, billOf, DEFAULT_ATTENTION, money, priceLine, priceOf } from '../../src/lib/pricing.js';
 import { claimTicketById, finishRun, normalizeReport, sessionKey, sharedLine, ticketRuns } from './runs.ts';
 import { finishContentCycle } from './content.ts';
@@ -1231,6 +1232,17 @@ for (const prefix of ['/portal/admin', '/admin']) {
       .bind(integration, result.ok ? 1 : 0, result.detail ?? result.error ?? null, now(), id, project.solutions, id, ...names, JSON.stringify(rows.map(row => [row.name, row.value_enc]))).run();
     c.header('Cache-Control', 'no-store');
     return recorded.meta.changes ? reply(c, result) : reply(c, { ok: false, error: 'credentials_changed' }, 409);
+  });
+  portal.get(`${prefix}/projects/:id/pipelines`, async c => {
+    const view = await inspectProjectPipelines(c.env, c.req.param('id'));
+    c.header('Cache-Control', 'no-store');
+    return view ? reply(c, view) : reply(c, { error: 'not_found' }, 404);
+  });
+  portal.post(`${prefix}/projects/:id/pipelines/xcode-cloud/workflow`, async c => {
+    const body = (await readJson<CreateXcodeCloudWorkflowInput>(c)) ?? {};
+    const out = await createXcodeCloudWorkflow(c.env, c.req.param('id'), body);
+    c.header('Cache-Control', 'no-store');
+    return out.ok ? reply(c, out, 201) : reply(c, { ok: false, error: out.error }, out.status ?? 400);
   });
 }
 

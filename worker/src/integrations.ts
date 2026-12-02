@@ -327,9 +327,9 @@ async function verifyShopify(fields: Fields, fetchImpl: Fetch): Promise<VerifyRe
 
 /* ------------------------------------------------------- app-store-connect */
 
-async function verifyAppStoreConnect(fields: Fields, fetchImpl: Fetch): Promise<VerifyResult> {
-  const absent = missing(fields, 'ASC_KEY_ID', 'ASC_ISSUER_ID', 'ASC_PRIVATE_KEY');
-  if (absent) return { ok: false, error: absent };
+export async function signAppStoreConnectJwt(fields: Fields): Promise<{ jwt: string; keyType: 'team' | 'individual' }> {
+  const absent = missing(fields, 'ASC_KEY_ID', 'ASC_PRIVATE_KEY');
+  if (absent) throw new Error(absent);
   const key = await crypto.subtle.importKey(
     'pkcs8',
     pemToBytes(value(fields, 'ASC_PRIVATE_KEY')),
@@ -338,12 +338,24 @@ async function verifyAppStoreConnect(fields: Fields, fetchImpl: Fetch): Promise<
     ['sign'],
   );
   const issuedAt = epochSeconds();
+  const issuerId = value(fields, 'ASC_ISSUER_ID');
+  const keyType: 'team' | 'individual' = issuerId ? 'team' : 'individual';
+  const payload = issuerId
+    ? { iss: issuerId, iat: issuedAt, exp: issuedAt + 1200, aud: 'appstoreconnect-v1' }
+    : { sub: 'user', iat: issuedAt, exp: issuedAt + 1200, aud: 'appstoreconnect-v1' };
   const jwt = await signJwt(
     'ES256',
     key,
     { alg: 'ES256', kid: value(fields, 'ASC_KEY_ID'), typ: 'JWT' },
-    { iss: value(fields, 'ASC_ISSUER_ID'), iat: issuedAt, exp: issuedAt + 1200, aud: 'appstoreconnect-v1' },
+    payload,
   );
+  return { jwt, keyType };
+}
+
+async function verifyAppStoreConnect(fields: Fields, fetchImpl: Fetch): Promise<VerifyResult> {
+  const absent = missing(fields, 'ASC_KEY_ID', 'ASC_PRIVATE_KEY');
+  if (absent) return { ok: false, error: absent };
+  const { jwt, keyType } = await signAppStoreConnectJwt(fields);
   const res = await send(fetchImpl, 'https://api.appstoreconnect.apple.com/v1/apps?limit=5', {
     method: 'GET',
     headers: { Authorization: `Bearer ${jwt}`, Accept: 'application/json' },
@@ -351,7 +363,7 @@ async function verifyAppStoreConnect(fields: Fields, fetchImpl: Fetch): Promise<
   const body = await readJson(res);
   if (!res.ok) return httpFailure('app-store-connect', res.status, body, fields);
   if (!Array.isArray(body?.data)) return badResponse('app-store-connect', body, fields);
-  return { ok: true, detail: `${body.data.length} apps` };
+  return { ok: true, detail: keyType === 'individual' ? `${body.data.length} apps (individual key)` : `${body.data.length} apps` };
 }
 
 /* ------------------------------------------------------------ google cloud */

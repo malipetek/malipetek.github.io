@@ -24,3 +24,10 @@ test('project.update passes ownerUserId through to the same PATCH, null included
  // Still the same field list: nothing else may ride along.
  assert.deepEqual(projectOperationRequest('project.update',{projectId:'p',ownerUserId:'u1',owner:'u2',role:'admin'}).body,{ownerUserId:'u1'});
 });
+test('pipelines operations map to the same build-pipeline routes as the Setup tab',()=>{
+ assert.deepEqual(projectOperationRequest('pipelines.read',{projectId:'shipfit'}),{method:'GET',path:'/admin/projects/shipfit/pipelines'});
+ assert.deepEqual(
+  projectOperationRequest('pipelines.xcode_cloud_workflow',{projectId:'shipfit',branch:'main',scheme:'ShipFit',containerFilePath:'ShipFit.xcodeproj',testFlight:true,secret:'ignored'}),
+  {method:'POST',path:'/admin/projects/shipfit/pipelines/xcode-cloud/workflow',body:{branch:'main',scheme:'ShipFit',containerFilePath:'ShipFit.xcodeproj',testFlight:true}},
+ );
+});

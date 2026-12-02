@@ -1,4 +1,4 @@
-export type Field = { name: string; label: string; secret: boolean; multiline?: boolean; placeholder?: string; optional?: boolean };
+export type Field = { name: string; label: string; secret: boolean; multiline?: boolean; fileAccept?: string; placeholder?: string; optional?: boolean };
 export type Integration = { id: string; label: string; vendor: string; fields: Field[]; steps: string[]; docs: string; scope: string };
 type IntegrationRef = { id: string; optional: boolean };
 export type Solution = { id: string; label: string; summary: string; requires: string[]; integrations: IntegrationRef[]; deliverables: string[]; questions: string[] };
@@ -88,18 +88,23 @@ export const INTEGRATION_CATALOG: Integration[] = [
   {
     id: 'app-store-connect', label: 'App Store Connect', vendor: 'Apple',
     fields: [
-      { name: 'ASC_ISSUER_ID', label: 'Issuer ID', secret: false },
+      { name: 'ASC_ISSUER_ID', label: 'Issuer ID (Team keys only)', secret: false, optional: true },
       { name: 'ASC_KEY_ID', label: 'Key ID', secret: false },
-      { name: 'ASC_PRIVATE_KEY', label: 'Private key (.p8)', secret: true, multiline: true, placeholder: '-----BEGIN PRIVATE KEY-----' },
+      { name: 'ASC_PRIVATE_KEY', label: 'Private key (.p8)', secret: true, multiline: true, fileAccept: '.p8', placeholder: '-----BEGIN PRIVATE KEY-----' },
       { name: 'APPLE_TEAM_ID', label: 'Apple Developer Team ID', secret: false, optional: true },
     ],
-    steps: ['In App Store Connect, open Users and Access → Integrations → App Store Connect API.', 'Under Team Keys, create a key for this project with the App Manager role.', 'Copy the Issuer ID and Key ID. Download the .p8 file (Apple only offers it once) and paste its full contents, including the first and last lines.', 'If we ask for the Developer Team ID for signing, find it in Membership details in your Apple Developer account.'],
-    docs: 'https://developer.apple.com/documentation/appstoreconnectapi/creating-api-keys-for-app-store-connect-api', scope: 'App Manager can manage releases; an Apple team API key is not limited to one app.',
+    steps: [
+      'Open App Store Connect → Users and Access → Integrations → App Store Connect API (https://appstoreconnect.apple.com/access/integrations/api).',
+      'For single-app access (recommended with Xcode Cloud, TestFlight, or metadata), create an Individual API Key for a user limited to this app and leave Issuer ID blank. For signing/provisioning or notarization outside Xcode Cloud, create a Team Key with the App Manager role and copy the Issuer ID.',
+      'Copy the Key ID and download the .p8 private key file (Apple only offers it once). Drop or load the .p8 file (which fills Key ID automatically from AuthKey_<ID>.p8) or paste its full contents, including the first and last lines.',
+      'If we ask for the Developer Team ID for signing, find it in Membership details in your Apple Developer account.',
+    ],
+    docs: 'https://developer.apple.com/documentation/appstoreconnectapi/creating-api-keys-for-app-store-connect-api', scope: 'Individual keys inherit one user’s app access (ideal with Xcode Cloud); Team keys cover all apps on the team and are needed for provisioning or notarization.',
   },
   {
     id: 'google-play', label: 'Google Play Console', vendor: 'Google',
     fields: [
-      { name: 'GOOGLE_PLAY_SERVICE_ACCOUNT_JSON', label: 'Service account key (JSON)', secret: true, multiline: true },
+      { name: 'GOOGLE_PLAY_SERVICE_ACCOUNT_JSON', label: 'Service account key (JSON)', secret: true, multiline: true, fileAccept: '.json' },
       { name: 'GOOGLE_PLAY_PACKAGE_NAME', label: 'App package name', secret: false, optional: true, placeholder: 'com.example.app' },
     ],
     steps: ['In Google Cloud, enable the Google Play Android Developer API and create a service account for this work.', 'In Play Console, open Users and permissions and invite the service account email. Give it access to the target app and permission to release to the agreed testing or production tracks.', 'Create and download a JSON key for that service account, if your organization allows it, and paste the whole file. Enter the app package name if you have it.'],
@@ -144,7 +149,7 @@ export const INTEGRATION_CATALOG: Integration[] = [
   {
     id: 'gcp', label: 'Google Cloud', vendor: 'Google',
     fields: [
-      { name: 'GCP_SERVICE_ACCOUNT_JSON', label: 'Service account key (JSON)', secret: true, multiline: true },
+      { name: 'GCP_SERVICE_ACCOUNT_JSON', label: 'Service account key (JSON)', secret: true, multiline: true, fileAccept: '.json' },
       { name: 'GCP_PROJECT_ID', label: 'Project ID', secret: false, placeholder: 'my-project' },
     ],
     steps: ['Copy the Project ID from the Google Cloud project selector.', 'Under IAM & Admin → Service Accounts, create an account for this work. Grant only the roles needed on the relevant resources.', 'If permitted by your organization, create and download a JSON key and paste its full contents. For keyless access, ask for our service account email and grant it the agreed roles instead of creating a key; confirm that setup with us separately.'],
@@ -164,7 +169,7 @@ export const INTEGRATION_CATALOG: Integration[] = [
     id: 'ga4', label: 'Google Analytics 4', vendor: 'Google',
     fields: [
       { name: 'GA4_PROPERTY_ID', label: 'GA4 Property ID', secret: false, placeholder: '123456789' },
-      { name: 'GA4_SERVICE_ACCOUNT_JSON', label: 'Service account key (JSON)', secret: true, multiline: true },
+      { name: 'GA4_SERVICE_ACCOUNT_JSON', label: 'Service account key (JSON)', secret: true, multiline: true, fileAccept: '.json' },
     ],
     steps: ['In Google Analytics, open Admin → Property Details and copy the numeric Property ID.', 'In Google Cloud, enable the Google Analytics Data API and create a service account with a JSON key.', 'In Google Analytics → Property Access Management, add that service account email with the Viewer role only, then paste the Property ID and JSON key.'],
     docs: 'https://developers.google.com/analytics/devguides/reporting/data/v1', scope: 'Viewer-only access to the selected GA4 property.',

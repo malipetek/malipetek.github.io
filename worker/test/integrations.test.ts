@@ -229,6 +229,30 @@ test('app-store-connect builds a valid ES256 JWT and counts the apps', async () 
   assert.ok(checked.payload.exp - checked.payload.iat <= 1200, 'token lives at most 20 minutes');
 });
 
+test('app-store-connect supports single-app Individual Keys with sub=user when Issuer ID is omitted', async () => {
+  const { privatePem, publicKey } = await ecKeyPair();
+  const { impl, calls } = recorder(() => json({ data: [{ id: 'app-1' }] }));
+
+  const result = await verifyIntegration(
+    'app-store-connect',
+    {
+      ASC_KEY_ID: 'INDIVKEY99',
+      ASC_PRIVATE_KEY: privatePem,
+    },
+    impl,
+  );
+
+  assert.deepEqual(result, { ok: true, detail: '1 apps (individual key)' });
+  assert.equal(calls.length, 1);
+  const jwt = calls[0].headers.authorization.slice('Bearer '.length);
+  const checked = await checkJwt(jwt, publicKey, 'ES256');
+  assert.equal(checked.valid, true);
+  assert.deepEqual(checked.header, { alg: 'ES256', kid: 'INDIVKEY99', typ: 'JWT' });
+  assert.equal(checked.payload.iss, undefined);
+  assert.equal(checked.payload.sub, 'user');
+  assert.equal(checked.payload.aud, 'appstoreconnect-v1');
+});
+
 /* ------------------------------------------------------------------ google */
 
 test('gcp signs an RS256 assertion, exchanges it and reads the project', async () => {
@@ -427,7 +451,7 @@ test('unknown integrations and missing fields are plain errors and never fetch',
   });
   assert.deepEqual(await verifyIntegration('app-store-connect', { ASC_KEY_ID: 'x' }, impl), {
     ok: false,
-    error: 'missing ASC_ISSUER_ID',
+    error: 'missing ASC_PRIVATE_KEY',
   });
   assert.equal(fetched, 0);
 });

@@ -6,7 +6,7 @@
  * (solutions.js), so the chips render even before /admin/settings answers —
  * and for a trusted developer, who never gets the settings catalog at all.
  */
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useAdmin } from './store.js';
 import { SOLUTION_CATALOG, INTEGRATION_CATALOG } from './solutions.js';
 import { ago, errorText } from './format.js';
@@ -93,6 +93,92 @@ const psolStore = {
 /** The test seam: project-solutions.test.mjs seeds the rows to render each state. */
 export const __psolStore = psolStore;
 
+const MOBILE_SOLUTIONS = new Set(['mobile-ios', 'mobile-android', 'mobile-cross', 'app-release']);
+const PIPELINE_LABELS = { 'xcode-cloud': 'Xcode Cloud', 'github-actions': 'GitHub Actions', eas: 'Expo EAS' };
+const activePipelineNames = (active) => (active ?? []).map((id) => PIPELINE_LABELS[id] ?? id).join(', ');
+
+const IDLE_PIPELINES = { loaded: false, view: null, error: null };
+const pipelinesStore = {
+  byProject: new Map(),
+  listeners: new Set(),
+  inflight: new Set(),
+  subscribe(listener) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  },
+  snapshot(id) {
+    return this.byProject.get(String(id)) ?? IDLE_PIPELINES;
+  },
+  emit() {
+    for (const listener of this.listeners) listener();
+  },
+  async load(api, id) {
+    const key = String(id);
+    if (this.inflight.has(key)) return;
+    this.inflight.add(key);
+    try {
+      const view = await api('GET', `/admin/projects/${encodeURIComponent(key)}/pipelines`);
+      this.byProject.set(key, { loaded: true, view: view ?? null, error: null });
+    } catch (error) {
+      const previous = this.byProject.get(key) ?? IDLE_PIPELINES;
+      this.byProject.set(key, { ...previous, loaded: true, error });
+    } finally {
+      this.inflight.delete(key);
+    }
+    this.emit();
+  },
+};
+
+export const __pipelinesStore = pipelinesStore;
+
+/** Derive companion values from a dropped credential file (e.g. AuthKey_<ID>.p8 -> ASC_KEY_ID). */
+export function extractCredentialFile(entry, fieldName, fileName, text, currentValues = {}) {
+  const updates = { [fieldName]: text };
+  const allowed = new Set((entry?.fields ?? []).map((f) => f.name));
+  const empty = (name) => allowed.has(name) && !String(currentValues?.[name] ?? '').trim();
+  const base = String(fileName ?? '').split(/[\\/]/).pop() ?? '';
+  const ascMatch = /^AuthKey_([A-Za-z0-9]+)\.p8$/i.exec(base);
+  if (ascMatch && empty('ASC_KEY_ID')) updates.ASC_KEY_ID = ascMatch[1];
+  if (String(text ?? '').trim().startsWith('{') && empty('GCP_PROJECT_ID')) {
+    try {
+      const parsed = JSON.parse(text);
+      if (typeof parsed?.project_id === 'string' && parsed.project_id.trim()) {
+        updates.GCP_PROJECT_ID = parsed.project_id.trim();
+      }
+    } catch {
+      // Not valid JSON; keep only the raw field value.
+    }
+  }
+  return updates;
+}
+
+function ciSetupBrief(project, provider, solutions) {
+  const isIos = solutions.includes('mobile-ios') || solutions.includes('app-release');
+  const isAndroid = solutions.includes('mobile-android');
+  const isCross = solutions.includes('mobile-cross');
+  if (provider === 'eas') {
+    return {
+      title: `Set up Expo EAS automated builds for ${project.name}`,
+      brief: [
+        `Configure Expo Application Services (EAS) automated builds for ${project.name}.`,
+        '1. Inspect the repository and add or update eas.json with development, preview (internal distribution), and production build profiles.',
+        '2. Add a GitHub Actions workflow (.github/workflows/eas-build.yml) that validates on pull requests and triggers EAS builds on pushes to main using EXPO_TOKEN.',
+        '3. Document any remaining store credentials or secrets needed in a short note on this ticket.',
+      ].join('\n'),
+    };
+  }
+  const targets = [isIos && 'iOS (TestFlight)', isAndroid && 'Android (Google Play)', isCross && 'iOS + Android'].filter(Boolean).join(', ') || 'app';
+  return {
+    title: `Set up GitHub Actions CI/CD for ${project.name}`,
+    brief: [
+      `Set up automated GitHub Actions builds for ${project.name} (${targets}).`,
+      '1. Inspect the repository structure (Xcode project/workspace, Gradle, or cross-platform tooling) and add .github/workflows/ci-release.yml.',
+      '2. Run build/test verification on pull requests, and archive + upload TestFlight / testing builds on pushes to main (or version tags).',
+      '3. Read credentials from GitHub Actions secrets (never commit keys) and list the exact secret names required in the PR summary.',
+    ].join('\n'),
+  };
+}
+
 const dotState = (row) =>
   !row.connected && row.required ? 'bad'
     : row.verifiedAt && !row.verifyError ? 'ok'
@@ -117,6 +203,8 @@ export function ProjectSolutions({ project }) {
   const [busy, setBusy] = useState(false);
   const [verifying, setVerifying] = useState(null);
   const [entering, setEntering] = useState(null);
+  const [creatingXc, setCreatingXc] = useState(false);
+  const [queueingCi, setQueueingCi] = useState(null);
 
   // The project object is re-fetched on every reload; follow the server's
   // kinds unless a save of ours is still in flight.
@@ -133,6 +221,15 @@ export function ProjectSolutions({ project }) {
   const status = useSyncExternalStore(subscribe, read, read);
   const refreshStatus = useCallback(() => void psolStore.load(api, id), [api, id]);
   useEffect(() => { refreshStatus(); }, [refreshStatus]);
+
+  const wantsPipelines = selected.some((sid) => MOBILE_SOLUTIONS.has(sid));
+  const subscribePipelines = useCallback((listener) => pipelinesStore.subscribe(listener), []);
+  const readPipelines = useCallback(() => pipelinesStore.snapshot(id), [id]);
+  const pipelinesState = useSyncExternalStore(subscribePipelines, readPipelines, readPipelines);
+  const refreshPipelines = useCallback(() => void pipelinesStore.load(api, id), [api, id]);
+  useEffect(() => {
+    if (wantsPipelines) refreshPipelines();
+  }, [wantsPipelines, refreshPipelines]);
 
   const choose = (next) => {
     if (busy) return;
@@ -163,7 +260,21 @@ export function ProjectSolutions({ project }) {
       .finally(() => {
         setVerifying(null);
         void refreshStatus();
+        if (wantsPipelines) void refreshPipelines();
       });
+  };
+
+  const queueCiSetup = (provider) => {
+    if (queueingCi) return;
+    setQueueingCi(provider);
+    const { title, brief } = ciSetupBrief(project, provider, selected);
+    api('POST', '/admin/work', { projectId: project.id, title, brief, approve: false, source: 'dsh' })
+      .then((res) => {
+        notify(`Drafted task #${res?.id ?? ''} to set up ${PIPELINE_LABELS[provider] ?? provider}.`);
+        void reload?.();
+      })
+      .catch((error) => notify(errorText(error), 'error'))
+      .finally(() => setQueueingCi(null));
   };
 
   const copySteps = async (entry) => {
@@ -185,14 +296,20 @@ export function ProjectSolutions({ project }) {
   const canBuild = (node) => requires.every((r) => (node.capabilities ?? []).includes(r));
   const capable = requires.length ? nodes.filter((node) => node.online && canBuild(node)) : [];
   const offlineCapable = requires.length ? nodes.filter((node) => !node.online && canBuild(node)) : [];
+  const pipelines = pipelinesState.view;
+  const hasCloudBuilds = Boolean(pipelines?.hasCloudBuilds);
   const needsText = requirementText(requirementWords(requires, catalog?.capabilities));
-  const fleetNote = !requires.length ? null : capable.length
-    ? <p className="aw-psol__fleet">Needs {needsText} · {machineText(capable)}.</p>
-    : fleetKnown
-      ? <p className="aw-psol__fleet aw-psol__fleet--warn">Needs {needsText} · no online machine can build it yet{offlineCapable.length ? ` — ${machineText(offlineCapable, 'offline')}` : ''}.</p>
-      : <p className="aw-psol__fleet">Needs {needsText}.</p>;
+  const fleetNote = !requires.length ? null
+    : hasCloudBuilds && requires.some((r) => r === 'os:macos' || r === 'xcode')
+      ? <p className="aw-psol__fleet">Cloud builds active ({activePipelineNames(pipelines.active)}) · {needsText} optional for local builds.</p>
+      : capable.length
+        ? <p className="aw-psol__fleet">Needs {needsText} · {machineText(capable)}.</p>
+        : fleetKnown
+          ? <p className="aw-psol__fleet aw-psol__fleet--warn">Needs {needsText} · no online machine can build it yet{offlineCapable.length ? ` — ${machineText(offlineCapable, 'offline')}` : ''}.</p>
+          : <p className="aw-psol__fleet">Needs {needsText}.</p>;
 
   const rows = status.integrations;
+  const showPipelines = wantsPipelines || hasCloudBuilds;
   return <div className="aw-psol">
     <p className="aw-psol__h">Kind of work</p>
     <Chips value={selected} options={solutionsCatalog.map((s) => ({ value: s.id, label: s.label, hint: s.summary }))} onChange={choose} disabled={busy} />
@@ -232,6 +349,18 @@ export function ProjectSolutions({ project }) {
           </ul>}
       </>
     ) : null}
+    {showPipelines && pipelines ? (
+      <ProjectPipelinesSection
+        project={project}
+        solutions={selected}
+        pipelines={pipelines}
+        error={pipelinesState.error}
+        queueing={queueingCi}
+        onRefresh={refreshPipelines}
+        onCreateXcodeCloud={() => setCreatingXc(true)}
+        onQueueSetup={queueCiSetup}
+      />
+    ) : null}
     {chosen.length ? (
       <details className="aw-psol__brief">
         <summary>What we deliver / ask the client</summary>
@@ -244,8 +373,181 @@ export function ProjectSolutions({ project }) {
         </div>)}
       </details>
     ) : null}
-    {entering ? <IntegrationFieldsModal project={project} entry={entering} onClose={() => setEntering(null)} onSaved={refreshStatus} /> : null}
+    {entering ? <IntegrationFieldsModal project={project} entry={entering} onClose={() => setEntering(null)} onSaved={() => { refreshStatus(); if (wantsPipelines) refreshPipelines(); }} /> : null}
+    {creatingXc && pipelines ? (
+      <XcodeCloudWorkflowModal
+        project={project}
+        pipelines={pipelines}
+        onClose={() => setCreatingXc(false)}
+        onCreated={() => { setCreatingXc(false); refreshPipelines(); }}
+      />
+    ) : null}
   </div>;
+}
+
+function ProjectPipelinesSection({ project, solutions, pipelines, error, queueing, onRefresh, onCreateXcodeCloud, onQueueSetup }) {
+  const showIos = solutions.includes('mobile-ios') || solutions.includes('app-release') || solutions.includes('mobile-cross') || pipelines.xcodeCloud.workflows.length > 0;
+  const showEas = solutions.includes('mobile-cross') || pipelines.eas.detected;
+  const xc = pipelines.xcodeCloud;
+  const xcActive = xc.workflows.length > 0;
+  const gha = pipelines.githubActions;
+  const latest = xc.latestBuild;
+  const latestNote = latest
+    ? `build #${latest.number} ${String(latest.completionStatus ?? latest.state).toLowerCase()}`
+    : null;
+  const xcDot = xcActive ? 'ok' : xc.error ? 'warn' : xc.linked ? 'warn' : 'muted';
+  return (
+    <>
+      <p className="aw-psol__h">Automated builds</p>
+      {error ? <ErrorNote error={error} onRetry={onRefresh} /> : null}
+      <ul className="aw-psol__rows">
+        {showIos ? (
+          <li className="aw-psol__row">
+            <Dot state={xcDot} />
+            <div className="aw-psol__rowmain">
+              <strong>Xcode Cloud</strong>
+              <Tag tone={xcActive ? undefined : 'dash'}>
+                {xcActive ? 'active' : xc.linked ? 'ready' : pipelines.recommended === 'xcode-cloud' ? 'recommended' : 'optional'}
+              </Tag>
+              {xcActive ? (
+                <span className="aw-muted">
+                  {xc.workflows.map((w) => w.name).join(', ')}{latestNote ? ` · ${latestNote}` : ''}
+                </span>
+              ) : xc.linked ? (
+                <span className="aw-muted">GitHub linked — ready to create a TestFlight workflow</span>
+              ) : xc.ascConnected ? (
+                <span className="aw-muted">25 free hrs/mo + automatic signing — link GitHub once in App Store Connect</span>
+              ) : (
+                <span className="aw-muted">Connect App Store Connect above to detect or create Xcode Cloud workflows</span>
+              )}
+              {xc.error ? <span className="aw-psol__err">{xc.error}</span> : null}
+            </div>
+            <div className="aw-psol__rowact">
+              {xc.linked ? (
+                <Button size="sm" kind={xcActive ? 'default' : 'primary'} onClick={onCreateXcodeCloud}>
+                  {xcActive ? 'Add workflow' : 'Create TestFlight workflow'}
+                </Button>
+              ) : xc.ascConnected ? (
+                <a className="aw-link aw-psol__copy" href={pipelines.xcodeCloudSetupUrl} target="_blank" rel="noreferrer">
+                  Open App Store Connect
+                </a>
+              ) : null}
+              <Button size="sm" onClick={onRefresh}>Refresh</Button>
+            </div>
+          </li>
+        ) : null}
+        <li className="aw-psol__row">
+          <Dot state={gha.detected ? 'ok' : gha.error ? 'warn' : 'muted'} />
+          <div className="aw-psol__rowmain">
+            <strong>GitHub Actions</strong>
+            <Tag tone={gha.detected ? undefined : 'dash'}>
+              {gha.detected ? 'active' : pipelines.recommended === 'github-actions' ? 'recommended' : 'optional'}
+            </Tag>
+            {gha.detected ? (
+              <span className="aw-muted">{gha.workflows.join(', ')}</span>
+            ) : pipelines.githubConnected ? (
+              <span className="aw-muted">No workflow files in .github/workflows — PTech can draft a CI/CD PR</span>
+            ) : (
+              <span className="aw-muted">Connect GitHub on {project.name} to detect or add CI workflows</span>
+            )}
+            {gha.error ? <span className="aw-psol__err">{gha.error}</span> : null}
+          </div>
+          <div className="aw-psol__rowact">
+            {!gha.detected && pipelines.githubConnected ? (
+              <Button size="sm" kind={!pipelines.hasCloudBuilds && !xc.linked ? 'primary' : 'default'} disabled={queueing === 'github-actions'} onClick={() => onQueueSetup('github-actions')}>
+                {queueing === 'github-actions' ? 'Drafting…' : 'Set up GitHub Actions'}
+              </Button>
+            ) : null}
+          </div>
+        </li>
+        {showEas ? (
+          <li className="aw-psol__row">
+            <Dot state={pipelines.eas.detected ? 'ok' : 'muted'} />
+            <div className="aw-psol__rowmain">
+              <strong>Expo EAS</strong>
+              <Tag tone={pipelines.eas.detected ? undefined : 'dash'}>
+                {pipelines.eas.detected ? 'active' : pipelines.recommended === 'eas' ? 'recommended' : 'optional'}
+              </Tag>
+              {pipelines.eas.detected ? (
+                <span className="aw-muted">eas.json detected{pipelines.eas.tokenConnected ? ' · EXPO_TOKEN connected' : ' · connect Expo token to trigger cloud builds'}</span>
+              ) : (
+                <span className="aw-muted">Cloud builds &amp; submissions for Expo / React Native apps</span>
+              )}
+            </div>
+            <div className="aw-psol__rowact">
+              {!pipelines.eas.detected && pipelines.githubConnected ? (
+                <Button size="sm" disabled={queueing === 'eas'} onClick={() => onQueueSetup('eas')}>
+                  {queueing === 'eas' ? 'Drafting…' : 'Set up Expo EAS'}
+                </Button>
+              ) : null}
+            </div>
+          </li>
+        ) : null}
+      </ul>
+    </>
+  );
+}
+
+export function XcodeCloudWorkflowModal({ project, pipelines, onClose, onCreated }) {
+  const { api, notify } = useAdmin();
+  const matched = pipelines.xcodeCloud.products.find((p) => p.matched) ?? pipelines.xcodeCloud.products[0] ?? null;
+  const [name, setName] = useState('PTech TestFlight (main)');
+  const [branch, setBranch] = useState('main');
+  const [containerFilePath, setContainerFilePath] = useState(pipelines.xcodeContainers?.[0] ?? '');
+  const [scheme, setScheme] = useState(matched?.name ?? project.name ?? '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+
+  const submit = () => {
+    if (busy || !containerFilePath.trim()) return;
+    setBusy(true);
+    setError(null);
+    api('POST', `${pathFor(project)}/pipelines/xcode-cloud/workflow`, {
+      productId: matched?.id,
+      name: name.trim(),
+      branch: branch.trim() || 'main',
+      scheme: scheme.trim(),
+      containerFilePath: containerFilePath.trim(),
+      testFlight: true,
+    })
+      .then((res) => {
+        notify(`Xcode Cloud workflow “${res?.workflow?.name ?? name}” created.`);
+        onCreated?.(res);
+      })
+      .catch((err) => {
+        setError(err);
+        setBusy(false);
+      });
+  };
+
+  return (
+    <Modal
+      kind="create"
+      title="Create Xcode Cloud TestFlight workflow"
+      subtitle="Archives on every push to the selected branch and distributes to TestFlight using Apple-managed signing."
+      onClose={onClose}
+      actions={<>
+        <Button onClick={onClose}>Cancel</Button>
+        <Button kind="primary" disabled={busy || !containerFilePath.trim()} onClick={submit}>
+          {busy ? 'Creating…' : 'Create workflow'}
+        </Button>
+      </>}
+    >
+      {error ? <ErrorNote error={error} /> : null}
+      <Field label="Workflow name">
+        <input type="text" value={name} onChange={(e) => setName(e.target.value)} />
+      </Field>
+      <Field label="Branch">
+        <input type="text" value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="main" />
+      </Field>
+      <Field label="Xcode project or workspace path" hint="Relative path inside the repository (auto-detected from GitHub when available).">
+        <input type="text" value={containerFilePath} onChange={(e) => setContainerFilePath(e.target.value)} placeholder="App.xcodeproj or App.xcworkspace" />
+      </Field>
+      <Field label="Xcode scheme" hint="Must be a shared scheme in Xcode.">
+        <input type="text" value={scheme} onChange={(e) => setScheme(e.target.value)} placeholder={project.name} />
+      </Field>
+    </Modal>
+  );
 }
 
 /** The project's kinds of work as compact tags, for the header and list rows. */
@@ -280,7 +582,10 @@ export function clientStepsText(project, entry) {
 export function IntegrationFieldsModal({ project, entry, onClose, onSaved }) {
   const { api, notify } = useAdmin();
   const [values, setValues] = useState({});
+  const [loadedNote, setLoadedNote] = useState({});
+  const [dragging, setDragging] = useState(null);
   const [busy, setBusy] = useState(false);
+  const fileRefs = useRef({});
   const filled = entry.fields.filter((field) => String(values[field.name] ?? '').trim());
   const save = () => {
     if (busy || !filled.length) return;
@@ -296,7 +601,24 @@ export function IntegrationFieldsModal({ project, entry, onClose, onSaved }) {
         setBusy(false);
       });
   };
-  const edit = (field) => (event) => setValues({ ...values, [field.name]: event.target.value });
+  const edit = (field) => (event) => setValues((prev) => ({ ...prev, [field.name]: event.target.value }));
+  const readCredentialFile = (field, file) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = String(reader.result ?? '');
+      setValues((prev) => {
+        const next = extractCredentialFile(entry, field.name, file.name, text, prev);
+        const extras = Object.keys(next).filter((k) => k !== field.name);
+        setLoadedNote((notes) => ({
+          ...notes,
+          [field.name]: extras.length ? `Loaded ${file.name} (filled ${extras.join(', ')})` : `Loaded ${file.name}`,
+        }));
+        return { ...prev, ...next };
+      });
+    };
+    reader.readAsText(file);
+  };
   return (
     <Modal kind="create"
       title={`Connect ${entry.label} values`}
@@ -313,9 +635,38 @@ export function IntegrationFieldsModal({ project, entry, onClose, onSaved }) {
       <p className="aw-muted"><a href={entry.docs} target="_blank" rel="noreferrer">{entry.docs}</a></p>
       {entry.fields.map((field) => (
         <Field key={field.name} label={`${field.label}${field.optional ? ' (optional)' : ''}`} hint={field.secret ? 'Stored encrypted with the project; never displayed again.' : null}>
-          {field.multiline
-            ? <textarea rows={4} placeholder={field.placeholder ?? ''} value={values[field.name] ?? ''} onChange={edit(field)} />
-            : <input type={field.secret ? 'password' : 'text'} autoComplete="off" placeholder={field.placeholder ?? ''} value={values[field.name] ?? ''} onChange={edit(field)} />}
+          {field.multiline ? (
+            <div
+              className={`aw-psol__drop${dragging === field.name ? ' aw-psol__drop--over' : ''}`}
+              onDragOver={(e) => { e.preventDefault(); setDragging(field.name); }}
+              onDragLeave={() => setDragging((d) => (d === field.name ? null : d))}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragging(null);
+                readCredentialFile(field, e.dataTransfer?.files?.[0]);
+              }}
+            >
+              <textarea rows={4} placeholder={field.placeholder ?? ''} value={values[field.name] ?? ''} onChange={edit(field)} />
+              <div className="aw-psol__filebar">
+                <input
+                  hidden
+                  type="file"
+                  accept={field.fileAccept}
+                  ref={(el) => { fileRefs.current[field.name] = el; }}
+                  onChange={(e) => {
+                    readCredentialFile(field, e.target.files?.[0]);
+                    e.target.value = '';
+                  }}
+                />
+                <Button size="sm" onClick={() => fileRefs.current[field.name]?.click()}>
+                  {field.fileAccept ? `Load ${field.fileAccept} file` : 'Load file'}
+                </Button>
+                <span className="aw-muted">{loadedNote[field.name] ?? `Or drop ${field.fileAccept || 'a file'} here`}</span>
+              </div>
+            </div>
+          ) : (
+            <input type={field.secret ? 'password' : 'text'} autoComplete="off" placeholder={field.placeholder ?? ''} value={values[field.name] ?? ''} onChange={edit(field)} />
+          )}
         </Field>
       ))}
     </Modal>

@@ -20,7 +20,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AdminContext } from './store.js';
 import { INTEGRATION_CATALOG } from './solutions.js';
-import { ProjectSolutions, SolutionTags, IntegrationFieldsModal, clientStepsText, __psolStore } from './project-solutions.jsx';
+import { ProjectSolutions, SolutionTags, IntegrationFieldsModal, XcodeCloudWorkflowModal, clientStepsText, extractCredentialFile, __psolStore, __pipelinesStore } from './project-solutions.jsx';
 import { ProjectView } from './project.jsx';
 
 const BASE = { api: async () => ({}), act: async (fn) => fn(), notify: () => {}, ask: () => {}, reload: async () => {}, openTicket: () => {}, setModal: () => {} };
@@ -30,12 +30,24 @@ const frame = (component, over = {}) => renderToStaticMarkup(
 const project = (over = {}) => ({ id: 'p1', name: 'Rosa Florist', slug: 'rosa-florist', kind: 'existing', solutions: [], ...over });
 
 export function psol(over = {}, value = {}) {
+  __pipelinesStore.byProject.delete('p1');
   return frame(React.createElement(ProjectSolutions, { project: project(over) }), value);
 }
-export function seeded(integrations, solutions = ['mobile-ios']) {
+export function seeded(integrations, solutions = ['mobile-ios'], pipelinesView = null) {
   __psolStore.byProject.set('p1', { loaded: true, solutions, integrations, error: null });
+  if (pipelinesView) __pipelinesStore.byProject.set('p1', { loaded: true, view: pipelinesView, error: null });
+  else __pipelinesStore.byProject.delete('p1');
   return frame(React.createElement(ProjectSolutions, { project: project({ solutions }) }), { data: { nodes: [], access: { superAdmin: true } } });
 }
+export function xcodeModal(pipelinesView) {
+  return frame(React.createElement(XcodeCloudWorkflowModal, {
+    project: project({ name: 'ShipFit', slug: 'shipfit', solutions: ['mobile-ios'] }),
+    pipelines: pipelinesView,
+    onClose: () => {},
+    onCreated: () => {},
+  }));
+}
+export { extractCredentialFile };
 export function tags(solutions) {
   return frame(React.createElement(SolutionTags, { solutions }));
 }
@@ -156,16 +168,80 @@ test('the client steps message is plain text: numbered steps, then the portal to
   assert.doesNotMatch(text, /<|>/);
 });
 
-test('the enter modal shows the steps as a list, the docs link, and a field per value', () => {
+test('the enter modal shows the steps as a list, the docs link, a file drop/loader and a field per value', () => {
   const html = view.fieldsModal('app-store-connect');
   assert.match(html, /<ol class="aw-psol__steps">/);
-  assert.match(html, /In App Store Connect, open Users and Access → Integrations → App Store Connect API\./);
+  assert.match(html, /Open App Store Connect → Users and Access → Integrations → App Store Connect API/);
+  assert.match(html, /https:\/\/appstoreconnect\.apple\.com\/access\/integrations\/api/);
   assert.match(html, /<textarea rows="4"/);
+  assert.match(html, /Load \.p8 file/);
+  assert.match(html, /accept="\.p8"/);
   assert.match(html, /\(optional\)/);
   assert.match(html, /href="https:\/\/developer\.apple\.com\/documentation\/appstoreconnectapi\/creating-api-keys-for-app-store-connect-api"/);
   assert.match(html, />Save<\/button>/);
   const secret = view.fieldsModal('shopify');
   assert.match(secret, /type="password"/);
+});
+
+test('extractCredentialFile fills ASC_KEY_ID from AuthKey_<ID>.p8 without overwriting existing input', () => {
+  const asc = view.integration('app-store-connect');
+  const filled = view.extractCredentialFile(asc, 'ASC_PRIVATE_KEY', 'AuthKey_WL2XFDNQDV.p8', 'PEM-DATA', {});
+  assert.deepEqual(filled, { ASC_PRIVATE_KEY: 'PEM-DATA', ASC_KEY_ID: 'WL2XFDNQDV' });
+  const kept = view.extractCredentialFile(asc, 'ASC_PRIVATE_KEY', 'AuthKey_WL2XFDNQDV.p8', 'PEM-DATA', { ASC_KEY_ID: 'MANUAL' });
+  assert.deepEqual(kept, { ASC_PRIVATE_KEY: 'PEM-DATA' });
+});
+
+test('Automated builds section surfaces Xcode Cloud and GitHub Actions and softens Mac requirement when active', () => {
+  const ready = view.seeded([ASC_MISSING], ['mobile-ios'], {
+    projectId: 'p1',
+    solutions: ['mobile-ios'],
+    githubConnected: true,
+    repo: 'https://github.com/acme/shipfit',
+    xcodeContainers: ['ShipFit.xcodeproj'],
+    xcodeCloud: { ascConnected: true, keyType: 'individual', linked: true, products: [{ id: 'prod-1', name: 'ShipFit', matched: true }], workflows: [], latestBuild: null, error: null },
+    githubActions: { detected: false, workflows: [], error: null },
+    eas: { detected: false, tokenConnected: false },
+    active: [],
+    hasCloudBuilds: false,
+    recommended: 'xcode-cloud',
+    xcodeCloudSetupUrl: 'https://appstoreconnect.apple.com/apps',
+  });
+  assert.match(ready, />Automated builds</);
+  assert.match(ready, />Create TestFlight workflow<\/button>/);
+  assert.match(ready, />Set up GitHub Actions<\/button>/);
+
+  const active = view.seeded([], ['mobile-ios'], {
+    projectId: 'p1',
+    solutions: ['mobile-ios'],
+    githubConnected: true,
+    repo: 'https://github.com/acme/shipfit',
+    xcodeContainers: ['ShipFit.xcodeproj'],
+    xcodeCloud: {
+      ascConnected: true,
+      keyType: 'individual',
+      linked: true,
+      products: [{ id: 'prod-1', name: 'ShipFit', matched: true }],
+      workflows: [{ id: 'wf-1', name: 'PTech TestFlight (main)', enabled: true, productId: 'prod-1' }],
+      latestBuild: { number: 12, state: 'COMPLETE', completionStatus: 'SUCCEEDED', createdAt: null },
+      error: null,
+    },
+    githubActions: { detected: false, workflows: [], error: null },
+    eas: { detected: false, tokenConnected: false },
+    active: ['xcode-cloud'],
+    hasCloudBuilds: true,
+    recommended: 'xcode-cloud',
+    xcodeCloudSetupUrl: 'https://appstoreconnect.apple.com/apps',
+  });
+  assert.match(active, /Cloud builds active \(Xcode Cloud\) · a Mac with Xcode optional for local builds\./);
+  assert.match(active, /PTech TestFlight \(main\) · build #12 succeeded/);
+
+  const modal = view.xcodeModal({
+    xcodeContainers: ['ShipFit.xcodeproj'],
+    xcodeCloud: { products: [{ id: 'prod-1', name: 'ShipFit', matched: true }] },
+  });
+  assert.match(modal, /Create Xcode Cloud TestFlight workflow/);
+  assert.match(modal, /value="ShipFit\.xcodeproj"/);
+  assert.match(modal, /value="ShipFit"/);
 });
 
 test('the project page carries the tags in its header and its Setup tab; old tab keys still resolve', () => {

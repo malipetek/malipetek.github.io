@@ -13578,6 +13578,9 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
 .aw-psol__tags { display: inline-flex; align-items: center; gap: var(--aw-space-1, 4px); flex-wrap: wrap; }
 .aw-psol__steps { margin: 0 0 10px; padding-left: 20px; }
 .aw-psol__steps li { margin: 3px 0; font-size: var(--aw-type-sm, 12px); color: var(--aw-ink-2); }
+.aw-psol__drop { display: flex; flex-direction: column; gap: 6px; border-radius: var(--aw-radius-sm); }
+.aw-psol__drop--over { outline: 1px dashed var(--aw-accent); outline-offset: 2px; }
+.aw-psol__filebar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 @media (max-width: 720px) {
   .aw-psol__row { flex-wrap: wrap; }
   .aw-psol__rowact { width: 100%; padding-left: 16px; }
@@ -13845,11 +13848,50 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
 .aw-fleet-machine .aw-machine { padding: 0; border: 0; }
 .aw-fleet-machine .aw-machine > header, .aw-fleet-machine .aw-machine > .aw-rows { display: none; }
 .aw-fleet-machine .aw-machine .aw-mexes { grid-template-columns: minmax(0, 1fr); }
+/* \u2014\u2014 Factory operations: one measured, scrolling operations column \u2014\u2014 */
+.aw-factory.ui-workspace {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: calc(var(--aw-measure-table) + 2 * var(--ui-sp-5));
+  margin-inline: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding-bottom: var(--ui-sp-6);
+  row-gap: var(--ui-sp-4);
+}
+.aw-factory > .aw-pagehead,
+.aw-factory > .aw-errornote,
+.aw-factory > .aw-panel,
+.aw-factory > .ui-section,
+.aw-factory > .aw-factory__foot { margin-top: 0; margin-bottom: 0; }
+.aw-factory > .aw-panel { padding-bottom: 0; }
+.aw-factory > .ui-section { margin-top: var(--ui-sp-2); }
+.aw-factory .aw-panel__head { align-items: flex-start; gap: var(--ui-sp-2) var(--ui-sp-4); margin-bottom: var(--ui-sp-3); }
+.aw-factory .aw-panel__titles p { max-width: var(--aw-measure); }
+.aw-factory .aw-panel__actions { align-items: center; gap: var(--ui-sp-2); }
+.aw-factory .aw-panel__actions .aw-inline { flex-wrap: nowrap; }
+.aw-factory .aw-panel__actions .aw-inline input { flex: 1 1 18ch; width: 18ch; min-width: 10ch; }
+.aw-factory .aw-panel .aw-statrow { margin: 0; }
+.aw-factory .aw-panel .aw-muted { margin: var(--ui-sp-2) 0 0; max-width: var(--aw-measure); }
+.aw-factory .aw-panel .aw-muted + .aw-muted { margin-top: var(--ui-sp-1); }
+.aw-factory .aw-panel > .aw-inline { margin-bottom: var(--ui-sp-3); }
+.aw-factory .aw-panel > .aw-inline + .aw-muted { margin-top: 0; }
+.aw-factory .ui-table-wrap { max-width: 100%; overflow-x: auto; }
+.aw-factory .ui-table__note { padding: var(--ui-sp-4) var(--ui-sp-3); border-top: 1px solid var(--ui-border); border-bottom: 1px solid var(--ui-border); }
+.aw-factory .ui-table .aw-row__meta { margin-left: var(--ui-sp-1); }
+.aw-factory__foot { font-size: var(--ui-fs-sm); color: var(--ui-ink-3); }
+@media (max-width: 600px) {
+  .aw-factory .aw-panel__actions, .aw-factory .aw-panel__actions .aw-inline { width: 100%; }
+}
+
 /* Stacked DataTable rows (container \u2264720px, e.g. beside an open Inspector): a fit column must not keep its 1% width,
    and the cells after the title read as one wrapping line of facts. */
 @container (max-width: 720px) {
-  :is(.aw-fleet, .aw-clients, .aw-client) .ui-table td[data-fit] { width: auto; }
-  :is(.aw-fleet, .aw-clients, .aw-client) .ui-table td + td { display: inline-block; max-width: 100%; margin: var(--ui-sp-1) var(--ui-sp-3) 0 0; vertical-align: top; }
+  :is(.aw-fleet, .aw-clients, .aw-client, .aw-factory) .ui-table td[data-fit] { width: auto; }
+  :is(.aw-fleet, .aw-clients, .aw-client, .aw-factory) .ui-table td + td { display: inline-block; max-width: 100%; margin: var(--ui-sp-1) var(--ui-sp-3) 0 0; vertical-align: top; }
+  .aw-factory .ui-table td[data-label='Reset'] { display: block; margin: var(--ui-sp-2) 0 0; text-align: right; }
+  .aw-factory .ui-table td[data-label='Reset']::before { content: none; }
 }
 .aw-wizard-steps { display: flex; flex-wrap: wrap; gap: var(--ui-sp-2, 8px); margin: 0 0 var(--ui-sp-4, 16px); padding: 0; list-style: none; counter-reset: aw-step; }
 .aw-wizard-steps li { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border: 1px solid var(--ui-border, var(--aw-hairline)); border-radius: 999px; font-size: var(--ui-fs-xs, 11px); color: var(--ui-ink-3, inherit); }
@@ -14106,21 +14148,26 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
       label: "App Store Connect",
       vendor: "Apple",
       fields: [
-        { name: "ASC_ISSUER_ID", label: "Issuer ID", secret: false },
+        { name: "ASC_ISSUER_ID", label: "Issuer ID (Team keys only)", secret: false, optional: true },
         { name: "ASC_KEY_ID", label: "Key ID", secret: false },
-        { name: "ASC_PRIVATE_KEY", label: "Private key (.p8)", secret: true, multiline: true, placeholder: "-----BEGIN PRIVATE KEY-----" },
+        { name: "ASC_PRIVATE_KEY", label: "Private key (.p8)", secret: true, multiline: true, fileAccept: ".p8", placeholder: "-----BEGIN PRIVATE KEY-----" },
         { name: "APPLE_TEAM_ID", label: "Apple Developer Team ID", secret: false, optional: true }
       ],
-      steps: ["In App Store Connect, open Users and Access \u2192 Integrations \u2192 App Store Connect API.", "Under Team Keys, create a key for this project with the App Manager role.", "Copy the Issuer ID and Key ID. Download the .p8 file (Apple only offers it once) and paste its full contents, including the first and last lines.", "If we ask for the Developer Team ID for signing, find it in Membership details in your Apple Developer account."],
+      steps: [
+        "Open App Store Connect \u2192 Users and Access \u2192 Integrations \u2192 App Store Connect API (https://appstoreconnect.apple.com/access/integrations/api).",
+        "For single-app access (recommended with Xcode Cloud, TestFlight, or metadata), create an Individual API Key for a user limited to this app and leave Issuer ID blank. For signing/provisioning or notarization outside Xcode Cloud, create a Team Key with the App Manager role and copy the Issuer ID.",
+        "Copy the Key ID and download the .p8 private key file (Apple only offers it once). Drop or load the .p8 file (which fills Key ID automatically from AuthKey_<ID>.p8) or paste its full contents, including the first and last lines.",
+        "If we ask for the Developer Team ID for signing, find it in Membership details in your Apple Developer account."
+      ],
       docs: "https://developer.apple.com/documentation/appstoreconnectapi/creating-api-keys-for-app-store-connect-api",
-      scope: "App Manager can manage releases; an Apple team API key is not limited to one app."
+      scope: "Individual keys inherit one user\u2019s app access (ideal with Xcode Cloud); Team keys cover all apps on the team and are needed for provisioning or notarization."
     },
     {
       id: "google-play",
       label: "Google Play Console",
       vendor: "Google",
       fields: [
-        { name: "GOOGLE_PLAY_SERVICE_ACCOUNT_JSON", label: "Service account key (JSON)", secret: true, multiline: true },
+        { name: "GOOGLE_PLAY_SERVICE_ACCOUNT_JSON", label: "Service account key (JSON)", secret: true, multiline: true, fileAccept: ".json" },
         { name: "GOOGLE_PLAY_PACKAGE_NAME", label: "App package name", secret: false, optional: true, placeholder: "com.example.app" }
       ],
       steps: ["In Google Cloud, enable the Google Play Android Developer API and create a service account for this work.", "In Play Console, open Users and permissions and invite the service account email. Give it access to the target app and permission to release to the agreed testing or production tracks.", "Create and download a JSON key for that service account, if your organization allows it, and paste the whole file. Enter the app package name if you have it."],
@@ -14183,7 +14230,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
       label: "Google Cloud",
       vendor: "Google",
       fields: [
-        { name: "GCP_SERVICE_ACCOUNT_JSON", label: "Service account key (JSON)", secret: true, multiline: true },
+        { name: "GCP_SERVICE_ACCOUNT_JSON", label: "Service account key (JSON)", secret: true, multiline: true, fileAccept: ".json" },
         { name: "GCP_PROJECT_ID", label: "Project ID", secret: false, placeholder: "my-project" }
       ],
       steps: ["Copy the Project ID from the Google Cloud project selector.", "Under IAM & Admin \u2192 Service Accounts, create an account for this work. Grant only the roles needed on the relevant resources.", "If permitted by your organization, create and download a JSON key and paste its full contents. For keyless access, ask for our service account email and grant it the agreed roles instead of creating a key; confirm that setup with us separately."],
@@ -14209,7 +14256,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
       vendor: "Google",
       fields: [
         { name: "GA4_PROPERTY_ID", label: "GA4 Property ID", secret: false, placeholder: "123456789" },
-        { name: "GA4_SERVICE_ACCOUNT_JSON", label: "Service account key (JSON)", secret: true, multiline: true }
+        { name: "GA4_SERVICE_ACCOUNT_JSON", label: "Service account key (JSON)", secret: true, multiline: true, fileAccept: ".json" }
       ],
       steps: ["In Google Analytics, open Admin \u2192 Property Details and copy the numeric Property ID.", "In Google Cloud, enable the Google Analytics Data API and create a service account with a JSON key.", "In Google Analytics \u2192 Property Access Management, add that service account email with the Viewer role only, then paste the Property ID and JSON key."],
       docs: "https://developers.google.com/analytics/devguides/reporting/data/v1",
@@ -14303,6 +14350,84 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
       this.emit();
     }
   };
+  var MOBILE_SOLUTIONS = /* @__PURE__ */ new Set(["mobile-ios", "mobile-android", "mobile-cross", "app-release"]);
+  var PIPELINE_LABELS = { "xcode-cloud": "Xcode Cloud", "github-actions": "GitHub Actions", eas: "Expo EAS" };
+  var activePipelineNames = (active) => (active ?? []).map((id) => PIPELINE_LABELS[id] ?? id).join(", ");
+  var IDLE_PIPELINES = { loaded: false, view: null, error: null };
+  var pipelinesStore = {
+    byProject: /* @__PURE__ */ new Map(),
+    listeners: /* @__PURE__ */ new Set(),
+    inflight: /* @__PURE__ */ new Set(),
+    subscribe(listener) {
+      this.listeners.add(listener);
+      return () => this.listeners.delete(listener);
+    },
+    snapshot(id) {
+      return this.byProject.get(String(id)) ?? IDLE_PIPELINES;
+    },
+    emit() {
+      for (const listener of this.listeners) listener();
+    },
+    async load(api, id) {
+      const key = String(id);
+      if (this.inflight.has(key)) return;
+      this.inflight.add(key);
+      try {
+        const view = await api("GET", `/admin/projects/${encodeURIComponent(key)}/pipelines`);
+        this.byProject.set(key, { loaded: true, view: view ?? null, error: null });
+      } catch (error) {
+        const previous = this.byProject.get(key) ?? IDLE_PIPELINES;
+        this.byProject.set(key, { ...previous, loaded: true, error });
+      } finally {
+        this.inflight.delete(key);
+      }
+      this.emit();
+    }
+  };
+  function extractCredentialFile(entry, fieldName, fileName, text, currentValues = {}) {
+    const updates = { [fieldName]: text };
+    const allowed = new Set((entry?.fields ?? []).map((f) => f.name));
+    const empty = (name) => allowed.has(name) && !String(currentValues?.[name] ?? "").trim();
+    const base = String(fileName ?? "").split(/[\\/]/).pop() ?? "";
+    const ascMatch = /^AuthKey_([A-Za-z0-9]+)\.p8$/i.exec(base);
+    if (ascMatch && empty("ASC_KEY_ID")) updates.ASC_KEY_ID = ascMatch[1];
+    if (String(text ?? "").trim().startsWith("{") && empty("GCP_PROJECT_ID")) {
+      try {
+        const parsed = JSON.parse(text);
+        if (typeof parsed?.project_id === "string" && parsed.project_id.trim()) {
+          updates.GCP_PROJECT_ID = parsed.project_id.trim();
+        }
+      } catch {
+      }
+    }
+    return updates;
+  }
+  function ciSetupBrief(project, provider, solutions) {
+    const isIos = solutions.includes("mobile-ios") || solutions.includes("app-release");
+    const isAndroid = solutions.includes("mobile-android");
+    const isCross = solutions.includes("mobile-cross");
+    if (provider === "eas") {
+      return {
+        title: `Set up Expo EAS automated builds for ${project.name}`,
+        brief: [
+          `Configure Expo Application Services (EAS) automated builds for ${project.name}.`,
+          "1. Inspect the repository and add or update eas.json with development, preview (internal distribution), and production build profiles.",
+          "2. Add a GitHub Actions workflow (.github/workflows/eas-build.yml) that validates on pull requests and triggers EAS builds on pushes to main using EXPO_TOKEN.",
+          "3. Document any remaining store credentials or secrets needed in a short note on this ticket."
+        ].join("\n")
+      };
+    }
+    const targets = [isIos && "iOS (TestFlight)", isAndroid && "Android (Google Play)", isCross && "iOS + Android"].filter(Boolean).join(", ") || "app";
+    return {
+      title: `Set up GitHub Actions CI/CD for ${project.name}`,
+      brief: [
+        `Set up automated GitHub Actions builds for ${project.name} (${targets}).`,
+        "1. Inspect the repository structure (Xcode project/workspace, Gradle, or cross-platform tooling) and add .github/workflows/ci-release.yml.",
+        "2. Run build/test verification on pull requests, and archive + upload TestFlight / testing builds on pushes to main (or version tags).",
+        "3. Read credentials from GitHub Actions secrets (never commit keys) and list the exact secret names required in the PR summary."
+      ].join("\n")
+    };
+  }
   var dotState = (row) => !row.connected && row.required ? "bad" : row.verifiedAt && !row.verifyError ? "ok" : row.verifyError || row.connected ? "warn" : "muted";
   function ProjectSolutions({ project }) {
     const { api, data, notify, reload } = useAdmin();
@@ -14316,6 +14441,8 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     const [busy, setBusy] = useState(false);
     const [verifying, setVerifying] = useState(null);
     const [entering, setEntering] = useState(null);
+    const [creatingXc, setCreatingXc] = useState(false);
+    const [queueingCi, setQueueingCi] = useState(null);
     const serverIds = list(project.solutions);
     const localKey = selected.join("\n");
     const serverKey = serverIds.join("\n");
@@ -14329,6 +14456,14 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     useEffect(() => {
       refreshStatus();
     }, [refreshStatus]);
+    const wantsPipelines = selected.some((sid) => MOBILE_SOLUTIONS.has(sid));
+    const subscribePipelines = useCallback((listener) => pipelinesStore.subscribe(listener), []);
+    const readPipelines = useCallback(() => pipelinesStore.snapshot(id), [id]);
+    const pipelinesState = useSyncExternalStore(subscribePipelines, readPipelines, readPipelines);
+    const refreshPipelines = useCallback(() => void pipelinesStore.load(api, id), [api, id]);
+    useEffect(() => {
+      if (wantsPipelines) refreshPipelines();
+    }, [wantsPipelines, refreshPipelines]);
     const choose = (next) => {
       if (busy) return;
       const previous = selected;
@@ -14352,7 +14487,17 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
       )).catch((error) => notify(errorText(error), "error")).finally(() => {
         setVerifying(null);
         void refreshStatus();
+        if (wantsPipelines) void refreshPipelines();
       });
+    };
+    const queueCiSetup = (provider) => {
+      if (queueingCi) return;
+      setQueueingCi(provider);
+      const { title, brief } = ciSetupBrief(project, provider, selected);
+      api("POST", "/admin/work", { projectId: project.id, title, brief, approve: false, source: "dsh" }).then((res) => {
+        notify(`Drafted task #${res?.id ?? ""} to set up ${PIPELINE_LABELS[provider] ?? provider}.`);
+        void reload?.();
+      }).catch((error) => notify(errorText(error), "error")).finally(() => setQueueingCi(null));
     };
     const copySteps = async (entry) => {
       try {
@@ -14370,8 +14515,16 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     const canBuild = (node) => requires.every((r) => (node.capabilities ?? []).includes(r));
     const capable = requires.length ? nodes.filter((node) => node.online && canBuild(node)) : [];
     const offlineCapable = requires.length ? nodes.filter((node) => !node.online && canBuild(node)) : [];
+    const pipelines = pipelinesState.view;
+    const hasCloudBuilds = Boolean(pipelines?.hasCloudBuilds);
     const needsText = requirementText(requirementWords(requires, catalog?.capabilities));
-    const fleetNote = !requires.length ? null : capable.length ? /* @__PURE__ */ jsxs("p", { className: "aw-psol__fleet", children: [
+    const fleetNote = !requires.length ? null : hasCloudBuilds && requires.some((r) => r === "os:macos" || r === "xcode") ? /* @__PURE__ */ jsxs("p", { className: "aw-psol__fleet", children: [
+      "Cloud builds active (",
+      activePipelineNames(pipelines.active),
+      ") \xB7 ",
+      needsText,
+      " optional for local builds."
+    ] }) : capable.length ? /* @__PURE__ */ jsxs("p", { className: "aw-psol__fleet", children: [
       "Needs ",
       needsText,
       " \xB7 ",
@@ -14389,6 +14542,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
       "."
     ] });
     const rows = status.integrations;
+    const showPipelines = wantsPipelines || hasCloudBuilds;
     return /* @__PURE__ */ jsxs("div", { className: "aw-psol", children: [
       /* @__PURE__ */ jsx("p", { className: "aw-psol__h", children: "Kind of work" }),
       /* @__PURE__ */ jsx(Chips, { value: selected, options: solutionsCatalog.map((s) => ({ value: s.id, label: s.label, hint: s.summary })), onChange: choose, disabled: busy }),
@@ -14427,6 +14581,19 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
           ] }, row.id);
         }) })
       ] }) : null,
+      showPipelines && pipelines ? /* @__PURE__ */ jsx(
+        ProjectPipelinesSection,
+        {
+          project,
+          solutions: selected,
+          pipelines,
+          error: pipelinesState.error,
+          queueing: queueingCi,
+          onRefresh: refreshPipelines,
+          onCreateXcodeCloud: () => setCreatingXc(true),
+          onQueueSetup: queueCiSetup
+        }
+      ) : null,
       chosen.length ? /* @__PURE__ */ jsxs("details", { className: "aw-psol__brief", children: [
         /* @__PURE__ */ jsx("summary", { children: "What we deliver / ask the client" }),
         chosen.map((s) => /* @__PURE__ */ jsxs("div", { className: "aw-psol__briefitem", children: [
@@ -14437,8 +14604,130 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
           /* @__PURE__ */ jsx("ul", { children: (s.questions ?? []).map((item) => /* @__PURE__ */ jsx("li", { children: item }, item)) })
         ] }, s.id))
       ] }) : null,
-      entering ? /* @__PURE__ */ jsx(IntegrationFieldsModal, { project, entry: entering, onClose: () => setEntering(null), onSaved: refreshStatus }) : null
+      entering ? /* @__PURE__ */ jsx(IntegrationFieldsModal, { project, entry: entering, onClose: () => setEntering(null), onSaved: () => {
+        refreshStatus();
+        if (wantsPipelines) refreshPipelines();
+      } }) : null,
+      creatingXc && pipelines ? /* @__PURE__ */ jsx(
+        XcodeCloudWorkflowModal,
+        {
+          project,
+          pipelines,
+          onClose: () => setCreatingXc(false),
+          onCreated: () => {
+            setCreatingXc(false);
+            refreshPipelines();
+          }
+        }
+      ) : null
     ] });
+  }
+  function ProjectPipelinesSection({ project, solutions, pipelines, error, queueing, onRefresh, onCreateXcodeCloud, onQueueSetup }) {
+    const showIos = solutions.includes("mobile-ios") || solutions.includes("app-release") || solutions.includes("mobile-cross") || pipelines.xcodeCloud.workflows.length > 0;
+    const showEas = solutions.includes("mobile-cross") || pipelines.eas.detected;
+    const xc = pipelines.xcodeCloud;
+    const xcActive = xc.workflows.length > 0;
+    const gha = pipelines.githubActions;
+    const latest = xc.latestBuild;
+    const latestNote = latest ? `build #${latest.number} ${String(latest.completionStatus ?? latest.state).toLowerCase()}` : null;
+    const xcDot = xcActive ? "ok" : xc.error ? "warn" : xc.linked ? "warn" : "muted";
+    return /* @__PURE__ */ jsxs(Fragment2, { children: [
+      /* @__PURE__ */ jsx("p", { className: "aw-psol__h", children: "Automated builds" }),
+      error ? /* @__PURE__ */ jsx(ErrorNote, { error, onRetry: onRefresh }) : null,
+      /* @__PURE__ */ jsxs("ul", { className: "aw-psol__rows", children: [
+        showIos ? /* @__PURE__ */ jsxs("li", { className: "aw-psol__row", children: [
+          /* @__PURE__ */ jsx(Dot, { state: xcDot }),
+          /* @__PURE__ */ jsxs("div", { className: "aw-psol__rowmain", children: [
+            /* @__PURE__ */ jsx("strong", { children: "Xcode Cloud" }),
+            /* @__PURE__ */ jsx(Tag, { tone: xcActive ? void 0 : "dash", children: xcActive ? "active" : xc.linked ? "ready" : pipelines.recommended === "xcode-cloud" ? "recommended" : "optional" }),
+            xcActive ? /* @__PURE__ */ jsxs("span", { className: "aw-muted", children: [
+              xc.workflows.map((w) => w.name).join(", "),
+              latestNote ? ` \xB7 ${latestNote}` : ""
+            ] }) : xc.linked ? /* @__PURE__ */ jsx("span", { className: "aw-muted", children: "GitHub linked \u2014 ready to create a TestFlight workflow" }) : xc.ascConnected ? /* @__PURE__ */ jsx("span", { className: "aw-muted", children: "25 free hrs/mo + automatic signing \u2014 link GitHub once in App Store Connect" }) : /* @__PURE__ */ jsx("span", { className: "aw-muted", children: "Connect App Store Connect above to detect or create Xcode Cloud workflows" }),
+            xc.error ? /* @__PURE__ */ jsx("span", { className: "aw-psol__err", children: xc.error }) : null
+          ] }),
+          /* @__PURE__ */ jsxs("div", { className: "aw-psol__rowact", children: [
+            xc.linked ? /* @__PURE__ */ jsx(Button, { size: "sm", kind: xcActive ? "default" : "primary", onClick: onCreateXcodeCloud, children: xcActive ? "Add workflow" : "Create TestFlight workflow" }) : xc.ascConnected ? /* @__PURE__ */ jsx("a", { className: "aw-link aw-psol__copy", href: pipelines.xcodeCloudSetupUrl, target: "_blank", rel: "noreferrer", children: "Open App Store Connect" }) : null,
+            /* @__PURE__ */ jsx(Button, { size: "sm", onClick: onRefresh, children: "Refresh" })
+          ] })
+        ] }) : null,
+        /* @__PURE__ */ jsxs("li", { className: "aw-psol__row", children: [
+          /* @__PURE__ */ jsx(Dot, { state: gha.detected ? "ok" : gha.error ? "warn" : "muted" }),
+          /* @__PURE__ */ jsxs("div", { className: "aw-psol__rowmain", children: [
+            /* @__PURE__ */ jsx("strong", { children: "GitHub Actions" }),
+            /* @__PURE__ */ jsx(Tag, { tone: gha.detected ? void 0 : "dash", children: gha.detected ? "active" : pipelines.recommended === "github-actions" ? "recommended" : "optional" }),
+            gha.detected ? /* @__PURE__ */ jsx("span", { className: "aw-muted", children: gha.workflows.join(", ") }) : pipelines.githubConnected ? /* @__PURE__ */ jsx("span", { className: "aw-muted", children: "No workflow files in .github/workflows \u2014 PTech can draft a CI/CD PR" }) : /* @__PURE__ */ jsxs("span", { className: "aw-muted", children: [
+              "Connect GitHub on ",
+              project.name,
+              " to detect or add CI workflows"
+            ] }),
+            gha.error ? /* @__PURE__ */ jsx("span", { className: "aw-psol__err", children: gha.error }) : null
+          ] }),
+          /* @__PURE__ */ jsx("div", { className: "aw-psol__rowact", children: !gha.detected && pipelines.githubConnected ? /* @__PURE__ */ jsx(Button, { size: "sm", kind: !pipelines.hasCloudBuilds && !xc.linked ? "primary" : "default", disabled: queueing === "github-actions", onClick: () => onQueueSetup("github-actions"), children: queueing === "github-actions" ? "Drafting\u2026" : "Set up GitHub Actions" }) : null })
+        ] }),
+        showEas ? /* @__PURE__ */ jsxs("li", { className: "aw-psol__row", children: [
+          /* @__PURE__ */ jsx(Dot, { state: pipelines.eas.detected ? "ok" : "muted" }),
+          /* @__PURE__ */ jsxs("div", { className: "aw-psol__rowmain", children: [
+            /* @__PURE__ */ jsx("strong", { children: "Expo EAS" }),
+            /* @__PURE__ */ jsx(Tag, { tone: pipelines.eas.detected ? void 0 : "dash", children: pipelines.eas.detected ? "active" : pipelines.recommended === "eas" ? "recommended" : "optional" }),
+            pipelines.eas.detected ? /* @__PURE__ */ jsxs("span", { className: "aw-muted", children: [
+              "eas.json detected",
+              pipelines.eas.tokenConnected ? " \xB7 EXPO_TOKEN connected" : " \xB7 connect Expo token to trigger cloud builds"
+            ] }) : /* @__PURE__ */ jsx("span", { className: "aw-muted", children: "Cloud builds & submissions for Expo / React Native apps" })
+          ] }),
+          /* @__PURE__ */ jsx("div", { className: "aw-psol__rowact", children: !pipelines.eas.detected && pipelines.githubConnected ? /* @__PURE__ */ jsx(Button, { size: "sm", disabled: queueing === "eas", onClick: () => onQueueSetup("eas"), children: queueing === "eas" ? "Drafting\u2026" : "Set up Expo EAS" }) : null })
+        ] }) : null
+      ] })
+    ] });
+  }
+  function XcodeCloudWorkflowModal({ project, pipelines, onClose, onCreated }) {
+    const { api, notify } = useAdmin();
+    const matched = pipelines.xcodeCloud.products.find((p) => p.matched) ?? pipelines.xcodeCloud.products[0] ?? null;
+    const [name, setName] = useState("PTech TestFlight (main)");
+    const [branch, setBranch] = useState("main");
+    const [containerFilePath, setContainerFilePath] = useState(pipelines.xcodeContainers?.[0] ?? "");
+    const [scheme, setScheme] = useState(matched?.name ?? project.name ?? "");
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState(null);
+    const submit = () => {
+      if (busy || !containerFilePath.trim()) return;
+      setBusy(true);
+      setError(null);
+      api("POST", `${pathFor(project)}/pipelines/xcode-cloud/workflow`, {
+        productId: matched?.id,
+        name: name.trim(),
+        branch: branch.trim() || "main",
+        scheme: scheme.trim(),
+        containerFilePath: containerFilePath.trim(),
+        testFlight: true
+      }).then((res) => {
+        notify(`Xcode Cloud workflow \u201C${res?.workflow?.name ?? name}\u201D created.`);
+        onCreated?.(res);
+      }).catch((err) => {
+        setError(err);
+        setBusy(false);
+      });
+    };
+    return /* @__PURE__ */ jsxs(
+      Modal,
+      {
+        kind: "create",
+        title: "Create Xcode Cloud TestFlight workflow",
+        subtitle: "Archives on every push to the selected branch and distributes to TestFlight using Apple-managed signing.",
+        onClose,
+        actions: /* @__PURE__ */ jsxs(Fragment2, { children: [
+          /* @__PURE__ */ jsx(Button, { onClick: onClose, children: "Cancel" }),
+          /* @__PURE__ */ jsx(Button, { kind: "primary", disabled: busy || !containerFilePath.trim(), onClick: submit, children: busy ? "Creating\u2026" : "Create workflow" })
+        ] }),
+        children: [
+          error ? /* @__PURE__ */ jsx(ErrorNote, { error }) : null,
+          /* @__PURE__ */ jsx(Field, { label: "Workflow name", children: /* @__PURE__ */ jsx("input", { type: "text", value: name, onChange: (e) => setName(e.target.value) }) }),
+          /* @__PURE__ */ jsx(Field, { label: "Branch", children: /* @__PURE__ */ jsx("input", { type: "text", value: branch, onChange: (e) => setBranch(e.target.value), placeholder: "main" }) }),
+          /* @__PURE__ */ jsx(Field, { label: "Xcode project or workspace path", hint: "Relative path inside the repository (auto-detected from GitHub when available).", children: /* @__PURE__ */ jsx("input", { type: "text", value: containerFilePath, onChange: (e) => setContainerFilePath(e.target.value), placeholder: "App.xcodeproj or App.xcworkspace" }) }),
+          /* @__PURE__ */ jsx(Field, { label: "Xcode scheme", hint: "Must be a shared scheme in Xcode.", children: /* @__PURE__ */ jsx("input", { type: "text", value: scheme, onChange: (e) => setScheme(e.target.value), placeholder: project.name }) })
+        ]
+      }
+    );
   }
   function SolutionTags({ solutions, catalog }) {
     const ids = list(solutions);
@@ -14461,7 +14750,10 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
   function IntegrationFieldsModal({ project, entry, onClose, onSaved }) {
     const { api, notify } = useAdmin();
     const [values, setValues] = useState({});
+    const [loadedNote, setLoadedNote] = useState({});
+    const [dragging, setDragging] = useState(null);
     const [busy, setBusy] = useState(false);
+    const fileRefs = useRef({});
     const filled = entry.fields.filter((field) => String(values[field.name] ?? "").trim());
     const save = () => {
       if (busy || !filled.length) return;
@@ -14475,7 +14767,24 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
         setBusy(false);
       });
     };
-    const edit = (field) => (event) => setValues({ ...values, [field.name]: event.target.value });
+    const edit = (field) => (event) => setValues((prev) => ({ ...prev, [field.name]: event.target.value }));
+    const readCredentialFile = (field, file) => {
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const text = String(reader.result ?? "");
+        setValues((prev) => {
+          const next = extractCredentialFile(entry, field.name, file.name, text, prev);
+          const extras = Object.keys(next).filter((k) => k !== field.name);
+          setLoadedNote((notes) => ({
+            ...notes,
+            [field.name]: extras.length ? `Loaded ${file.name} (filled ${extras.join(", ")})` : `Loaded ${file.name}`
+          }));
+          return { ...prev, ...next };
+        });
+      };
+      reader.readAsText(file);
+    };
     return /* @__PURE__ */ jsxs(
       Modal,
       {
@@ -14490,7 +14799,44 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
         children: [
           /* @__PURE__ */ jsx("ol", { className: "aw-psol__steps", children: entry.steps.map((step) => /* @__PURE__ */ jsx("li", { children: step }, step)) }),
           /* @__PURE__ */ jsx("p", { className: "aw-muted", children: /* @__PURE__ */ jsx("a", { href: entry.docs, target: "_blank", rel: "noreferrer", children: entry.docs }) }),
-          entry.fields.map((field) => /* @__PURE__ */ jsx(Field, { label: `${field.label}${field.optional ? " (optional)" : ""}`, hint: field.secret ? "Stored encrypted with the project; never displayed again." : null, children: field.multiline ? /* @__PURE__ */ jsx("textarea", { rows: 4, placeholder: field.placeholder ?? "", value: values[field.name] ?? "", onChange: edit(field) }) : /* @__PURE__ */ jsx("input", { type: field.secret ? "password" : "text", autoComplete: "off", placeholder: field.placeholder ?? "", value: values[field.name] ?? "", onChange: edit(field) }) }, field.name))
+          entry.fields.map((field) => /* @__PURE__ */ jsx(Field, { label: `${field.label}${field.optional ? " (optional)" : ""}`, hint: field.secret ? "Stored encrypted with the project; never displayed again." : null, children: field.multiline ? /* @__PURE__ */ jsxs(
+            "div",
+            {
+              className: `aw-psol__drop${dragging === field.name ? " aw-psol__drop--over" : ""}`,
+              onDragOver: (e) => {
+                e.preventDefault();
+                setDragging(field.name);
+              },
+              onDragLeave: () => setDragging((d) => d === field.name ? null : d),
+              onDrop: (e) => {
+                e.preventDefault();
+                setDragging(null);
+                readCredentialFile(field, e.dataTransfer?.files?.[0]);
+              },
+              children: [
+                /* @__PURE__ */ jsx("textarea", { rows: 4, placeholder: field.placeholder ?? "", value: values[field.name] ?? "", onChange: edit(field) }),
+                /* @__PURE__ */ jsxs("div", { className: "aw-psol__filebar", children: [
+                  /* @__PURE__ */ jsx(
+                    "input",
+                    {
+                      hidden: true,
+                      type: "file",
+                      accept: field.fileAccept,
+                      ref: (el) => {
+                        fileRefs.current[field.name] = el;
+                      },
+                      onChange: (e) => {
+                        readCredentialFile(field, e.target.files?.[0]);
+                        e.target.value = "";
+                      }
+                    }
+                  ),
+                  /* @__PURE__ */ jsx(Button, { size: "sm", onClick: () => fileRefs.current[field.name]?.click(), children: field.fileAccept ? `Load ${field.fileAccept} file` : "Load file" }),
+                  /* @__PURE__ */ jsx("span", { className: "aw-muted", children: loadedNote[field.name] ?? `Or drop ${field.fileAccept || "a file"} here` })
+                ] })
+              ]
+            }
+          ) : /* @__PURE__ */ jsx("input", { type: field.secret ? "password" : "text", autoComplete: "off", placeholder: field.placeholder ?? "", value: values[field.name] ?? "", onChange: edit(field) }) }, field.name))
         ]
       }
     );
