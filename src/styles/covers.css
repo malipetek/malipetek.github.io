@@ -1,0 +1,153 @@
+/* ————————————————————————————————————————————————
+   GENERATIVE COVERS — the plates and their frames.
+
+   The art lives in .cover-art (inline SVG from src/lib/covers.ts); the
+   caption always sits outside it, on paper — a title is never printed on
+   its own art. Cards share one hover: a marked path redraws itself and a
+   shape drifts a few pixels, like a second pass through the press.
+   ———————————————————————————————————————————————— */
+
+.cover-art {
+  display: block;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  color: var(--ink);
+}
+
+.cover-art svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* Draw-on-hover: pathLength="1" makes dasharray "1" mean "the whole path". */
+.ca-draw {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+}
+
+.ca-shift {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform calc(600ms * var(--vt-slow, 1)) var(--ease);
+}
+
+/* The plate redraws its marked path and lets one shape drift. */
+a:hover .ca-draw,
+.cover:hover .ca-draw,
+a:focus-visible .ca-draw,
+.cover:focus-visible .ca-draw {
+  animation: ca-draw-in calc(900ms * var(--vt-slow, 1)) var(--ease) both;
+}
+
+a:hover .ca-shift,
+.cover:hover .ca-shift,
+a:focus-visible .ca-shift,
+.cover:focus-visible .ca-shift {
+  transform: translate(2.5px, -2px) rotate(2deg);
+}
+
+@keyframes ca-draw-in {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  a:hover .ca-draw,
+  .cover:hover .ca-draw,
+  a:focus-visible .ca-draw,
+  .cover:focus-visible .ca-draw {
+    animation: none;
+  }
+
+  .ca-shift,
+  a:hover .ca-shift,
+  .cover:hover .ca-shift {
+    transition: none;
+    transform: none;
+  }
+}
+
+/* ————— the cover card: art, then caption on paper ————— */
+
+.cover-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.cover-cap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.6rem 0.1rem 0;
+  min-width: 0;
+}
+
+.cover-meta {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cover-title {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 560;
+  line-height: 1.2;
+  letter-spacing: -0.012em;
+  color: var(--ink);
+  overflow-wrap: break-word;
+}
+
+/* The caption underlines like every other link on the shelf. */
+.cover-card:hover .cover-title,
+.cover-card:focus-visible .cover-title {
+  text-decoration: underline;
+  text-decoration-color: var(--orange);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+
+/* The art gains its ink edge when the card is live. */
+.cover-art {
+  transition: border-color var(--dur) var(--ease);
+}
+
+.cover-card:hover .cover-art,
+.cover-card:focus-visible .cover-art {
+  border-color: var(--ink);
+}
+
+/* ————— shared grid for the index pages ————— */
+
+.cover-grid {
+  list-style: none;
+  margin: clamp(1.8rem, 4vw, 2.6rem) 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: clamp(1.4rem, 3vw, 2.2rem) clamp(1rem, 2.2vw, 1.6rem);
+}
+
+@media (max-width: 480px) {
+  .cover-grid {
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 1.2rem 0.8rem;
+  }
+}

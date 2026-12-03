@@ -119,7 +119,7 @@ export function isLabRequest(request: Request): boolean {
   const asked = previewSiteAsked(request);
   if (asked) return asked === 'lab';
   const cookie = request.headers.get('cookie') ?? '';
-  return new RegExp(`(?:^|;\\s*)${PREVIEW_SITE_COOKIE}=lab(?:;|$)`).test(cookie);
+  return !new RegExp(`(?:^|;\\s*)${PREVIEW_SITE_COOKIE}=dev(?:;|$)`).test(cookie);
 }
 
 /** The Set-Cookie that keeps a preview's `?site=` choice, or null. */

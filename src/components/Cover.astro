@@ -1,0 +1,24 @@
+---
+/*
+ * One generative cover plate. The art comes from src/lib/covers.ts seeded by
+ * the item's slug; the caption (kind, date, title) lives outside this
+ * component so the title is always plain text next to the art, never on it.
+ *
+ *   <Cover kind="kb" seed={entry.slug} sub={entry.status} />
+ *   <Cover editor seeds={seeds} />   — the editor's own plate
+ */
+import '../styles/covers.css';
+import { coverSvg, editorSvg, type CoverSeed } from '../lib/covers';
+
+interface Props extends Partial<CoverSeed> {
+  class?: string;
+  /** Editor plate: the field of the work's own marks. */
+  editor?: boolean;
+  seeds?: CoverSeed[];
+}
+
+const { kind = 'post', seed = '', sub, editor = false, seeds = [], class: cls } = Astro.props;
+const svg = editor ? editorSvg(seeds) : coverSvg({ kind, seed, sub });
+---
+
+<span class:list={['cover-art', cls]} set:html={svg} />

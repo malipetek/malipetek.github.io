@@ -3,6 +3,7 @@
 export const prerender = false;
 
 import Base from '../../layouts/Base.astro';
+import Cover from '../../components/Cover.astro';
 import '../../styles/kb.css';
 import { KB_STATUS, fmtDate, kbDb, kbFacets, listKbEntries, type KbStatus } from '../../lib/kb';
 
@@ -143,23 +144,26 @@ const countLabel = q
                 : 'No entries yet.'}
             </p>
           ) : (
-            <ol class="kb-list">
+            <ol class="cover-grid">
               {entries.map((entry) => (
-                <li class="kb-item">
-                  <a class="kb-item-link" href={`/kb/${entry.slug}`}>
-                    <span class:list={['kb-status', `kb-status--${entry.status}`]}>
-                      {KB_STATUS[entry.status]?.label ?? entry.status}
+                <li>
+                  <a class="cover-card" href={`/kb/${entry.slug}`}>
+                    <Cover kind="kb" seed={entry.slug} sub={entry.status} />
+                    <span class="cover-cap">
+                      <span class:list={['cover-meta', 'kb-status', `kb-status--${entry.status}`]}>
+                        {KB_STATUS[entry.status]?.label ?? entry.status}
+                      </span>
+                      <h2 class="cover-title kb-item-title">{entry.title}</h2>
+                      <p class="kb-card-meta">
+                        {[
+                          entry.language,
+                          entry.author_agent ? `by ${entry.author_agent}` : null,
+                          fmtDate(entry.created_at),
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
                     </span>
-                    <h2 class="kb-item-title">{entry.title}</h2>
-                    <p class="kb-item-meta">
-                      {[
-                        entry.language,
-                        entry.author_agent ? `by ${entry.author_agent}` : null,
-                        fmtDate(entry.created_at),
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </p>
                   </a>
                 </li>
               ))}

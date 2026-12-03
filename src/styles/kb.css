@@ -299,6 +299,16 @@
   color: var(--ink-soft);
 }
 
+/* The card grid's second caption line: who wrote it, when. */
+.kb-card-meta {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  letter-spacing: 0.02em;
+  color: var(--ink-soft);
+}
+
 .kb-empty {
   max-width: 62ch;
   margin: 2rem 0 0;

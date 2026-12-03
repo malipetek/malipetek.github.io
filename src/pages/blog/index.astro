@@ -1,5 +1,6 @@
 ---
 import Base from '../../layouts/Base.astro';
+import Cover from '../../components/Cover.astro';
 import { getPosts, fmtDate, readMinutes } from '../../lib/posts.js';
 
 const posts = await getPosts();
@@ -19,22 +20,18 @@ const posts = await getPosts();
 
   {
     posts.length > 0 ? (
-      <ol class="post-rows">
+      <ol class="cover-grid blog-grid">
         {posts.map((p) => (
           <li>
-            <a class="post-row" href={`/blog/${p.id}`}>
-              <time class="post-row-date" datetime={p.data.date.toISOString()}>
-                {fmtDate(p.data.date)}
-              </time>
-              <span class="post-row-main">
-                <span class="post-row-title">{p.data.title}</span>
-                {p.data.summary && (
-                  <span class="post-row-summary">{p.data.summary}</span>
-                )}
-              </span>
-              <span class="post-row-meta">
-                <span>{p.data.category}</span>
-                <span>{readMinutes(p.body)} min</span>
+            <a class="cover-card" href={`/blog/${p.id}`}>
+              <Cover kind="post" seed={p.id} sub={p.data.category} />
+              <span class="cover-cap">
+                <span class="cover-meta">
+                  {p.data.category} · <time datetime={p.data.date.toISOString()}>{fmtDate(p.data.date)}</time>
+                </span>
+                <span class="cover-title post-link post-card-title">{p.data.title}</span>
+                {p.data.summary && <span class="post-card-summary">{p.data.summary}</span>}
+                <span class="post-card-meta">{readMinutes(p.body)} min read</span>
               </span>
             </a>
           </li>
@@ -54,142 +51,35 @@ const posts = await getPosts();
     letter-spacing: -0.028em;
   }
 
-  .post-rows {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    border-bottom: 1px solid var(--rule);
+  .blog-grid {
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   }
 
-  .post-row {
-    --row-pad: clamp(0.4rem, 1.2vw, 0.8rem);
-    display: grid;
-    grid-template-columns: minmax(7.5rem, 9rem) minmax(0, 1fr) auto;
-    align-items: baseline;
-    gap: 0.35rem clamp(1rem, 3vw, 2.5rem);
-    padding: 1.15rem var(--row-pad);
-    margin-inline: calc(-1 * var(--row-pad));
-    border-top: 1px solid var(--rule);
-    color: var(--ink);
-    text-decoration: none;
-    transition: background var(--dur) var(--ease);
-  }
-
-  .post-row-date,
-  .post-row-meta {
-    font-family: var(--font-mono);
-    font-size: 12.5px;
-    line-height: 1.4;
-    letter-spacing: 0.02em;
-    font-variant-numeric: tabular-nums;
-    color: var(--ink-soft);
-    transition: color var(--dur) var(--ease);
-  }
-
-  .post-row-date {
-    white-space: nowrap;
-  }
-
-  .post-row-main {
-    display: grid;
-    gap: 0.3rem;
-    min-width: 0;
-  }
-
-  .post-row-title {
+  .post-card-title {
     font-family: var(--font-body);
-    font-size: 20px;
+    font-size: 19px;
     font-weight: 600;
-    line-height: 1.25;
-    letter-spacing: -0.01em;
-    color: var(--ink);
-    text-wrap: balance;
-    transition: color var(--dur) var(--ease);
+    line-height: 1.28;
+    letter-spacing: -0.005em;
   }
 
-  .post-row-summary {
+  .post-card-summary {
     font-family: var(--font-body);
-    font-size: 15px;
-    line-height: 1.5;
+    font-size: 14.5px;
+    line-height: 1.45;
     color: var(--ink-soft);
-    max-width: 68ch;
-    transition: color var(--dur) var(--ease);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
 
-  .post-row-meta {
-    display: grid;
-    gap: 0.15rem;
-    justify-items: end;
-    text-align: right;
-    white-space: nowrap;
-  }
-
-  /* The row is the link: inverting it is the same gesture as the track strip. */
-  /* The section head's rule is the list's top rule; a second one would double it. */
-  .post-rows > li:first-child .post-row {
-    border-top: 0;
-  }
-
-  .post-row:hover,
-  .post-row:focus-visible {
-    background: var(--ink);
-    color: var(--bone);
-  }
-
-  .post-row:hover .post-row-title,
-  .post-row:focus-visible .post-row-title {
-    color: var(--bone);
-  }
-
-  .post-row:hover .post-row-summary,
-  .post-row:hover .post-row-date,
-  .post-row:hover .post-row-meta,
-  .post-row:focus-visible .post-row-summary,
-  .post-row:focus-visible .post-row-date,
-  .post-row:focus-visible .post-row-meta {
-    color: var(--bone);
-    opacity: 0.72;
-  }
-
-  .post-row:focus-visible {
-    outline-offset: -2px;
-  }
-
-  @media (max-width: 720px) {
-    .post-row {
-      grid-template-columns: minmax(0, 1fr) auto;
-    }
-
-    .post-row-date {
-      grid-column: 1;
-      grid-row: 2;
-    }
-
-    .post-row-main {
-      grid-column: 1 / -1;
-      grid-row: 1;
-    }
-
-    .post-row-meta {
-      grid-column: 2;
-      grid-row: 2;
-      grid-auto-flow: column;
-      gap: 0.6rem;
-      justify-content: end;
-    }
-
-    .post-row-title {
-      font-size: 19px;
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .post-row,
-    .post-row-date,
-    .post-row-meta,
-    .post-row-title,
-    .post-row-summary {
-      transition: none;
-    }
+  .post-card-meta {
+    margin-top: 0.1rem;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink-soft);
   }
 </style>

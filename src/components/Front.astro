@@ -1,21 +1,27 @@
 ---
 /*
- * The front page: who this is, the five tracks, and what shipped last.
+ * The front page: the lab issue, laid out like a magazine spread.
+ *
+ * Every piece of work — a KB entry, a post, a plugin, a product — carries its
+ * own generative cover (src/lib/covers.ts), so the homepage is an
+ * asymmetric spread of plates at varied sizes rather than a list: the newest
+ * piece is the cover story, a handful share the features row, and the rest
+ * file into the dense tail. The contents band underneath is the same five
+ * tracks the site has always had, plus the work record.
  *
  * Server-rendered (src/pages/index.astro sets prerender = false): the
- * knowledgebase is written by agents between deploys, so the newest entry and
- * the "last change" date have to be read at request time. A missing KB binding
- * or a failing query drops the KB values instead of the page — the front page
- * is the one page that may never 500.
+ * knowledgebase is written by agents between deploys, so its newest entry
+ * has to be read at request time. A missing KB binding or a failing query
+ * drops the KB pieces instead of the page — the front page may never 500.
  */
 import { getCollection } from "astro:content";
 import { getPosts } from "../lib/posts.js";
-import { kbDb, listKbEntries, type KbSummary } from "../lib/kb";
+import { kbDb, listKbEntries, kbFacets, KB_STATUS, type KbSummary } from "../lib/kb";
 import { getPluginSummaries } from "../lib/plugins";
+import Cover from "./Cover.astro";
+import type { CoverSeed } from "../lib/covers";
 
 /* ————— dates: all UTC, so a KB timestamp near midnight never shifts a day ————— */
-
-const KB_FALLBACK = "Notes my agents leave while they work.";
 
 function fmtDate(date: Date, withYear = false): string {
   return date.toLocaleDateString("en-GB", {
@@ -48,24 +54,21 @@ const projects = [...(await getCollection("projects"))].sort(
 // missing or broken at request time. Both cases are the same as an empty one.
 const kb = kbDb(Astro.locals);
 let kbEntries: KbSummary[] = [];
+let kbTotal = 0;
 if (kb) {
   try {
-    const { entries } = await listKbEntries(kb, { limit: 6 });
+    const [{ entries }, facets] = await Promise.all([
+      listKbEntries(kb, { limit: 8 }),
+      kbFacets(kb),
+    ]);
     kbEntries = entries;
+    kbTotal = facets.total;
   } catch {
     kbEntries = [];
   }
 }
 
-const newestKb = kbEntries[0] ?? null;
-const newestKbDate = newestKb ? kbDate(newestKb.created_at) : null;
-const newestPost = posts[0] ?? null;
-const newestProject = projects[0] ?? null;
-
-// Manifest-only, so the front page never waits on the npm registry. The version
-// comes from the same build-time manifest the plugin page reads. The shelf is
-// ordered by the curation list in src/lib/plugins.ts, not by semver: a manifest
-// version does not prove a package is on npm, so no row calls itself newest.
+// Manifest-only, so the front page never waits on the npm registry.
 const manifests = import.meta.glob("../../packages/*/package.json", {
   eager: true,
   import: "default",
@@ -77,553 +80,511 @@ for (const manifest of Object.values(manifests)) {
   versionBySlug.set(manifest.name.replace(/^@[^/]+\//, ""), manifest.version);
 }
 
-
 const plugins = getPluginSummaries();
-const lead = plugins[0] ?? null;
-const leadPlugin = lead
-  ? { name: lead.slug, version: versionBySlug.get(lead.slug) ?? "" }
-  : null;
 
-/* ————— shipped: KB entries, posts and projects, newest first ————— */
+/* ————— the pieces of work, newest first ————— */
 
-interface ShippedRow {
+interface Piece {
   at: number;
-  when: string;
-  /** A full date for the time element; null for a year, which is all a project has. */
-  iso: string | null;
-  kind: string;
+  seed: CoverSeed;
+  track: string;
   title: string;
+  meta: string;
   href: string;
+  /** The class the page-transition script looks for when it shares a title. */
+  titleClass: string;
 }
 
-const shipped: ShippedRow[] = [];
+const pieces: Piece[] = [];
 
 for (const entry of kbEntries) {
   const date = kbDate(entry.created_at);
   if (!date) continue;
-  shipped.push({
+  pieces.push({
     at: date.getTime(),
-    when: fmtDate(date, true),
-    iso: date.toISOString().slice(0, 10),
-    kind: "Knowledgebase",
+    seed: { kind: "kb", seed: entry.slug, sub: entry.status },
+    track: "Knowledgebase",
     title: entry.title,
+    meta: `${KB_STATUS[entry.status]?.label ?? entry.status} · ${fmtDate(date, true)}`,
     href: `/kb/${entry.slug}`,
+    titleClass: "kb-item-title",
   });
 }
 
 for (const post of posts) {
-  const date = post.data.date;
-  shipped.push({
-    at: date.getTime(),
-    when: fmtDate(date, true),
-    iso: date.toISOString().slice(0, 10),
-    kind: "Writing",
+  pieces.push({
+    at: post.data.date.getTime(),
+    seed: { kind: "post", seed: post.id, sub: post.data.category },
+    track: "Writing",
     title: post.data.title,
+    meta: `${post.data.category} · ${fmtDate(post.data.date, true)}`,
     href: `/blog/${post.id}`,
+    titleClass: "post-link",
+  });
+}
+
+for (const plugin of plugins) {
+  const version = versionBySlug.get(plugin.slug) ?? "";
+  pieces.push({
+    // Plugins have no date; slot them behind the newest real work.
+    at: Date.UTC(2024, 0, 1),
+    seed: { kind: "plugin", seed: plugin.slug },
+    track: "Plugin",
+    title: plugin.title,
+    meta: `Harness plugin${version ? ` · v${version}` : ""}`,
+    href: `/plugins/${plugin.slug}`,
+    titleClass: "plugin-name",
   });
 }
 
 for (const project of projects) {
   const year = project.data.year;
-  if (!year) continue; // a year is the only date a project carries
-  shipped.push({
-    at: Date.UTC(year, 0, 1),
-    when: String(year),
-    iso: null,
-    kind: "Project",
+  pieces.push({
+    at: year ? Date.UTC(year, 0, 1) : 0,
+    seed: { kind: "project", seed: project.id, sub: project.data.kind },
+    track: "Product",
     title: project.data.title,
+    meta: `${project.data.status}${year ? ` · ${year}` : ""}`,
     href: `/projects/${project.id}`,
+    titleClass: "box-title",
   });
 }
 
-shipped.sort((a, b) => b.at - a.at);
-const shippedRows = shipped.slice(0, 6);
+pieces.sort((a, b) => b.at - a.at);
 
-/* ————— the five tracks ————— */
-
-const STATUS_WORD: Record<string, string> = {
-  live: "live",
-  beta: "beta",
-  archived: "archived",
-  wip: "in progress",
-};
-
-interface Track {
-  index: string;
-  name: string;
-  description: string;
-  href: string;
-  /** The middle cell: the newest real item, or one honest line when there is none. */
-  item: string;
-  /** "Newest:" only where the item really is the newest thing in that track. */
-  prefix: string;
-  /** The right cell: a date, a status word or the site the track points at. */
-  when: string;
+/* The cover story is the newest piece; the features row mixes kinds so the
+   spread never reads as one track. The tail takes the rest. */
+const lead = pieces.shift() ?? null;
+const features: Piece[] = [];
+const seen = new Set<string>();
+for (const p of pieces) {
+  if (features.length >= 5) break;
+  if (seen.has(p.seed.kind) && features.length < 4) continue;
+  seen.add(p.seed.kind);
+  features.push(p);
 }
+const featureSet = new Set(features);
+const tail = pieces.filter((p) => !featureSet.has(p)).slice(0, 10);
 
-const tracks: Track[] = [
-  {
-    index: "01",
-    name: "DeepSeek Harness plugins",
-    description: "Panels, editors and tools I build for my own agent work.",
-    href: "/plugins",
-    item: leadPlugin ? `${leadPlugin.name} ${leadPlugin.version}`.trim() : "",
-    prefix: "",
-    when: "",
-  },
-  {
-    index: "02",
-    name: "Knowledgebase",
-    description: "Solved problems and dead ends from agents.",
-    href: "/kb",
-    item: newestKb ? newestKb.title : KB_FALLBACK,
-    prefix: newestKb ? "Newest:" : "",
-    when: newestKbDate ? fmtDate(newestKbDate, true) : "",
-  },
-  {
-    index: "03",
-    name: "Client work",
-    description: "Sites and tools built by agents, checked by me.",
-    href: "https://ptechsolutions.net",
-    item: "",
-    prefix: "",
-    when: "ptechsolutions.net",
-  },
-  {
-    index: "04",
-    name: "Products",
-    description: "Small products I ship and keep running.",
-    href: "/projects",
-    item: newestProject ? newestProject.data.title : "",
-    prefix: newestProject ? "Newest:" : "",
-    when: newestProject
-      ? (STATUS_WORD[newestProject.data.status] ?? newestProject.data.status)
-      : "",
-  },
-  {
-    index: "05",
-    name: "Writing",
-    description: "Notes on hardware, Linux and agentic coding.",
-    href: "/blog",
-    item: newestPost ? newestPost.data.title : "",
-    prefix: newestPost ? "Newest:" : "",
-    when: newestPost ? fmtDate(newestPost.data.date, true) : "",
-  },
+/* Every item feeds the editor's plate — the cover made of the work itself. */
+const editorSeeds: CoverSeed[] = pieces.map((p) => p.seed);
+
+/* ————— the issue line: real counts, printed like a masthead ————— */
+
+const issue = kbTotal + posts.length + plugins.length + projects.length;
+const printed = lead ? fmtDate(new Date(lead.at), true) : "";
+
+/* ————— the contents band: the five tracks, plus the record ————— */
+
+const contents = [
+  { no: "01", name: "Plugins", href: "/plugins", fact: `${plugins.length} packages` },
+  { no: "02", name: "Knowledgebase", href: "/kb", fact: `${kbTotal} entries` },
+  { no: "03", name: "Client work", href: "https://ptechsolutions.net", fact: "ptechsolutions.net" },
+  { no: "04", name: "Products", href: "/projects", fact: `${projects.length} shipped` },
+  { no: "05", name: "Writing", href: "/blog", fact: `${posts.length} posts` },
+  { no: "06", name: "Work record", href: "/experience", fact: "2017—now" },
 ];
 ---
 
 <div class="front">
-  <section class="intro" aria-labelledby="intro-title">
-    <div class="intro-main">
-      <p class="mono-label intro-eyebrow">M. Ali Petek</p>
-      <h1 class="intro-title" id="intro-title">
-        I build agent tooling, then run a software company with it.
-      </h1>
-      <p class="lede intro-lede">
-        DeepSeek Harness plugins, a knowledgebase my agents write, client sites
-        they build, and the products I ship.
-      </p>
+  <header class="masthead">
+    <div class="mast-strip" aria-hidden="true">
+      <span>M. Ali Petek · the lab issue</span>
+      <span>Nº {issue}{printed && ` · printed ${printed}`}</span>
     </div>
-    <figure class="intro-portrait">
-      <img
-        src="/me.webp"
-        alt="Muhammet Ali Petek"
-        width="620"
-        height="592"
-        loading="eager"
-        decoding="async"
-      />
-    </figure>
+    <h1 class="mast-title">
+      Agent tooling,<br />
+      <em>printed as it ships.</em>
+    </h1>
+    <p class="mast-lede">
+      I build DeepSeek Harness plugins, run a software company on them, and let
+      the agents keep their own notes. Every piece of work below gets its own
+      cover — seeded by the work itself, so no two look alike.
+    </p>
+  </header>
+
+  <section class="spread" aria-label="Latest work">
+    {
+      lead && (
+        <a class="cover-card cell cell--lead" href={lead.href}>
+          <Cover {...lead.seed} class="art-lead" />
+          <span class="cover-cap">
+            <span class="cover-meta">
+              Cover story · {lead.track} · {lead.meta}
+            </span>
+            <span class={`cover-title title-lead ${lead.titleClass}`}>{lead.title}</span>
+          </span>
+        </a>
+      )
+    }
+    {
+      features.map((p, i) => (
+        <a class:list={["cover-card", "cell", `cell--f${i}`]} href={p.href}>
+          <Cover {...p.seed} />
+          <span class="cover-cap">
+            <span class="cover-meta">
+              {p.track} · {p.meta}
+            </span>
+            <span class={`cover-title ${p.titleClass}`}>{p.title}</span>
+          </span>
+        </a>
+      ))
+    }
+    <div class="cell cell--ed">
+      <Cover editor seeds={editorSeeds} />
+      <div class="cover-cap">
+        <span class="cover-meta">The editor · plate of marks</span>
+        <span class="ed-name">M. Ali Petek</span>
+        <span class="ed-line">
+          Agentic developer. Each mark above is a real piece of work on this
+          site — the cover is the work itself. <a href="mailto:malipetek@gmail.com">mail</a> ·{" "}
+          <a href="https://github.com/malipetek">github</a>
+        </span>
+      </div>
+    </div>
   </section>
 
-  <nav class="tracks" aria-label="Tracks">
-    <ul class="track-list">
-      {
-        tracks.map((track) => (
-          <li>
-            <a class="track" href={track.href}>
-              <span class="track-index" aria-hidden="true">
-                {track.index}
-              </span>
-              <span class="track-label">
-                <span class="track-name">{track.name}</span>
-                <span class="track-desc">{track.description}</span>
-              </span>
-              <span class="track-meta">
-                <span class="track-newest">
-                  {track.prefix && <span class="track-prefix">{track.prefix} </span>}
-                  {track.item}
+  {
+    tail.length > 0 && (
+      <section class="tail" aria-label="Everything else, newest first">
+        <p class="mono-label tail-label">The rest of the run</p>
+        <ol class="chips">
+          {tail.map((p) => (
+            <li>
+              <a class="cover-card chip" href={p.href}>
+                <Cover {...p.seed} class="art-chip" />
+                <span class="cover-cap">
+                  <span class="cover-meta">{p.track}</span>
+                  <span class={`chip-title ${p.titleClass}`}>{p.title}</span>
                 </span>
-                <span class="track-when">{track.when}</span>
-              </span>
+              </a>
+            </li>
+          ))}
+        </ol>
+      </section>
+    )
+  }
+
+  <nav class="contents" aria-label="In this issue">
+    <p class="mono-label contents-label">In this issue</p>
+    <ol class="contents-cells">
+      {
+        contents.map((c) => (
+          <li>
+            <a class="contents-cell" href={c.href}>
+              <span class="contents-no">{c.no}</span>
+              <span class="track-name contents-name">{c.name}</span>
+              <span class="contents-fact">{c.fact}</span>
             </a>
           </li>
         ))
       }
-    </ul>
+    </ol>
   </nav>
-
-  <section class="block shipped plate" aria-labelledby="shipped-title">
-    <header class="sect-head">
-      <p class="sect-kicker">Recent</p>
-      <h2 class="sect-title" id="shipped-title">Shipped.</h2>
-    </header>
-    {
-      shippedRows.length > 0 && (
-        <ul class="ship-list">
-          {shippedRows.map((row) => (
-            <li>
-              <a class="ship-row" href={row.href}>
-                <span class="ship-meta">
-                  {row.iso ? (
-                    <time class="ship-when" datetime={row.iso}>
-                      {row.when}
-                    </time>
-                  ) : (
-                    <span class="ship-when">{row.when}</span>
-                  )}
-                  <span class="mono-label ship-kind">{row.kind}</span>
-                </span>
-                <span class="ship-name">{row.title}</span>
-              </a>
-            </li>
-          ))}
-        </ul>
-      )
-    }
-  </section>
 </div>
 
 <style>
-  /* ————— intro ————— */
+  /* ————— masthead ————— */
 
-  .intro {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) clamp(132px, 14vw, 200px);
-    gap: clamp(1.4rem, 4vw, 3.4rem);
-    align-items: end;
-  }
-
-  .intro-main {
-    min-width: 0;
-  }
-
-  .intro-eyebrow {
-    margin: 0;
-  }
-
-  /* One registration mark anchors the right side of the hero without
-     decorating anything: a 6px signal square, the same orange the rows use
-     for "live" and "newest". */
-  .intro-eyebrow::before {
-    content: '';
-    display: inline-block;
-    width: 6px;
-    height: 6px;
-    margin-right: 0.55rem;
-    vertical-align: 0.12em;
-    background: var(--orange);
-  }
-
-  /* The portrait reads as a document plate, not a founder headshot: square
-     frame, ink hairline, no tint, true colour in both themes. */
-  .intro-portrait {
-    margin: 0;
-    justify-self: end;
-  }
-
-  .intro-portrait img {
-    display: block;
-    width: 100%;
-    aspect-ratio: 1 / 1;
-    object-fit: cover;
-    border: 1px solid var(--ink);
-    filter: saturate(0.92);
-  }
-
-  @media (max-width: 719px) {
-    .intro {
-      grid-template-columns: minmax(0, 1fr);
-    }
-
-    .intro-portrait {
-      order: 3;
-      justify-self: start;
-      width: 132px;
-    }
-  }
-
-  .intro-title {
-    margin: 0.9rem 0 0;
-  }
-
-  .intro-lede {
-    margin: clamp(1.2rem, 2.4vw, 1.7rem) 0 0;
-    color: var(--ink-soft);
-  }
-
-  .intro-stamp {
-    margin: clamp(1.5rem, 3vw, 2.2rem) 0 0;
-    color: var(--ink-soft);
-  }
-
-  /* ————— the track strip ————— */
-
-  .tracks {
-    margin-top: clamp(4rem, 9vw, 8rem);
-  }
-
-  /* A recessed paper plate gives the log a second tonal plane without a
-     gradient or a shadow. */
-  .shipped.plate {
-    margin-top: clamp(4rem, 9vw, 8rem);
-    padding: clamp(1.25rem, 3vw, 2rem) clamp(1rem, 2.5vw, 1.75rem);
-    border: 1px solid var(--rule);
-    background: var(--paper);
-  }
-
-  .track-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-  }
-
-  .track {
-    display: grid;
-    grid-template-columns: 3rem minmax(0, 1fr) minmax(0, 1.4fr) 9rem;
-    column-gap: clamp(0.9rem, 2vw, 1.5rem);
-    align-items: baseline;
-    min-height: 64px;
-    padding: 1rem 0.8rem;
-    margin-inline: -0.8rem;
-    border-top: 1px solid var(--rule);
-    color: var(--ink);
-    text-decoration: none;
-    /* The hover is a bottom-up ink shutter, not a colour swap: the sheet
-       fills the row. One motion on the page, 260ms. */
-    background-image: linear-gradient(var(--ink) 0 0);
-    background-repeat: no-repeat;
-    background-position: bottom;
-    background-size: 100% 0%;
-    transition:
-      background-size 260ms var(--ease),
-      color var(--dur) var(--ease);
-  }
-
-  /* Hover and keyboard focus read as one state: the row fills with ink and
-     gets the 3px signal rail on its left edge. */
-  .track:hover,
-  .track:focus-visible {
-    background-size: 100% 100%;
-    box-shadow: inset 3px 0 0 var(--orange);
-    color: var(--bone);
-  }
-
-  .track:hover .track-when::after,
-  .track:focus-visible .track-when::after {
-    content: ' \2192';
-    color: var(--orange);
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .track {
-      transition: color var(--dur) var(--ease);
-    }
-  }
-
-  .track-index {
+  .mast-strip {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.15rem 1rem;
+    padding-bottom: 0.55rem;
+    border-bottom: 2px solid var(--ink);
     font-family: var(--font-mono);
     font-size: 11px;
     font-weight: 500;
-    letter-spacing: 0.08em;
-    font-variant-numeric: tabular-nums;
-    /* --ink-soft, not --ink-faint: at 11px the faint token is under 4.5:1. */
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--ink);
+  }
+
+  .mast-title {
+    margin: clamp(1.4rem, 3.5vw, 2.4rem) 0 0;
+    font-size: clamp(2.9rem, 8.4vw, 7.6rem);
+    font-weight: 680;
+    line-height: 0.92;
+    letter-spacing: -0.034em;
+    text-wrap: balance;
+  }
+
+  .mast-title em {
+    font-style: normal;
+    color: var(--orange);
+  }
+
+  .mast-lede {
+    margin: clamp(1.3rem, 2.6vw, 1.9rem) 0 0;
+    max-width: 58ch;
+    font-size: clamp(1.05rem, 1.55vw, 1.25rem);
+    line-height: 1.5;
     color: var(--ink-soft);
   }
 
-  .track-label {
+  /* ————— the spread: an asymmetric mosaic of plates ————— */
+
+  .spread {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: clamp(1.2rem, 2.6vw, 2rem) clamp(0.9rem, 2vw, 1.5rem);
+    margin-top: clamp(2.4rem, 5vw, 4rem);
+    align-items: start;
+  }
+
+  .cell {
+    min-width: 0;
+  }
+
+  /* The cover story takes the left two-thirds and holds the top two rows. */
+  .cell--lead {
+    grid-column: 1 / 8;
+    grid-row: span 2;
+  }
+
+  .cell--f0,
+  .cell--f1 {
+    grid-column: 8 / 13;
+  }
+
+  .cell--f2 {
+    grid-column: 1 / 5;
+  }
+
+  .cell--f3 {
+    grid-column: 5 / 9;
+  }
+
+  .cell--ed {
+    grid-column: 9 / 13;
+    grid-row: 3 / 5;
+  }
+
+  /* The centrespread: one wide plate under the features row, so the
+     composition ends on a banner rather than a hole. */
+  .cell--f4 {
+    grid-column: 1 / 9;
+  }
+
+  .cell--f4 .cover-art {
+    aspect-ratio: 21 / 9;
+  }
+
+  /* The lead's plate is the biggest rectangle on the page; its title sets
+     like a headline under it. */
+  .title-lead {
+    font-size: clamp(1.35rem, 2.4vw, 2rem);
+    line-height: 1.08;
+    letter-spacing: -0.022em;
+  }
+
+  .cell--lead .cover-cap {
+    padding-top: 0.8rem;
+  }
+
+  /* The editor's plate prints portrait. */
+  .cell--ed .cover-art {
+    aspect-ratio: 4 / 3;
+  }
+
+  .ed-name {
+    font-family: var(--font-display);
+    font-size: 19px;
+    font-weight: 620;
+    letter-spacing: -0.015em;
+    color: var(--ink);
+  }
+
+  .ed-line {
+    font-family: var(--font-body);
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--ink-soft);
+  }
+
+  .ed-line a {
+    color: var(--ink);
+    text-decoration-thickness: 1px;
+  }
+
+  /* ————— the tail: the rest of the run, small ————— */
+
+  .tail {
+    margin-top: clamp(2.6rem, 5vw, 4rem);
+    padding-top: 1rem;
+    border-top: 1px solid var(--rule);
+  }
+
+  .tail-label {
+    margin: 0;
+  }
+
+  .chips {
+    list-style: none;
+    margin: 1rem 0 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: clamp(1rem, 2.2vw, 1.6rem) clamp(0.8rem, 1.6vw, 1.2rem);
+  }
+
+  .art-chip {
+    aspect-ratio: 1 / 1;
+  }
+
+  .chip-title {
+    font-family: var(--font-display);
+    font-size: 13px;
+    font-weight: 560;
+    line-height: 1.25;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  /* ————— contents: the issue's five tracks as one band ————— */
+
+  .contents {
+    margin-top: clamp(3rem, 6vw, 5rem);
+  }
+
+  .contents-label {
+    margin: 0 0 0.7rem;
+  }
+
+  .contents-cells {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    border-top: 2px solid var(--ink);
+  }
+
+  .contents-cell {
     display: flex;
     flex-direction: column;
-    gap: 0.2rem;
+    gap: 0.25rem;
     min-width: 0;
+    padding: 0.8rem 0.9rem 1rem;
+    border-bottom: 1px solid var(--rule-strong);
+    color: var(--ink);
+    text-decoration: none;
+    transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
   }
 
-  .track-name {
-    font-family: var(--font-display);
-    font-size: 1.25rem;
-    font-weight: 560;
-    line-height: 1.05;
-    letter-spacing: -0.02em;
+  .contents-cell + .contents-cell,
+  .contents-cells li + li .contents-cell {
+    border-left: 1px solid var(--rule);
   }
 
-  .track-desc {
-    font-family: var(--font-body);
-    font-size: 13.5px;
-    line-height: 1.3;
-    color: var(--ink-soft);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  /* display: contents lets the newest item and the date sit in the strip's own
-     two columns on wide screens, and share one line on a phone. */
-  .track-meta {
-    display: contents;
-  }
-
-  .track-newest {
-    min-width: 0;
-    font-family: var(--font-body);
-    font-size: 15px;
-    line-height: 1.3;
-    color: var(--ink-soft);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .track-when {
+  .contents-no {
     font-family: var(--font-mono);
-    font-size: 12px;
-    letter-spacing: 0.02em;
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.1em;
     font-variant-numeric: tabular-nums;
-    text-align: right;
-    white-space: nowrap;
     color: var(--ink-soft);
   }
 
-  .track:hover .track-index,
-  .track:focus-visible .track-index {
-    color: var(--bone);
-    opacity: 0.55;
+  .contents-name {
+    font-family: var(--font-display);
+    font-size: clamp(1rem, 1.6vw, 1.25rem);
+    font-weight: 600;
+    line-height: 1.05;
+    letter-spacing: -0.015em;
   }
 
-  .track:hover .track-desc,
-  .track:focus-visible .track-desc {
+  .contents-fact {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink-soft);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .contents-cell:hover,
+  .contents-cell:focus-visible {
+    background: var(--ink);
+    color: var(--bone);
+  }
+
+  .contents-cell:hover .contents-no,
+  .contents-cell:hover .contents-fact,
+  .contents-cell:focus-visible .contents-no,
+  .contents-cell:focus-visible .contents-fact {
     color: var(--bone);
     opacity: 0.7;
   }
 
-  .track:hover .track-newest,
-  .track:focus-visible .track-newest {
-    color: var(--bone);
-  }
-
-  .track:hover .track-when,
-  .track:focus-visible .track-when {
-    color: var(--bone);
-    opacity: 0.8;
-  }
-
-  /* ————— shipped log ————— */
-
-  .ship-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-  }
-
-  .ship-list li + li {
-    border-top: 1px solid var(--rule);
-  }
-
-  .ship-list li:last-child {
-    border-bottom: 1px solid var(--rule);
-  }
-
-  .ship-row {
-    display: grid;
-    grid-template-columns: 9rem 9rem minmax(0, 1fr);
-    column-gap: clamp(0.8rem, 1.6vw, 1.3rem);
-    align-items: baseline;
-    padding: 0.85rem 0;
-    color: var(--ink);
-    text-decoration: none;
-  }
-
-  .ship-meta {
-    display: contents;
-  }
-
-  .ship-when {
-    font-family: var(--font-mono);
-    font-size: 12px;
-    letter-spacing: 0.02em;
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-    color: var(--ink-soft);
-  }
-
-  .ship-name {
-    min-width: 0;
-    font-family: var(--font-display);
-    font-size: 1rem;
-    font-weight: 560;
-    line-height: 1.25;
-    letter-spacing: -0.01em;
-    overflow-wrap: break-word;
-  }
-
-  .ship-row:hover .ship-name {
-    text-decoration: underline;
-    text-decoration-color: var(--orange);
-    text-decoration-thickness: 2px;
-    text-underline-offset: 3px;
-  }
-
   /* ————— narrow ————— */
 
-  @media (max-width: 44rem) {
-    .track {
-      grid-template-columns: 2.25rem minmax(0, 1fr);
-      grid-template-areas:
-        "index label"
-        "index meta";
-      row-gap: 0.5rem;
-      padding-block: 0.95rem;
+  @media (max-width: 64rem) {
+    .cell--lead {
+      grid-column: 1 / -1;
+      grid-row: auto;
     }
 
-    .track-index {
-      grid-area: index;
+    .cell--f0,
+    .cell--f1 {
+      grid-column: span 6;
     }
 
-    .track-label {
-      grid-area: label;
+    .cell--f2,
+    .cell--f3 {
+      grid-column: span 6;
     }
 
-    .track-meta {
-      grid-area: meta;
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 0.7rem;
-      min-width: 0;
+    .cell--f4 {
+      grid-column: span 6;
     }
 
-    .track-newest {
-      flex: 1 1 auto;
+    .cell--f4 .cover-art {
+      aspect-ratio: 4 / 3;
     }
 
-    .track-when {
-      flex: 0 0 auto;
+    .cell--ed {
+      grid-column: span 6;
+      grid-row: auto;
     }
 
-    .ship-row {
-      grid-template-columns: minmax(0, 1fr);
-      row-gap: 0.3rem;
-      padding-block: 0.75rem;
+    .chips {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
     }
 
-    .ship-meta {
-      display: flex;
-      align-items: baseline;
-      gap: 0.7rem;
+    .contents-cells {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+
+  @media (max-width: 40rem) {
+    .cell--f0,
+    .cell--f1,
+    .cell--f2,
+    .cell--f3,
+    .cell--f4,
+    .cell--ed {
+      grid-column: span 6;
+    }
+
+    .chips {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .contents-cells {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .track {
+    .contents-cell {
       transition: none;
     }
   }
