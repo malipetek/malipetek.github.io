@@ -1446,8 +1446,17 @@ function makeCommandHandler(ctx) {
         case 'api': {
           const [method = '', path = '', ...body] = rest;
           const verb = method.toUpperCase();
-          if (!['GET', 'POST', 'PATCH', 'PUT', 'DELETE'].includes(verb) || !/^\/(admin|portal)\//.test(path)) {
-            return { kind: 'error', text: JSON.stringify({ code: 'bad_call', message: 'Usage: /admin api <METHOD> </admin/…> [json]' }) };
+          let allowedPath = false;
+          if (path.startsWith('/') && !path.startsWith('//')) {
+            try {
+              const parsed = new URL(path, 'https://api.invalid');
+              allowedPath = parsed.origin === 'https://api.invalid' && /^\/(admin|portal|factory)\//.test(parsed.pathname);
+            } catch {
+              allowedPath = false;
+            }
+          }
+          if (!['GET', 'POST', 'PATCH', 'PUT', 'DELETE'].includes(verb) || !allowedPath) {
+            return { kind: 'error', text: JSON.stringify({ code: 'bad_call', message: 'Usage: /admin api <METHOD> </admin/…|/portal/…|/factory/…> [json]' }) };
           }
           try {
             const sent = body.length ? JSON.parse(body.join(' ')) : undefined;

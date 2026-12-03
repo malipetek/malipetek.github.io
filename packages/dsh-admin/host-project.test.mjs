@@ -31,3 +31,55 @@ test('actual Host registers scoped project tools and routes using the current se
   assert.equal(calls[0].init.headers.authorization, 'Bearer test-current-session');
   assert.equal(calls[0].init.method, 'GET');
 });
+
+test('Host /api/admin/command forwards /factory/* calls for FactoryOpsView and rejects disallowed paths', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'factory-api-host-test-'));
+  const oldHome = process.env.DSH_HOME;
+  const oldFetch = globalThis.fetch;
+  process.env.DSH_HOME = root;
+  t.after(async () => {
+    globalThis.fetch = oldFetch;
+    if (oldHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = oldHome;
+    const actual = await realpath(root);
+    assert.ok(actual.includes('/factory-api-host-test-')); await rm(actual, { recursive: true });
+  });
+  await mkdir(join(root, 'admin'), { recursive: true });
+  await writeFile(join(root, 'admin', 'config.json'), JSON.stringify({ endpoint: 'https://portal.invalid', token: 'test-session' }));
+  const { apply } = await import(`./index.js?factory-api-test=${Date.now()}`);
+  const routes = new Map();
+  const scoped = {
+    connection: { fetch: { register(route) { routes.set(route.path, route); return () => {}; } } },
+    effect(fn) { fn(); },
+  };
+  apply({ inject(deps, fn) { if (deps.includes('connection')) fn(scoped); }, effect() {} });
+  const route = routes.get('/api/admin/command');
+  assert.ok(route);
+
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, method: init.method, body: init.body });
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+  const send = async (line) => {
+    const res = await route.fetch(new Request('https://desktop.invalid/api/admin/command', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ line }),
+    }));
+    return res.json();
+  };
+
+  assert.equal((await send('api GET /factory/ops/health')).kind, 'success');
+  assert.equal((await send('api POST /factory/ops/chassis-canary {"targetChassisVersion":"latest"}')).kind, 'success');
+  assert.equal((await send('api POST /factory/tenants/t1/breakers/tenant/t1/reset')).kind, 'success');
+  assert.deepEqual(calls.map((c) => `${c.method} ${c.url}`), [
+    'GET https://portal.invalid/factory/ops/health',
+    'POST https://portal.invalid/factory/ops/chassis-canary',
+    'POST https://portal.invalid/factory/tenants/t1/breakers/tenant/t1/reset',
+  ]);
+
+  for (const bad of ['api GET /other/path', 'api GET /factory/../secret', 'api GET //evil.invalid/admin/projects']) {
+    const reply = await send(bad);
+    assert.equal(reply.kind, 'error', `expected error for ${bad}`);
+    assert.equal(JSON.parse(reply.text).code, 'bad_call');
+  }
+  assert.equal(calls.length, 3);
+});
