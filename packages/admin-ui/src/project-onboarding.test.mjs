@@ -137,6 +137,16 @@ test('the onboarding stylesheet keeps the card padding and never clips a status 
   assert.match(css, /\.aw-onb__stephead \.aw-tag \{[^}]*flex: none;[^}]*white-space: nowrap;[^}]*max-width: none;[^}]*overflow: visible;/);
 });
 
+test('every step state paints its own pill, and the rail stays compact and keyboard-reachable', async () => {
+  const css = await readFile(path.resolve('packages/admin-ui/src/styles.js'), 'utf8');
+  for (const state of ['is-current', 'is-done', 'is-warn', 'is-error']) {
+    assert.match(css, new RegExp(`\\.aw-onb__stepbtn\\.${state}[^}]*\\{`), `${state} styles its pill`);
+  }
+  assert.match(css, /\.aw-onb__stepbtn \{[^}]*padding: 6px 12px;/);
+  assert.match(css, /\.aw-onb__stepbtn:focus-visible \{ outline: 2px solid/, 'pills expose a focus ring');
+  assert.match(css, /\.aw-onb__rail \{[^}]*gap: 8px;/);
+});
+
 test('a message text action stays left-aligned instead of stretching across the bubble', async () => {
   const css = await readFile(path.resolve('packages/admin-ui/src/styles.js'), 'utf8');
   assert.match(css, /\.aw-onb__msg > \.aw-link \{ align-self: flex-start; text-align: left; \}/);

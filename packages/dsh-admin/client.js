@@ -14271,11 +14271,14 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
   cursor: pointer;
   transition: border-color .15s ease, background-color .15s ease, color .15s ease;
 }
-.aw-onb__stepbtn:hover { border-color: var(--ui-border-strong, var(--aw-hairline-strong)); color: var(--ui-ink, var(--aw-ink)); }
 .aw-onb__stepbtn.is-current { border-color: var(--ui-accent, var(--aw-accent)); background: var(--ui-accent-wash, var(--aw-accent-wash)); color: var(--ui-ink, var(--aw-ink)); font-weight: 600; }
-.aw-onb__stepbtn.is-done { color: var(--ui-ink, var(--aw-ink)); }
+.aw-onb__stepbtn.is-done:not(.is-current) { border-color: color-mix(in srgb, var(--ui-ok, var(--aw-ok)) 42%, var(--ui-border, var(--aw-hairline))); color: var(--ui-ink, var(--aw-ink)); }
 .aw-onb__stepbtn.is-error { border-color: color-mix(in srgb, var(--ui-bad, var(--aw-bad)) 60%, var(--ui-border, var(--aw-hairline))); }
 .aw-onb__stepbtn.is-warn { border-color: color-mix(in srgb, var(--ui-warn, var(--aw-warn)) 55%, var(--ui-border, var(--aw-hairline))); }
+/* State reads as a wash too, so one glance down the rail shows what is left. */
+.aw-onb__stepbtn.is-error:not(.is-current) { background: color-mix(in srgb, var(--ui-bad, var(--aw-bad)) 8%, var(--ui-bg, var(--aw-surface))); }
+.aw-onb__stepbtn.is-warn:not(.is-current) { background: color-mix(in srgb, var(--ui-warn, var(--aw-warn)) 8%, var(--ui-bg, var(--aw-surface))); }
+.aw-onb__stepbtn:hover:not(.is-current) { border-color: var(--ui-border-strong, var(--aw-hairline-strong)); color: var(--ui-ink, var(--aw-ink)); }
 .aw-onb__stepbtn:focus-visible { outline: 2px solid var(--ui-focus, var(--aw-focus, var(--aw-accent))); outline-offset: 2px; }
 .aw-onb__steplabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .aw-onb__stepnum {
