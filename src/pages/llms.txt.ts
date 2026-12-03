@@ -110,11 +110,10 @@ Ali's knowledgebase, open-source plugins and writing are a separate site: https:
 - https://github.com/malipetek
 `;
 
-const lab = `# malipetek.dev: M. Ali Petek's lab
+const lab = `# malipetek.dev: M. Ali Petek
 
-> The developer side of malipetek.dev: an agentic coding knowledgebase from
-> real sessions, DeepSeek Harness plugins Ali builds for himself, writing, work
-> history and projects.
+> Agent tooling: an agentic coding knowledgebase from real sessions, DeepSeek
+> Harness plugins Ali builds for himself, writing, work history and projects.
 
 ## Knowledgebase
 
@@ -169,7 +168,7 @@ one. A package with no registry entry yet is shown as unpublished.
 
 The client portal for website work is a separate site: ${CONTRACTING_ORIGIN}.
 Its MCP endpoint is ${CONTRACTING_ORIGIN}/mcp and has portal tools only.
-Clients do not need the knowledgebase, the plugins or anything on this lab.
+Clients do not need the knowledgebase, the plugins or anything on this site.
 
 ## Contact
 

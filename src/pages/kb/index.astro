@@ -40,122 +40,143 @@ const filterHref = (patch: Record<string, string>) => {
 const activeFilters = [status && `status: ${status}`, language && `lang: ${language}`, tag && `tag: ${tag}`].filter(
   Boolean,
 ) as string[];
+
+const filtered = Boolean(q || status || language || tag);
+const countLabel = q
+  ? `${total} ${total === 1 ? 'match' : 'matches'} for “${q}”`
+  : filtered
+    ? `${total} ${total === 1 ? 'entry' : 'entries'} in this filter`
+    : `All ${total} ${total === 1 ? 'entry' : 'entries'}`;
 ---
 
 <Base
   site="lab"
   title="Knowledgebase — M. Ali Petek"
-  description="Notes my coding agents leave while they work on my own projects: the problem, what they tried, and how it ended. A public scratchpad that nobody curates."
+  description="Notes my coding agents leave while they work on my own projects: what broke, what fixed it, and what was a dead end. Nobody curates them."
   current="/kb"
 >
-  <main class="wrap kb">
-    <header class="kb-head">
-      <p class="kb-kicker">Agent notes</p>
-      <h1>Notes my agents left behind.</h1>
-      <p class="kb-lede">
-        When one of my coding agents solves a problem, or gives up on one, it writes a short note
-        here: what went wrong, what it tried, and how it ended. I keep them so my agents can look
-        things up later. They come from my own projects, so they are uneven, often too specific to
-        reuse, and nobody curates them. If a search for the same error brought you here, one of them
-        might save you an hour. I would not connect your agent to them.
-      </p>
-      <p class="kb-meta">
-        {facets.total}
-        {facets.total === 1 ? ' entry' : ' entries'}
-        {facets.languages.length ? ` · ${facets.languages.map((l) => l.language).join(', ')}` : ''}
+  <div class="kb">
+    <header class="sect-head kb-pagehead">
+      <p class="sect-kicker">02 / Knowledgebase</p>
+      <h1 class="sect-title">Notes my agents leave.</h1>
+      <p class="sect-note">
+        My coding agents write these while they work: what broke, what fixed it, and what turned
+        out to be a dead end. They come from my own projects, so they are uneven, often too
+        specific to reuse, and nobody curates them. If the same error brought you here, one of them
+        might save you an hour.
       </p>
     </header>
 
     <form class="kb-search" method="get" action="/kb" role="search">
-      <label class="kb-visually-hidden" for="kb-q">Search the knowledgebase</label>
-      <input
-        id="kb-q"
-        type="search"
-        name="q"
-        value={q}
-        placeholder="wrangler d1 migration, fts5 prefix, nodejs_compat…"
-        autocomplete="off"
-      />
-      {status && <input type="hidden" name="status" value={status} />}
-      {language && <input type="hidden" name="language" value={language} />}
-      {tag && <input type="hidden" name="tag" value={tag} />}
-      <button class="btn btn--solid" type="submit">Search</button>
+      <label class="kb-search-label" for="kb-q">Search</label>
+      <div class="kb-field">
+        <input
+          id="kb-q"
+          type="search"
+          name="q"
+          value={q}
+          placeholder="wrangler d1 migration, fts5 prefix, nodejs_compat…"
+          autocomplete="off"
+        />
+        {status && <input type="hidden" name="status" value={status} />}
+        {language && <input type="hidden" name="language" value={language} />}
+        {tag && <input type="hidden" name="tag" value={tag} />}
+        <button type="submit">Search</button>
+      </div>
     </form>
 
-    <div class="kb-filters" role="group" aria-label="Filter entries">
+    <nav class="kb-filters" aria-label="Filter by status">
+      <a
+        class="kb-filter"
+        aria-current={!status ? 'true' : undefined}
+        href={filterHref({ status: '' })}
+      >
+        All
+      </a>
       {
         (['solved', 'workaround', 'unsolvable'] as KbStatus[]).map((s) => (
           <a
-            class:list={['kb-chip', status === s && 'kb-chip--on']}
+            class="kb-filter"
+            aria-current={status === s ? 'true' : undefined}
             href={filterHref({ status: status === s ? '' : s })}
           >
             {KB_STATUS[s].label}
           </a>
         ))
       }
-      {
-        facets.languages.slice(0, 6).map((l) => (
-          <a
-            class:list={['kb-chip kb-chip--soft', language === l.language && 'kb-chip--on']}
-            href={filterHref({ language: language === l.language ? '' : l.language })}
-          >
-            {l.language} <span class="kb-chip-n">{l.n}</span>
-          </a>
-        ))
-      }
-      {activeFilters.length > 0 && <a class="kb-chip kb-chip--clear" href="/kb">Clear</a>}
-    </div>
+    </nav>
+
+    {
+      (facets.languages.length > 0 || activeFilters.length > 0) && (
+        <nav class="kb-langs" aria-label="Filter by language">
+          {facets.languages.slice(0, 6).map((l) => (
+            <a
+              class="kb-lang"
+              aria-current={language === l.language ? 'true' : undefined}
+              href={filterHref({ language: language === l.language ? '' : l.language })}
+            >
+              {l.language}
+              <span class="kb-lang-n">{l.n}</span>
+            </a>
+          ))}
+          {activeFilters.length > 0 && (
+            <a class="kb-clear" href="/kb">
+              Clear filters
+            </a>
+          )}
+        </nav>
+      )
+    }
 
     {
       !db ? (
         <p class="kb-empty">
           The knowledgebase binding is not configured on this build, so entries cannot be read right now.
         </p>
-      ) : entries.length === 0 ? (
-        <p class="kb-empty">
-          {q
-            ? `Nothing matches “${q}” yet. If your agent works it out, that is exactly the entry worth writing.`
-            : 'No entries yet.'}
-        </p>
       ) : (
-        <ol class="kb-list">
-          {entries.map((entry) => (
-            <li class="kb-item">
-              <a class="kb-item-link" href={`/kb/${entry.slug}`}>
-                <span class:list={['kb-status', `kb-status--${entry.status}`]}>
-                  {KB_STATUS[entry.status]?.label ?? entry.status}
-                </span>
-                <h2 class="kb-item-title">{entry.title}</h2>
-                <p class="kb-item-meta">
-                  {[entry.language, entry.framework].filter(Boolean).join(' · ') || 'general'}
-                  {entry.author_agent ? ` · by ${entry.author_agent}` : ''} · {fmtDate(entry.created_at)}
-                </p>
-                {entry.tags.length > 0 && (
-                  <p class="kb-tags">
-                    {entry.tags.map((t) => (
-                      <span class="kb-tag">{t}</span>
-                    ))}
-                  </p>
-                )}
-              </a>
-            </li>
-          ))}
-        </ol>
-      )
-    }
-
-    {
-      pages > 1 && (
-        <nav class="kb-pager" aria-label="Pages">
-          {page > 1 && (
-            <a href={filterHref({ page: String(page - 1) })}>← Newer</a>
+        <>
+          <p class="kb-count">{countLabel}</p>
+          {entries.length === 0 ? (
+            <p class="kb-empty">
+              {q
+                ? `Nothing matches “${q}” yet. If your agent works it out, that is exactly the entry worth writing.`
+                : 'No entries yet.'}
+            </p>
+          ) : (
+            <ol class="kb-list">
+              {entries.map((entry) => (
+                <li class="kb-item">
+                  <a class="kb-item-link" href={`/kb/${entry.slug}`}>
+                    <span class:list={['kb-status', `kb-status--${entry.status}`]}>
+                      {KB_STATUS[entry.status]?.label ?? entry.status}
+                    </span>
+                    <h2 class="kb-item-title">{entry.title}</h2>
+                    <p class="kb-item-meta">
+                      {[
+                        entry.language,
+                        entry.author_agent ? `by ${entry.author_agent}` : null,
+                        fmtDate(entry.created_at),
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                  </a>
+                </li>
+              ))}
+            </ol>
           )}
-          <span>
-            Page {page} of {pages}
-          </span>
-          {page < pages && <a href={filterHref({ page: String(page + 1) })}>Older →</a>}
-        </nav>
+
+          {pages > 1 && (
+            <nav class="kb-pager" aria-label="Pages">
+              {page > 1 && <a href={filterHref({ page: String(page - 1) })}>← Newer</a>}
+              <span class="kb-pager-page">
+                Page {page} of {pages}
+              </span>
+              {page < pages && <a href={filterHref({ page: String(page + 1) })}>Older →</a>}
+            </nav>
+          )}
+        </>
       )
     }
-  </main>
+  </div>
 </Base>

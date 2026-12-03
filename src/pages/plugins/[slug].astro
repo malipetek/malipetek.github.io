@@ -1,12 +1,6 @@
 ---
 import Base from '../../layouts/Base.astro';
-import {
-  getPlugin,
-  renderReadme,
-  fmtBytes,
-  fmtCount,
-  fmtDay,
-} from '../../lib/plugins';
+import { getPlugin, renderReadme } from '../../lib/plugins';
 
 // Live npm numbers, so this page must not be baked at build time.
 export const prerender = false;
@@ -17,44 +11,37 @@ if (!plugin) {
   Astro.response.status = 404;
 }
 
-const spec = plugin
-  ? [
-      ['Package', plugin.name],
-      [
-        'Version',
-        plugin.npm.published
-          ? (plugin.npm.version ?? '—')
-          : `${plugin.manifestVersion} (unpublished)`,
-      ],
-      ['Published', fmtDay(plugin.npm.modified) ?? '—'],
-      ['Installs / mo', fmtCount(plugin.npm.downloads) ?? '—'],
-      ['Unpacked size', fmtBytes(plugin.npm.unpackedSize) ?? '—'],
-      ['Surface', plugin.hasClient ? 'Host + client (web)' : 'Host'],
-      ['License', plugin.npm.license ?? 'MIT'],
-      ['Keywords', plugin.keywords.join(', ') || '—'],
-    ]
-  : [];
-
 const body = plugin ? renderReadme(plugin.readme, plugin.slug) : '';
+
+const stateWord = plugin
+  ? plugin.npm.published
+    ? 'published'
+    : plugin.npm.checked
+      ? 'unpublished'
+      : 'registry unreachable'
+  : '';
+
+const stateTone = plugin ? (plugin.npm.published ? 'on' : plugin.npm.checked ? 'off' : 'unknown') : 'off';
+
+const version = plugin
+  ? plugin.npm.published
+    ? (plugin.npm.version ?? '—')
+    : '—'
+  : '—';
 ---
 
 {
   !plugin ? (
-    <Base
-      site="lab"
-      title="Not found — M. Ali Petek's lab"
-      description="No such plugin."
-      current="/plugins"
-    >
+    <Base site="lab" title="Not found — M. Ali Petek" description="No such plugin." current="/plugins">
       <div class="notfound">
-        <p class="notfound-code">404</p>
+        <p class="notfound-kicker">404</p>
         <h1>No such plugin.</h1>
-        <p class="lede">
-          Nothing is published under that name — or it was renamed and this URL
-          is the ghost of it.
+        <p class="notfound-note">
+          Nothing is published under that name — or it was renamed and this URL is the ghost of
+          it.
         </p>
         <p class="notfound-actions">
-          <a class="btn btn--solid" href="/plugins">
+          <a class="notfound-link" href="/plugins">
             ← All plugins
           </a>
         </p>
@@ -63,7 +50,7 @@ const body = plugin ? renderReadme(plugin.readme, plugin.slug) : '';
   ) : (
     <Base
       site="lab"
-      title={`${plugin.title} — M. Ali Petek's lab`}
+      title={`${plugin.title} — M. Ali Petek`}
       description={plugin.blurb}
       current="/plugins"
     >
@@ -73,71 +60,40 @@ const body = plugin ? renderReadme(plugin.readme, plugin.slug) : '';
         </p>
 
         <header class="plugin-head">
-          <p class="plugin-eyebrow">
-            {plugin.hasClient ? 'Host + client' : 'Host'} ·{" "}
-            {plugin.npm.published
-              ? plugin.npm.version
-              : plugin.npm.checked
-                ? "unpublished"
-                : "registry unavailable"}
+          <h1 class="plugin-title">{plugin.title}</h1>
+          <p class="plugin-pkg">{plugin.name}</p>
+          <p class="plugin-meta">
+            <span>{version}</span>
+            <span>{plugin.npm.license ?? 'MIT'}</span>
+            <span class:list={['plugin-state', `plugin-state--${stateTone}`]}>{stateWord}</span>
+            <a href={plugin.npmUrl}>npm</a>
+            <a href={plugin.repoUrl}>source</a>
           </p>
-          <h1>{plugin.title}</h1>
-          <p class="lede">{plugin.blurb}</p>
-          <code class="plugin-pkg">{plugin.name}</code>
-
-          <div class="plugin-links">
-            <button
-              class="btn btn--solid btn--copy"
-              type="button"
-              data-copy-agent={plugin.agentInstructions}
-              data-label="Copy agent instructions"
-              title="A prompt you can hand an agent to install and configure this plugin"
-            >
-              Copy agent instructions
-            </button>
-            <a class="btn" href={plugin.npmUrl}>
-              npm
-            </a>
-            <a class="btn" href={plugin.repoUrl}>
-              Source
-            </a>
-          </div>
+          <button
+            class="plugin-copy"
+            type="button"
+            data-copy-agent={plugin.agentInstructions}
+            data-label="Copy agent instructions"
+            title="A prompt you can hand an agent to install and configure this plugin"
+          >
+            Copy agent instructions
+          </button>
         </header>
 
-        <section class="block install">
-          <div class="block-head">
-            <h2>Install</h2>
-          </div>
-          <pre><code>{plugin.install}</code></pre>
-          {!plugin.npm.published && (
-            <p class="note">
-              {plugin.npm.checked
-                ? "Not on npm yet. The name is reserved for the first release, so this command will work once it is."
-                : "The npm registry could not be reached, so the numbers below are missing rather than zero."}
-            </p>
-          )}
-        </section>
+        <p class="plugin-install">
+          <span class="plugin-label">Install</span>
+          <code>{plugin.install}</code>
+        </p>
 
-        <section class="block">
-          <div class="block-head">
-            <h2>Package</h2>
-            <a href={plugin.repoUrl}>Browse the source →</a>
-          </div>
-          <dl class="spec">
-            {spec.map(([label, value]) => (
-              <div class="spec-row">
-                <dt>{label}</dt>
-                <dd>{value}</dd>
-              </div>
-            ))}
-          </dl>
-        </section>
+        {!plugin.npm.published && (
+          <p class="plugin-note">
+            {plugin.npm.checked
+              ? 'Not on npm yet. The name is reserved for the first release, so this command will work once it is.'
+              : 'The npm registry could not be reached, so the numbers are missing rather than zero.'}
+          </p>
+        )}
 
-        <section class="block docs">
-          <div class="block-head">
-            <h2>Documentation</h2>
-            <span class="label">from the package README</span>
-          </div>
+        <section class="plugin-readme">
           <div class="prose" set:html={body} />
         </section>
       </article>
@@ -151,136 +107,222 @@ const body = plugin ? renderReadme(plugin.readme, plugin.slug) : '';
 </script>
 
 <style>
-  .btn--copy {
-    font: inherit;
-    cursor: pointer;
-  }
-
-  .btn--copy[data-copied='true'] {
-    border-color: var(--ink);
+  .plugin {
+    max-width: 70rem;
   }
 
   .plugin-back {
-    margin: 0 0 1.5rem;
-    font-size: 15px;
+    margin: 0 0 clamp(1.5rem, 4vw, 2.5rem);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+  }
+
+  .plugin-back a {
+    color: var(--ink-soft);
+    text-decoration: none;
+    border-bottom: 1px solid var(--rule-strong);
+    padding-bottom: 0.15rem;
+  }
+
+  .plugin-back a:hover {
+    color: var(--ink);
+    border-bottom-color: var(--ink);
   }
 
   .plugin-head {
-    margin-bottom: clamp(1.5rem, 4vw, 2.5rem);
+    max-width: 62rem;
+    padding-bottom: clamp(1.25rem, 3vw, 1.75rem);
+    border-bottom: 1px solid var(--rule-strong);
   }
 
-  .plugin-eyebrow {
-    margin: 0 0 0.4rem;
-    font-family: var(--font-mono);
-    font-size: 12px;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    color: var(--ink-soft);
-  }
-
-  .plugin-head h1 {
-    margin-bottom: 0.3em;
+  .plugin-title {
+    margin: 0;
+    font-family: var(--font-display);
+    font-weight: 600;
+    font-size: clamp(2.2rem, 5vw, 4rem);
+    line-height: 1;
+    letter-spacing: -0.025em;
   }
 
   .plugin-pkg {
-    display: block;
-    margin-top: 0.9rem;
+    margin: 0.9rem 0 0;
     font-family: var(--font-mono);
     font-size: 14px;
+    letter-spacing: 0.02em;
     color: var(--ink-soft);
     overflow-wrap: anywhere;
   }
 
-  .plugin-links {
+  .plugin-meta {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.6rem;
-    margin-top: 1.2rem;
-  }
-
-  .install pre {
-    font-family: var(--font-mono);
-    font-size: 14px;
-    line-height: 1.6;
-    background: var(--astro-code-background);
-    color: var(--astro-code-foreground);
-    border: 2px solid var(--ink);
-    padding: 1em 1.1em;
-    margin: 0;
-    overflow-x: auto;
-    width: fit-content;
-    max-width: 100%;
-  }
-
-  .note {
+    align-items: baseline;
+    gap: 0.45rem 1.15rem;
     margin: 0.9rem 0 0;
-    max-width: 68ch;
-    font-size: 15px;
-    color: var(--ink-soft);
-  }
-
-  /* A spec sheet: label column fixed, value column takes the rest. */
-  .spec {
-    margin: 0;
-    border-top: 2px solid var(--ink);
-  }
-
-  .spec-row {
-    display: grid;
-    grid-template-columns: minmax(0, 11rem) minmax(0, 1fr);
-    gap: 0.5rem 1.5rem;
-    padding: 0.55rem 0;
-    border-bottom: 1px solid var(--rule);
-  }
-
-  .spec-row dt {
     font-family: var(--font-mono);
     font-size: 12px;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
+    letter-spacing: 0.02em;
     color: var(--ink-soft);
-    padding-top: 0.15em;
   }
 
-  .spec-row dd {
-    margin: 0;
+  .plugin-meta a {
+    color: var(--ink);
+  }
+
+  .plugin-state {
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--ink-soft);
+  }
+
+  .plugin-state--on {
+    color: var(--ink);
+  }
+
+  .plugin-state--unknown {
+    color: var(--ink-soft);
+  }
+
+  .plugin-state::before {
+    content: '';
+    display: inline-block;
+    width: 5px;
+    height: 5px;
+    margin-right: 0.4rem;
+    vertical-align: 0.1em;
+    background: currentColor;
+  }
+
+  .plugin-state--unknown::before {
+    background: var(--orange);
+  }
+
+  .plugin-copy {
+    margin-top: 1.1rem;
+    padding: 0 0 0.1rem;
+    border: 0;
+    border-bottom: 1px solid var(--rule-strong);
+    background: none;
+    color: var(--ink-soft);
     font-family: var(--font-mono);
-    font-size: 14px;
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    cursor: pointer;
+  }
+
+  .plugin-copy:hover,
+  .plugin-copy[data-copied='true'] {
+    color: var(--ink);
+    border-bottom-color: var(--ink);
+  }
+
+  .plugin-install {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.5rem 0.7rem;
+    margin: 1.5rem 0 0;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    letter-spacing: 0.02em;
+    color: var(--ink-soft);
+  }
+
+  .plugin-label {
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+  }
+
+  .plugin-install code {
+    color: var(--ink);
     overflow-wrap: anywhere;
   }
 
-  .docs .prose {
-    margin-top: 0.5rem;
+  .plugin-note {
+    max-width: 68ch;
+    margin: 0.9rem 0 0;
+    font-family: var(--font-body);
+    font-size: 15px;
+    line-height: 1.6;
+    color: var(--ink-soft);
   }
 
-  @media (max-width: 40rem) {
-    .spec-row {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 0.15rem;
-    }
+  .plugin-readme {
+    margin-top: clamp(2.5rem, 5vw, 3.5rem);
+  }
+
+  .plugin-readme .prose {
+    max-width: 68ch;
+    font-size: 17px;
+  }
+
+  .plugin-readme :global(a:focus-visible) {
+    outline: 2px solid var(--focus);
+    outline-offset: 3px;
+  }
+
+  .plugin-back a:focus-visible,
+  .plugin-meta a:focus-visible,
+  .plugin-copy:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 3px;
   }
 
   .notfound {
-    padding-block: clamp(1.5rem, 6vw, 4rem);
     max-width: 60ch;
+    padding-block: clamp(1.5rem, 6vw, 4rem);
   }
 
-  .notfound-code {
-    margin: 0 0 0.4rem;
-    font-family: var(--font-display);
-    font-weight: 600;
-    font-size: 15px;
+  .notfound-kicker {
+    margin: 0 0 0.6rem;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
     color: var(--ink-soft);
   }
 
   .notfound h1 {
-    margin-bottom: 0.4em;
+    font-family: var(--font-display);
+    font-size: clamp(2.2rem, 5vw, 3.4rem);
+    line-height: 1.02;
+    letter-spacing: -0.025em;
+  }
+
+  .notfound-note {
+    max-width: 52ch;
+    font-family: var(--font-body);
+    font-size: 17px;
+    line-height: 1.6;
+    color: var(--ink-soft);
   }
 
   .notfound-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.7rem;
     margin: clamp(1.5rem, 4vw, 2.25rem) 0 0;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+  }
+
+  .notfound-link {
+    color: var(--ink);
+    text-decoration: none;
+    border-bottom: 1px solid var(--rule-strong);
+    padding-bottom: 0.15rem;
+  }
+
+  .notfound-link:hover {
+    border-bottom-color: var(--ink);
   }
 </style>

@@ -81,6 +81,8 @@ importers:
 
   packages/dsh-projects-panel: {}
 
+  packages/dsh-recall: {}
+
 packages:
 
   '@0no-co/graphql.web@1.3.4':

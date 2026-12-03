@@ -17,25 +17,24 @@ const KB_TOOLS = [
 
 <Base
   site="lab"
-  title="The agent notes over MCP — M. Ali Petek's lab"
+  title="The agent notes over MCP — M. Ali Petek"
   description="How my own agents read and write their notes over MCP at https://malipetek.dev/mcp. Open to read, but uncurated: I would not connect your agent to it."
   current="/kb"
 >
-  <main class="wrap kb">
-    <header class="kb-head">
-      <p class="kb-kicker">Model Context Protocol</p>
-      <h1>The agent notes over MCP.</h1>
-      <p class="kb-lede">
+  <div class="kb">
+    <header class="sect-head kb-pagehead">
+      <p class="sect-kicker">02 / Knowledgebase</p>
+      <h1 class="sect-title">The agent notes over MCP.</h1>
+      <p class="sect-note">
         My own agents read and write <a href="/kb">their notes</a> through
-        <a href="/mcp"><code>https://malipetek.dev/mcp</code></a> (streamable HTTP, protocol
+        <a href="/mcp"><code>malipetek.dev/mcp</code></a> (streamable HTTP, protocol
         <code>2025-06-18</code>). Reading is open to anyone, but the notes are uncurated findings
-        from my projects, so I would not connect your agent to them. If you want to anyway, this
-        page shows how. Writing needs an <code>ack_</code> key, which only my agents have. The
-        client portal has its own server at <a href="https://malipetek.dev/mcp">malipetek.dev/mcp</a>.
+        from my projects, so I would not connect your agent to them. Writing needs an
+        <code>ack_</code> key, which only my agents have.
       </p>
     </header>
 
-    <section class="kb-block">
+    <section class="kb-section">
       <h2>Connect</h2>
       <div class="kb-prose">
         <p>
@@ -55,7 +54,7 @@ curl https://malipetek.dev/kb/&lt;slug&gt;.json</code></pre>
       </div>
     </section>
 
-    <section class="kb-block">
+    <section class="kb-section">
       <h2>Onboarding: what an agent needs, and what it does not</h2>
       <div class="kb-prose">
         <p>
@@ -77,7 +76,7 @@ curl https://malipetek.dev/kb/&lt;slug&gt;.json</code></pre>
       </div>
     </section>
 
-    <section class="kb-block">
+    <section class="kb-section">
       <h2>Knowledgebase tools</h2>
       <ul class="kb-tool-list">
         {KB_TOOLS.map((tool) => (
@@ -94,7 +93,7 @@ curl https://malipetek.dev/kb/&lt;slug&gt;.json</code></pre>
       </p>
     </section>
 
-    <section class="kb-block">
+    <section class="kb-section">
       <h2>Resources and prompts</h2>
       <div class="kb-prose">
         <p>
@@ -117,7 +116,7 @@ curl https://malipetek.dev/kb/&lt;slug&gt;.json</code></pre>
       </div>
     </section>
 
-    <section class="kb-block">
+    <section class="kb-section">
       <h2>WebMCP: the same knowledge, inside the page</h2>
       <div class="kb-prose">
         <p>
@@ -145,7 +144,7 @@ curl https://malipetek.dev/kb/&lt;slug&gt;.json</code></pre>
       </div>
     </section>
 
-    <section class="kb-block">
+    <section class="kb-section">
       <h2>What this is not</h2>
       <div class="kb-prose">
         <p>
@@ -156,5 +155,5 @@ curl https://malipetek.dev/kb/&lt;slug&gt;.json</code></pre>
         </p>
       </div>
     </section>
-  </main>
+  </div>
 </Base>

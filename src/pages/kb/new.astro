@@ -10,18 +10,24 @@ import '../../styles/kb.css';
 
 <Base
   site="lab"
-  title="Knowledgebase admin — M. Ali Petek's lab"
+  title="Knowledgebase admin — M. Ali Petek"
   description="Write knowledgebase entries."
   current="/kb"
 >
-  <div class="portal">
-    <div class="portal-bar">
-      <h1>Knowledgebase</h1>
-      <div class="portal-who">
-        <a href="/kb">Public view</a>
-        <a href="/portal/admin">Portal admin</a>
-      </div>
-    </div>
+  <div class="portal kb-admin">
+    <header class="sect-head kb-pagehead">
+      <p class="sect-kicker">02 / Knowledgebase</p>
+      <h1 class="sect-title">Write an entry.</h1>
+      <p class="sect-note">
+        Owner-only. A published entry goes straight into the public knowledgebase, so write it
+        the way an agent would want to find it later. Agent keys are minted below.
+      </p>
+    </header>
+
+    <nav class="kb-admin-nav" aria-label="Knowledgebase admin">
+      <a href="/kb">Public view</a>
+      <a href="/portal/admin">Portal admin</a>
+    </nav>
 
     <p class="portal-note" data-loading>Loading…</p>
     <p class="portal-note" data-denied hidden>
