@@ -1,24 +1,24 @@
 ---
 /*
- * THE RIVER: every track on one timeline, full-bleed.
+ * THE RIVER, as a git graph: every track a branch off the career trunk.
  *
- * One horizontal current runs from 2017 (the source, left) to today (the
- * mouth, right, where the page opens). Five lanes flow side by side —
- * plugins, knowledgebase, client work, products, writing — each a band that
- * swells where the work was dense. Every mark is a real thing at its real
- * date, and each mark carries the same seeded cover its grid prints, so the
- * art on the river is the art on the shelf: hover or focus a mark and its
- * plate is read out in the specimen bar below the stage. Career chapters
- * sit behind the water as bands.
+ * One horizontal axis runs from 2017 (the source, left) to today (the mouth,
+ * right, where the page opens). The career is the trunk at the top — each
+ * job a node on it — and five branches fork off where their work began:
+ * plugins, kb, client-work, products, writing. Every dot is a real commit of
+ * work at its real date — a ring for an ordinary commit, filled at the tip —
+ * and a same-day burst folds into a ×N count instead of a column of dots. A
+ * product that went live merges back into the trunk. Hover or focus a commit
+ * and its cover is read out in the specimen bar under the stage.
  *
- * The lane labels ride with their lanes (the known flaw of the first river:
- * a legend pinned far off the stage): each tag sits at its lane's own height
- * and hugs the mouth, docking to the stage edge only when its lane has
- * panned out of sight — always readable, always attached.
+ * The branch pills ride with their branches: each tag sits at its branch's
+ * own height and hugs the tip, docking to the stage edge only when the tip
+ * has panned out of sight — always readable, always attached.
  *
  * The geometry is pure and shared (src/lib/river.ts): the same numbers drive
- * the SVG streams, the marks and the minimap, so they can never disagree.
- * Pan by wheel, drag or arrow keys; on a phone the world pans natively.
+ * the SVG lines, the commits and the minimap, so they can never disagree.
+ * Pan by horizontal swipe, drag or arrow keys; the stage never swallows a
+ * vertical scroll — the page just scrolls.
  */
 import Cover from './Cover.astro';
 import '../styles/river.css';
@@ -40,202 +40,238 @@ interface Props {
 const { items, jobs } = Astro.props;
 const G = buildRiver(items, jobs);
 
-/* The specimen bar opens on the freshest mark: real content at load, with
+/* The specimen bar opens on the freshest commit: real content at load, with
    no script, and the plate swaps as marks are hovered. */
 const newest = [...items].sort((a, b) => b.at - a.at)[0] ?? null;
 
 const laneHref = (href: string, external?: boolean) =>
   external ? { href, rel: 'noreferrer' } : { href };
+
+const markLabel = (m: (typeof G.marks)[number]) =>
+  m.count > 1
+    ? `${m.count} here — newest: ${m.item.title}, ${m.item.iso}, ${m.item.kind}`
+    : `${m.item.title}, ${m.item.iso}, ${m.item.kind}`;
 ---
 
 <section class="river" data-river aria-labelledby="river-title">
   <header class="river-head">
     <p class="river-kicker">The whole run</p>
-    <h2 class="river-title" id="river-title">2017 → now, on one current.</h2>
+    <h2 class="river-title" id="river-title">2017 → now, on one graph.</h2>
     <p class="river-sub">
-      Every plugin, entry, product and post at its real date, the chapters
-      behind the water. Hover a mark — its cover rises in the specimen bar;
-      wheel, drag or ← → to sail upstream.
+      Every track a branch off the career trunk, every dot a real commit of
+      work at its real date. Hover a dot — its cover rises in the specimen
+      bar; swipe sideways, drag or ← → to pan upstream.
     </p>
   </header>
 
-  <div class="river-stage" data-river-stage>
-    <div
-      class="river-scroll"
-      data-river-scroll
-      tabindex="0"
-      role="region"
-      aria-label="Timeline of the work, 2017 to today. Scrolls horizontally; arrow keys pan it."
-    >
+  <div class="river-frame">
+    <div class="river-stage" data-river-stage>
       <div
-        class="river-world"
-        data-river-world
-        data-now-x={G.xNow}
-        style={`width:${G.width}px;height:${G.height}px`}
+        class="river-scroll"
+        data-river-scroll
+        tabindex="0"
+        role="region"
+        aria-label="Timeline of the work, 2017 to today. Pans horizontally: drag, swipe sideways, or use the arrow keys."
       >
-        <svg
-          class="river-svg"
-          width={G.width}
-          height={G.height}
-          viewBox={`0 0 ${G.width} ${G.height}`}
-          aria-hidden="true"
+        <div
+          class="river-world"
+          data-river-world
+          data-now-x={G.xNow}
+          style={`width:${G.width}px;height:${G.height}px`}
         >
+          <svg
+            class="river-svg"
+            width={G.width}
+            height={G.height}
+            viewBox={`0 0 ${G.width} ${G.height}`}
+            aria-hidden="true"
+          >
+            {G.ticks.map((t) => (
+              <line class="yr-line" x1={t.x} y1={26} x2={t.x} y2={G.height - 6} />
+            ))}
+            {G.glows.map((g) => (
+              <ellipse class={`glow glow--${g.lane}`} cx={g.x} cy={g.y} rx={g.rx} ry={11} />
+            ))}
+            <line class="trunk" x1={10} y1={G.trunkY} x2={G.xNow} y2={G.trunkY} />
+            {G.lanes.map((l) => (
+              <path class={`branch branch--${l.def.id}`} d={l.branch} />
+            ))}
+            {G.nodes.map((n) => (
+              <circle class:list={['trunk-node', n.own && 'trunk-node--own']} cx={n.x} cy={G.trunkY} r={n.own ? 5 : 4} />
+            ))}
+            <line class="now-line" x1={G.xNow} y1={12} x2={G.xNow} y2={G.height - 6} />
+          </svg>
+
           {
-            G.bands.map((b) => (
-              <rect class:list={['band', b.own && 'band--own']} x={b.x} y={0} width={b.w} height={G.height} />
+            G.ticks.map((t) => (
+              <span class="yr" aria-hidden="true" style={`left:${t.x}px`}>
+                {t.year}
+              </span>
             ))
           }
-          {G.ticks.map((t) => (
-            <line class="yr-line" x1={t.x} y1={0} x2={t.x} y2={G.height} />
-          ))}
-          {G.lanes.map((l) => (
-            <path class={`fill fill--${l.def.id}`} d={l.fill} />
-          ))}
-          {G.lanes.map((l) => (
-            <path class={`ridge ridge--${l.def.id}`} d={l.ridge} />
-          ))}
-          <line class="now-line" x1={G.xNow} y1={0} x2={G.xNow} y2={G.height} />
-        </svg>
+          {
+            G.nodes.map((n) =>
+              n.href ? (
+                <a
+                  class:list={['job-tag', n.own && 'job-tag--own']}
+                  href={n.href}
+                  style={`left:${n.x + 11}px;top:${G.trunkY + 16 + n.row * 17}px`}
+                >
+                  {n.name} · {n.years}
+                </a>
+              ) : (
+                <span
+                  class:list={['job-tag', n.own && 'job-tag--own']}
+                  style={`left:${n.x + 11}px;top:${G.trunkY + 16 + n.row * 17}px`}
+                >
+                  {n.name} · {n.years}
+                </span>
+              ),
+            )
+          }
 
+          {
+            G.marks.map((m) => (
+              <a
+                class:list={[
+                  'mark',
+                  `mark--${m.item.lane}`,
+                  m.head && 'mark--head',
+                  m.count > 1 && 'mark--merged',
+                  m.labelled && `mark--lbl-${m.side}`,
+                ]}
+                href={m.item.href}
+                style={`left:${m.x}px;top:${m.y}px`}
+                data-kind={m.item.kind}
+                data-title={m.item.title}
+                data-when={m.item.iso}
+                data-blurb={m.item.blurb}
+                data-count={m.count > 1 ? m.count : undefined}
+                {...(m.item.external ? { rel: 'noreferrer' } : {})}
+                title={markLabel(m)}
+                aria-label={markLabel(m)}
+              >
+                <i class="mark-dot" aria-hidden="true" />
+                {m.count > 1 && (
+                  <span class="mark-n" aria-hidden="true">
+                    ×{m.count}
+                  </span>
+                )}
+                {m.item.cover && (
+                  <span class="mark-art" hidden aria-hidden="true">
+                    <Cover {...m.item.cover} />
+                  </span>
+                )}
+                {m.labelled && (
+                  <span class="mark-label" aria-hidden="true">
+                    {m.item.title}
+                  </span>
+                )}
+              </a>
+            ))
+          }
+
+          <span class="now-tag" aria-hidden="true" style={`left:${G.xNow}px;top:${G.trunkY}px`}>
+            now
+          </span>
+        </div>
+      </div>
+
+      <nav class="river-lanes" aria-label="The five branches">
         {
-          G.ticks.map((t) => (
-            <span class="yr" aria-hidden="true" style={`left:${t.x}px`}>
-              {t.year}
-            </span>
+          G.lanes.map((l) => (
+            <a
+              class={`lane-tag lane-tag--${l.def.id}`}
+              href={l.def.href}
+              style={`top:${l.def.cy}px`}
+              {...laneHref(l.def.href, l.def.external)}
+            >
+              <span class="lane-tag-name">
+                {l.def.label}
+                {l.def.external && <span aria-hidden="true"> ↗</span>}
+              </span>
+            </a>
           ))
         }
-        {
-          G.bands.map((b) =>
-            b.href ? (
-              <a class:list={['band-tag', b.own && 'band-tag--own']} href={b.href} style={`left:${b.x + 8}px`}>
-                {b.name} · {b.years}
+      </nav>
+
+      <i class="river-fade" aria-hidden="true" />
+    </div>
+
+    <div class="river-hud">
+      <p class="river-specimen" data-specimen>
+        <span class="spec-art" data-spec-art>
+          {newest?.cover && <Cover {...newest.cover} />}
+        </span>
+        <span class="spec-body">
+          <span class="spec-kind" data-spec-kind>
+            {newest ? `latest · ${newest.kind}` : 'the graph'}
+          </span>
+          {
+            newest ? (
+              <a class="spec-title" data-spec-title href={newest.href}>
+                {newest.title}
               </a>
             ) : (
-              <span class:list={['band-tag', b.own && 'band-tag--own']} style={`left:${b.x + 8}px`}>
-                {b.name} · {b.years}
+              <span class="spec-title" data-spec-title>
+                Hover any commit to read it.
               </span>
-            ),
-          )
-        }
+            )
+          }
+          <span class="spec-meta" data-spec-meta>
+            {newest ? [newest.iso, newest.blurb].filter(Boolean).join(' · ') : ''}
+          </span>
+        </span>
+      </p>
 
+      <div class="river-nav">
+        <button class="river-btn" type="button" data-river-prev aria-label="Pan earlier">←</button>
+        <button class="river-btn" type="button" data-river-next aria-label="Pan later">→</button>
+        <button class="river-btn river-btn--now" type="button" data-river-now style="visibility:hidden">
+          → now
+        </button>
+      </div>
+
+      <div
+        class="river-mini"
+        data-minimap
+        tabindex="0"
+        role="scrollbar"
+        aria-label="Whole timeline: drag or use arrow keys to scrub"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={100}
+        aria-orientation="horizontal"
+      >
         {
-          G.marks.map((m) => (
-            <a
-              class:list={['mark', `mark--${m.item.lane}`, m.labelled && `mark--lbl-${m.side}`]}
-              href={m.item.href}
-              style={`left:${m.x}px;top:${m.y}px`}
-              data-kind={m.item.kind}
-              data-title={m.item.title}
-              data-when={m.item.iso}
-              data-blurb={m.item.blurb}
-              {...(m.item.external ? { rel: 'noreferrer' } : {})}
-              title={`${m.item.title} — ${m.item.iso}`}
-              aria-label={`${m.item.title}, ${m.item.iso}, ${m.item.kind}`}
-            >
-              <i class="mark-dot" aria-hidden="true" />
-              {m.item.cover && (
-                <span class="mark-art" hidden aria-hidden="true">
-                  <Cover {...m.item.cover} />
-                </span>
-              )}
-              {m.labelled && (
-                <span class="mark-label" aria-hidden="true">
-                  {m.item.title}
-                </span>
-              )}
-            </a>
+          G.bands.map((b) => (
+            <i class="mm-band" aria-hidden="true" style={`left:${(b.x / G.width) * 100}%;width:${(b.w / G.width) * 100}%`} />
           ))
         }
-
-        <span class="now-tag" aria-hidden="true" style={`left:${G.xNow}px`}>
-          now
-        </span>
-      </div>
-    </div>
-
-    <nav class="river-lanes" aria-label="The five tracks">
-      {
-        LANES.map((l) => (
-          <a
-            class={`lane-tag lane-tag--${l.id}`}
-            href={l.href}
-            style={`top:${(l.cy / SCENE_H) * 100}%`}
-            data-cy={l.cy}
-            {...laneHref(l.href, l.external)}
-          >
-            <span class="track-name lane-tag-name">
-              {l.label}
-              {l.external && <span aria-hidden="true"> ↗</span>}
-            </span>
-          </a>
-        ))
-      }
-    </nav>
-  </div>
-
-  <div class="river-hud">
-    <p class="river-specimen" data-specimen>
-      <span class="spec-art" data-spec-art>
-        {newest?.cover && <Cover {...newest.cover} />}
-      </span>
-      <span class="spec-body">
-        <span class="spec-kind" data-spec-kind>
-          {newest ? `latest · ${newest.kind}` : 'the river'}
-        </span>
+        <i class="mm-trunk" aria-hidden="true" style={`top:${(G.trunkY / SCENE_H) * 100}%`} />
         {
-          newest ? (
-            <a class="spec-title" data-spec-title href={newest.href}>
-              {newest.title}
-            </a>
-          ) : (
-            <span class="spec-title" data-spec-title>
-              Hover any mark to read it.
-            </span>
-          )
+          LANES.map((l) => (
+            <i class={`mm-row mm-row--${l.id}`} aria-hidden="true" style={`top:${(l.cy / SCENE_H) * 100}%`} />
+          ))
         }
-        <span class="spec-meta" data-spec-meta>
-          {newest ? [newest.iso, newest.blurb].filter(Boolean).join(' · ') : ''}
-        </span>
-      </span>
-    </p>
+        {
+          G.marks.map((m) => {
+            const cy = LANES.find((l) => l.id === m.item.lane)!.cy;
+            return (
+              <i
+                class={`mm-tick mm-tick--${m.item.lane}`}
+                aria-hidden="true"
+                style={`left:${(m.x / G.width) * 100}%;top:${(cy / SCENE_H) * 100}%`}
+              />
+            );
+          })
+        }
+        <i class="mm-now" aria-hidden="true" style={`left:${(G.xNow / G.width) * 100}%`} />
+        <i class="mm-view" data-mm-view aria-hidden="true" />
+      </div>
 
-    <button class="river-now" type="button" data-river-now style="visibility:hidden">
-      → now
-    </button>
-
-    <div
-      class="river-mini"
-      data-minimap
-      tabindex="0"
-      role="scrollbar"
-      aria-label="Whole timeline: drag or use arrow keys to scrub"
-      aria-valuemin={0}
-      aria-valuemax={100}
-      aria-valuenow={100}
-      aria-orientation="horizontal"
-    >
-      {
-        G.bands.map((b) => (
-          <i class="mm-band" aria-hidden="true" style={`left:${(b.x / G.width) * 100}%;width:${(b.w / G.width) * 100}%`} />
-        ))
-      }
-      {
-        G.marks.map((m) => {
-          const cy = LANES.find((l) => l.id === m.item.lane)!.cy;
-          return (
-            <i
-              class={`mm-tick mm-tick--${m.item.lane}`}
-              aria-hidden="true"
-              style={`left:${(m.x / G.width) * 100}%;top:${(cy / SCENE_H) * 100}%`}
-            />
-          );
-        })
-      }
-      <i class="mm-now" aria-hidden="true" style={`left:${(G.xNow / G.width) * 100}%`} />
-      <i class="mm-view" data-mm-view aria-hidden="true" />
+      <p class="river-hint" aria-hidden="true">swipe · drag · ← →</p>
     </div>
-
-    <p class="river-hint" aria-hidden="true">wheel · drag · ← →</p>
   </div>
 </section>
 
@@ -245,8 +281,8 @@ const laneHref = (href: string, external?: boolean) =>
   (() => {
     const s = document.querySelector('[data-river-scroll]');
     if (!s) return;
-    // A narrow stage has no room for labels past the mouth: park "now" at
-    // the right edge instead, and let the labels ride over the lanes.
+    // A narrow stage has no room for the estuary past the tip: park "now" at
+    // the right edge instead, so the newest commits stay in frame.
     const w = s.querySelector('[data-now-x]');
     const nowX = w ? Number(w.getAttribute('data-now-x')) : NaN;
     s.scrollLeft = s.clientWidth < 720 && nowX ? nowX - s.clientWidth + 48 : s.scrollWidth;
@@ -261,28 +297,14 @@ const laneHref = (href: string, external?: boolean) =>
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   if (scroller && river && world && stage) {
-    /* ————— pan: wheel, drag, keys (the focused port scrolls itself) ————— */
-
-    // Vertical wheel sails upstream (down = back in time); at the far bank
-    // the gesture falls through to the page.
-    river.addEventListener(
-      'wheel',
-      (e) => {
-        const unit = e.deltaMode === 1 ? 16 : 1;
-        const dx = (e.deltaX - e.deltaY) * unit;
-        if (!dx) return;
-        const max = scroller.scrollWidth - scroller.clientWidth;
-        const at = scroller.scrollLeft;
-        if ((dx > 0 && at >= max - 1) || (dx < 0 && at <= 0)) return;
-        e.preventDefault();
-        scroller.scrollLeft = at + dx;
-      },
-      { passive: false },
-    );
+    /* ————— pan: horizontal swipe (native), drag, keys — no wheel. A vertical
+       wheel or touch scroll belongs to the page; the stage never eats it. ————— */
 
     let drag: { x: number; left: number; moved: number } | null = null;
     let suppress = false;
     scroller.addEventListener('pointerdown', (e) => {
+      // Touch pans natively (overflow-x); only mouse and pen need a hand.
+      if (e.pointerType === 'touch') return;
       drag = { x: e.clientX, left: scroller.scrollLeft, moved: 0 };
     });
     scroller.addEventListener('pointermove', (e) => {
@@ -296,8 +318,8 @@ const laneHref = (href: string, external?: boolean) =>
             scroller.setPointerCapture(e.pointerId);
           } catch {}
         }
+        scroller.scrollLeft = drag.left - dx;
       }
-      if (drag.moved > 5) scroller.scrollLeft = drag.left - dx;
     });
     const endDrag = () => {
       if (drag && drag.moved > 5) suppress = true;
@@ -318,12 +340,12 @@ const laneHref = (href: string, external?: boolean) =>
       true,
     );
 
-    /* ————— the lane labels ride with their lanes ————— */
+    /* ————— the branch pills ride with their branches ————— */
 
-    /* Each tag sits at its lane's own height. Horizontally it hugs the mouth
-       (just past the now line, where its lane ends) and docks to the stage
-       edge when the mouth pans out of sight — never a legend marooned off
-       stage. Server-rendered default: docked right, so no-script still
+    /* Each pill sits at its branch's own height. Horizontally it hugs the
+       tip (just past the now line, where its branch ends) and docks to the
+       stage edge when the tip pans out of sight — never a legend marooned
+       off stage. Server-rendered default: docked right, so no-script still
        reads. */
     const X_NOW = world.dataset.nowX ? Number(world.dataset.nowX) : 0;
     const tags = [...stage.querySelectorAll<HTMLElement>('.lane-tag')];
@@ -333,11 +355,9 @@ const laneHref = (href: string, external?: boolean) =>
       const narrow = edge < 720;
       stage.classList.toggle('is-narrow', narrow);
       for (const tag of tags) {
+        // On a narrow port the tip pills would land on the newest commits:
+        // dock them to the upstream edge instead, over the quiet water.
         if (narrow) {
-          // The narrow port scrolls vertically too: follow the lane's own y.
-          const y = Number(tag.dataset.cy) - scroller.scrollTop;
-          tag.style.top = `${y}px`;
-          tag.style.visibility = y < 8 || y > scroller.clientHeight - 8 ? 'hidden' : '';
           tag.style.left = '10px';
           tag.style.right = 'auto';
           continue;
@@ -348,7 +368,7 @@ const laneHref = (href: string, external?: boolean) =>
       }
     };
 
-    /* ————— the specimen bar: a mark's cover, title and date ————— */
+    /* ————— the specimen bar: a commit's cover, title and date ————— */
 
     const specKind = document.querySelector<HTMLElement>('[data-spec-kind]');
     const specTitle = document.querySelector<HTMLAnchorElement>('[data-spec-title]');
@@ -376,7 +396,9 @@ const laneHref = (href: string, external?: boolean) =>
       specKind.textContent = d.kind ?? '';
       specTitle.textContent = d.title ?? mark.getAttribute('title') ?? '';
       specTitle.setAttribute('href', mark.getAttribute('href') ?? '#');
-      specMeta.textContent = [d.when, d.blurb].filter(Boolean).join(' · ');
+      specMeta.textContent = [d.when, d.blurb, d.count ? `×${d.count}` : '']
+        .filter(Boolean)
+        .join(' · ');
       /* The plate travels with the mark: the same seeded cover the grids
          print, moved into the bar so the art matches the shelf. */
       const art = mark.querySelector('.cover-art');
@@ -402,11 +424,13 @@ const laneHref = (href: string, external?: boolean) =>
       if (!to) readMark(null);
     });
 
-    /* ————— the minimap, the now chip, the labels' docking ————— */
+    /* ————— the minimap, the pan buttons, the pills' docking ————— */
 
     const mini = document.querySelector<HTMLElement>('[data-minimap]');
     const view = document.querySelector<HTMLElement>('[data-mm-view]');
     const nowBtn = document.querySelector<HTMLButtonElement>('[data-river-now]');
+    const prevBtn = document.querySelector<HTMLButtonElement>('[data-river-prev]');
+    const nextBtn = document.querySelector<HTMLButtonElement>('[data-river-next]');
     const atEnd = () => scroller.scrollLeft >= scroller.scrollWidth - scroller.clientWidth - 8;
 
     const sync = () => {
@@ -419,7 +443,7 @@ const laneHref = (href: string, external?: boolean) =>
         mini.setAttribute('aria-valuenow', String(Math.round(p * 100)));
       }
       /* Visibility, not display: the button's HUD column keeps its width
-         while the mouth is already in view, so the bar never reflows. */
+         while the tip is already in view, so the bar never reflows. */
       if (nowBtn) nowBtn.style.visibility = atEnd() ? 'hidden' : 'visible';
       dock();
     };
@@ -456,6 +480,13 @@ const laneHref = (href: string, external?: boolean) =>
       });
     }
 
+    const pan = (dir: number) =>
+      scroller.scrollTo({
+        left: scroller.scrollLeft + dir * scroller.clientWidth * 0.62,
+        behavior: reduced ? 'auto' : 'smooth',
+      });
+    prevBtn?.addEventListener('click', () => pan(-1));
+    nextBtn?.addEventListener('click', () => pan(1));
     nowBtn?.addEventListener('click', () => {
       scroller.scrollTo({
         left: scroller.scrollWidth,
@@ -466,20 +497,16 @@ const laneHref = (href: string, external?: boolean) =>
 </script>
 
 <style>
-  /* ————— the river, full-bleed ————— */
+  /* ————— the graph, contained as a centrepiece card ————— */
 
   .river {
     position: relative;
-    width: 100vw;
-    margin-left: calc(50% - 50vw);
+    width: 100%;
     margin-top: clamp(3rem, 7vw, 5rem);
-    border-block: 1px solid var(--rule);
   }
 
   .river-head {
-    max-width: var(--measure);
-    margin-inline: auto;
-    padding: clamp(1.4rem, 3vw, 2.2rem) var(--pad) clamp(1rem, 2.2vw, 1.4rem);
+    padding: 0 0 clamp(1rem, 2.2vw, 1.4rem);
   }
 
   .river-kicker {
@@ -499,6 +526,7 @@ const laneHref = (href: string, external?: boolean) =>
     height: 6px;
     margin-left: 0.55rem;
     vertical-align: 0.12em;
+    border-radius: 50%;
     background: var(--orange);
   }
 
@@ -519,18 +547,31 @@ const laneHref = (href: string, external?: boolean) =>
     color: var(--ink-soft);
   }
 
+  /* The card: rounded, bordered, paper against the page's bone. */
+  .river-frame {
+    overflow: hidden;
+    border: 1px solid var(--rule-strong);
+    border-radius: 14px;
+    background: var(--paper);
+    box-shadow: 0 1px 0 color-mix(in srgb, var(--ink) 4%, transparent),
+      0 14px 34px -22px color-mix(in srgb, var(--ink) 26%, transparent);
+  }
+
   /* ————— the stage ————— */
 
   .river-stage {
     position: relative;
   }
 
+  /* The scroll port fits the whole world height: horizontal pan only, so a
+     vertical swipe or wheel always belongs to the page. */
   .river-scroll {
-    height: 500px;
+    height: 400px;
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: none;
     overscroll-behavior-x: contain;
+    touch-action: pan-x pan-y;
     cursor: grab;
   }
 
@@ -546,8 +587,15 @@ const laneHref = (href: string, external?: boolean) =>
     outline-offset: -2px;
   }
 
+  /* The parametric graph paper: a subtle dot grid that pans with the world. */
   .river-world {
     position: relative;
+    background-image: radial-gradient(
+      circle at 1.5px 1.5px,
+      color-mix(in srgb, var(--ink) 9%, transparent) 1.1px,
+      transparent 1.7px
+    );
+    background-size: 26px 26px;
   }
 
   .river-svg {
@@ -555,38 +603,20 @@ const laneHref = (href: string, external?: boolean) =>
     inset: 0;
   }
 
-  /* Career chapters: faint shelves behind the water, labelled at the bed.
-     The own-company shelf stays a whisper — a warm block behind the lanes
-     would cancel their inks exactly where the newest work is densest. */
-  .band {
-    fill: color-mix(in srgb, var(--ink) 4%, transparent);
-  }
-
-  .band--own {
-    fill: color-mix(in srgb, var(--lane-plugins) 4%, transparent);
-  }
-
-  .band-tag {
+  /* The upstream edge fades into the paper; the branches float above it. */
+  .river-fade {
     position: absolute;
-    bottom: 10px;
-    max-width: 34ch;
-    font-family: var(--font-mono);
-    font-size: 10px;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    white-space: nowrap;
-    color: var(--ink-faint);
-    text-decoration: none;
-  }
-
-  a.band-tag:hover {
-    color: var(--ink);
+    inset: 0 auto 0 0;
+    width: 72px;
+    z-index: 3;
+    pointer-events: none;
+    background: linear-gradient(90deg, var(--paper), transparent);
   }
 
   .yr-line {
     stroke: var(--rule);
     stroke-width: 1;
-    stroke-dasharray: 2 5;
+    stroke-dasharray: 2 6;
   }
 
   .yr {
@@ -594,60 +624,105 @@ const laneHref = (href: string, external?: boolean) =>
     top: 8px;
     translate: -1px 0;
     font-family: var(--font-mono);
-    font-size: 10px;
-    letter-spacing: 0.1em;
+    font-size: 9.5px;
+    letter-spacing: 0.12em;
     color: var(--ink-faint);
   }
 
-  /* The streams: the band is the lane ink watered down, the ridge a thin
-     current line. Client work runs dashed — it never stops. */
-  .fill--plugins { fill: color-mix(in srgb, var(--lane-plugins) 15%, transparent); }
-  .fill--kb { fill: color-mix(in srgb, var(--lane-kb) 14%, transparent); }
-  .fill--clients { fill: color-mix(in srgb, var(--lane-clients) 10%, transparent); }
-  .fill--products { fill: color-mix(in srgb, var(--lane-products) 15%, transparent); }
-  .fill--writing { fill: color-mix(in srgb, var(--lane-writing) 14%, transparent); }
-
-  .fill {
-    stroke-width: 1;
+  /* The trunk: the career as main. */
+  .trunk {
+    stroke: var(--trunk);
+    stroke-width: 2.5;
+    stroke-linecap: round;
   }
-  .fill--plugins { stroke: color-mix(in srgb, var(--lane-plugins) 42%, transparent); }
-  .fill--kb { stroke: color-mix(in srgb, var(--lane-kb) 42%, transparent); }
-  .fill--clients { stroke: color-mix(in srgb, var(--lane-clients) 32%, transparent); }
-  .fill--products { stroke: color-mix(in srgb, var(--lane-products) 42%, transparent); }
-  .fill--writing { stroke: color-mix(in srgb, var(--lane-writing) 42%, transparent); }
 
-  .ridge {
+  .trunk-node {
+    fill: var(--paper);
+    stroke: var(--trunk);
+    stroke-width: 2.4;
+  }
+
+  .trunk-node--own {
+    fill: var(--orange);
+    stroke: var(--paper);
+    stroke-width: 2;
+  }
+
+  /* The chapters' names sit under their nodes, staggered on two rows. */
+  .job-tag {
+    position: absolute;
+    max-width: 34ch;
+    padding: 0 3px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--paper) 72%, transparent);
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    color: var(--ink-faint);
+    text-decoration: none;
+  }
+
+  .job-tag--own {
+    color: var(--orange);
+    font-weight: 600;
+  }
+
+  a.job-tag:hover {
+    color: var(--ink);
+  }
+
+  /* The branches: one clean line each, in the lane's ink. Client work never
+     stops — it runs dashed, as it did on the river. */
+  .branch {
     fill: none;
-    stroke-width: 1;
+    stroke-width: 2.5;
+    stroke-linecap: round;
   }
-  .ridge--plugins { stroke: color-mix(in srgb, var(--lane-plugins) 52%, transparent); }
-  .ridge--kb { stroke: color-mix(in srgb, var(--lane-kb) 50%, transparent); }
-  .ridge--clients {
-    stroke: color-mix(in srgb, var(--lane-clients) 46%, transparent);
-    stroke-dasharray: 4 7;
+
+  .branch--plugins { stroke: var(--lane-plugins); }
+  .branch--kb { stroke: var(--lane-kb); }
+  .branch--clients {
+    stroke: var(--lane-clients);
+    stroke-dasharray: 5 8;
   }
-  .ridge--products { stroke: color-mix(in srgb, var(--lane-products) 50%, transparent); }
-  .ridge--writing { stroke: color-mix(in srgb, var(--lane-writing) 50%, transparent); }
+  .branch--products { stroke: var(--lane-products); }
+  .branch--writing { stroke: var(--lane-writing); }
+
+  /* A soft bloom under a dense burst — the only swelling left. */
+  .glow {
+    filter: blur(7px);
+  }
+
+  .glow--plugins { fill: color-mix(in srgb, var(--lane-plugins) 22%, transparent); }
+  .glow--kb { fill: color-mix(in srgb, var(--lane-kb) 22%, transparent); }
+  .glow--clients { fill: color-mix(in srgb, var(--lane-clients) 18%, transparent); }
+  .glow--products { fill: color-mix(in srgb, var(--lane-products) 22%, transparent); }
+  .glow--writing { fill: color-mix(in srgb, var(--lane-writing) 22%, transparent); }
 
   .now-line {
     stroke: var(--orange);
     stroke-width: 1.5;
-    stroke-dasharray: 1 5;
+    stroke-dasharray: 1 6;
   }
 
+  /* The HEAD tag: a pill riding the trunk's tip. */
   .now-tag {
     position: absolute;
-    top: 30px;
-    translate: 10px 0;
+    translate: 12px -50%;
+    padding: 0.24rem 0.62rem;
+    border-radius: 999px;
+    background: var(--orange);
     font-family: var(--font-mono);
     font-size: 10px;
-    font-weight: 500;
+    font-weight: 600;
     letter-spacing: 0.14em;
     text-transform: uppercase;
-    color: var(--orange);
+    color: var(--bone);
   }
 
-  /* ————— the marks: a dot on the water, its cover riding under it ————— */
+  /* ————— the commits: rings on the branches, filled at the tips ————— */
 
   .mark {
     position: absolute;
@@ -658,45 +733,77 @@ const laneHref = (href: string, external?: boolean) =>
 
   .mark-dot {
     display: block;
-    width: 9px;
-    height: 9px;
+    width: 11px;
+    height: 11px;
     border-radius: 50%;
     translate: -50% -50%;
-    box-shadow: 0 0 0 2px var(--bone);
+    background: var(--paper);
+    border: 2.5px solid var(--lane);
+    box-shadow: 0 0 0 2px var(--paper);
     transition: scale var(--dur) var(--ease);
   }
 
-  .mark--plugins .mark-dot { background: var(--lane-plugins); }
-  .mark--kb .mark-dot { background: var(--lane-kb); }
-  .mark--clients .mark-dot { background: var(--lane-clients); }
-  .mark--products .mark-dot { background: var(--lane-products); }
-  .mark--writing .mark-dot { background: var(--lane-writing); }
+  .mark--plugins { --lane: var(--lane-plugins); }
+  .mark--kb { --lane: var(--lane-kb); }
+  .mark--clients { --lane: var(--lane-clients); }
+  .mark--products { --lane: var(--lane-products); }
+  .mark--writing { --lane: var(--lane-writing); }
+
+  /* The tip commit is filled — the branch's HEAD. */
+  .mark--head .mark-dot {
+    background: var(--lane);
+  }
+
+  /* A folded burst keeps a slightly heavier ring and wears its count. */
+  .mark--merged .mark-dot {
+    width: 13px;
+    height: 13px;
+  }
+
+  .mark-n {
+    position: absolute;
+    left: 7px;
+    top: 8px;
+    padding: 0.08rem 0.4rem 0.12rem;
+    border: 1.5px solid var(--lane);
+    border-radius: 999px;
+    background: var(--paper);
+    font-family: var(--font-mono);
+    font-size: 9px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--lane);
+    white-space: nowrap;
+  }
 
   .mark-label {
     position: absolute;
-    top: -5px;
+    top: -16px;
     max-width: 200px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    padding: 0 3px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--paper) 78%, transparent);
     font-family: var(--font-mono);
-    font-size: 10.5px;
+    font-size: 10px;
     letter-spacing: 0.01em;
     color: var(--ink-soft);
   }
 
-  .mark--lbl-r .mark-label { left: 13px; }
-  .mark--lbl-l .mark-label { right: 13px; }
+  .mark--lbl-r .mark-label { left: -4px; }
+  .mark--lbl-l .mark-label { right: -4px; }
 
-  /* The rest of the water stills while one mark is read. */
+  /* The rest of the graph stills while one commit is read. */
   .river-world:hover .mark:not(:hover) .mark-dot,
   .river-world:focus-within .mark:not(:focus-visible) .mark-dot {
-    opacity: 0.4;
+    opacity: 0.45;
   }
 
   .mark:hover .mark-dot,
   .mark:focus-visible .mark-dot {
-    scale: 1.7;
+    scale: 1.55;
   }
 
   .mark:hover .mark-label,
@@ -712,7 +819,7 @@ const laneHref = (href: string, external?: boolean) =>
     outline-offset: 3px;
   }
 
-  /* ————— the lane labels, at their lanes ————— */
+  /* ————— the branch pills, at their branches ————— */
 
   .river-lanes {
     position: absolute;
@@ -726,28 +833,21 @@ const laneHref = (href: string, external?: boolean) =>
     right: 10px;
     translate: 0 -50%;
     display: block;
-    padding: 0.3rem 0.55rem 0.3rem 0.7rem;
-    border-left: 3px solid var(--lane);
-    background: color-mix(in srgb, var(--bone) 90%, transparent);
+    padding: 0.26rem 0.66rem;
+    border-radius: 999px;
+    background: var(--lane);
+    box-shadow: 0 1px 3px color-mix(in srgb, var(--ink) 24%, transparent);
     font-family: var(--font-mono);
     font-size: 10.5px;
-    font-weight: 500;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
+    font-weight: 600;
+    letter-spacing: 0.06em;
     white-space: nowrap;
-    color: var(--ink);
+    color: var(--bone);
     text-decoration: none;
     pointer-events: auto;
     transition:
-      background var(--dur) var(--ease),
-      color var(--dur) var(--ease);
-  }
-
-  /* On a narrow stage the tags ride over the lanes' left edge, smaller. */
-  :global(.is-narrow) .lane-tag {
-    padding: 0.2rem 0.4rem 0.2rem 0.5rem;
-    font-size: 9.5px;
-    letter-spacing: 0.08em;
+      scale var(--dur) var(--ease),
+      box-shadow var(--dur) var(--ease);
   }
 
   .lane-tag--plugins { --lane: var(--lane-plugins); }
@@ -758,11 +858,11 @@ const laneHref = (href: string, external?: boolean) =>
 
   .lane-tag:hover,
   .lane-tag:focus-visible {
-    background: var(--ink);
-    color: var(--bone);
+    scale: 1.06;
+    box-shadow: 0 3px 9px color-mix(in srgb, var(--ink) 30%, transparent);
   }
 
-  /* ————— the hud: specimen plate, minimap, hint ————— */
+  /* ————— the hud: specimen plate, pan buttons, minimap, hint ————— */
 
   .river-hud {
     position: relative;
@@ -771,9 +871,7 @@ const laneHref = (href: string, external?: boolean) =>
     grid-template-columns: minmax(0, 1.25fr) auto minmax(0, 1fr) auto;
     align-items: center;
     gap: clamp(0.8rem, 2.4vw, 2rem);
-    max-width: var(--measure);
-    margin-inline: auto;
-    padding: 0.8rem var(--pad) 0.9rem;
+    padding: 0.75rem 1rem 0.85rem;
     border-top: 1px solid var(--rule);
   }
 
@@ -786,10 +884,11 @@ const laneHref = (href: string, external?: boolean) =>
     margin: 0;
   }
 
-  /* The plate itself: a small print of the hovered mark's cover, framed
+  /* The plate itself: a small print of the hovered commit's cover, framed
      like every other plate on the site. */
   .spec-art :global(.cover-art) {
     width: 76px;
+    border-radius: 8px;
   }
 
   .spec-body {
@@ -840,14 +939,19 @@ const laneHref = (href: string, external?: boolean) =>
     color: var(--ink-soft);
   }
 
-  .river-now {
-    padding: 0.32rem 0.7rem;
+  .river-nav {
+    display: flex;
+    gap: 0.4rem;
+  }
+
+  .river-btn {
+    padding: 0.3rem 0.66rem;
     border: 1px solid var(--rule-strong);
+    border-radius: 999px;
     background: var(--bone);
     font-family: var(--font-mono);
-    font-size: 10.5px;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
+    font-size: 11px;
+    letter-spacing: 0.08em;
     color: var(--ink);
     cursor: pointer;
     transition:
@@ -855,18 +959,20 @@ const laneHref = (href: string, external?: boolean) =>
       color var(--dur) var(--ease);
   }
 
-  .river-now:hover {
+  .river-btn:hover {
     border-color: var(--orange);
     color: var(--orange);
   }
 
-  /* The whole river on one strip: bands as washes, marks as ticks, the
-     viewport as a frame you can drag. */
+  /* The whole graph on one strip: bands as washes, commits as ticks, the
+     viewport as a rounded frame you can drag. */
   .river-mini {
     position: relative;
-    height: 34px;
+    height: 38px;
     min-width: 180px;
-    border: 1px solid var(--rule);
+    overflow: hidden;
+    border: 1px solid var(--rule-strong);
+    border-radius: 9px;
     background: var(--bone);
     cursor: ew-resize;
   }
@@ -878,10 +984,35 @@ const laneHref = (href: string, external?: boolean) =>
     background: color-mix(in srgb, var(--ink) 5%, transparent);
   }
 
+  .mm-trunk {
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 1.5px;
+    translate: 0 -50%;
+    background: color-mix(in srgb, var(--trunk) 70%, transparent);
+  }
+
+  .mm-row {
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 1px;
+    translate: 0 -50%;
+    background: color-mix(in srgb, var(--row-ink) 18%, transparent);
+  }
+
+  .mm-row--plugins { --row-ink: var(--lane-plugins); }
+  .mm-row--kb { --row-ink: var(--lane-kb); }
+  .mm-row--clients { --row-ink: var(--lane-clients); }
+  .mm-row--products { --row-ink: var(--lane-products); }
+  .mm-row--writing { --row-ink: var(--lane-writing); }
+
   .mm-tick {
     position: absolute;
-    width: 2px;
-    height: 7px;
+    width: 2.5px;
+    height: 6px;
+    border-radius: 1px;
     translate: -1px -50%;
   }
 
@@ -895,7 +1026,7 @@ const laneHref = (href: string, external?: boolean) =>
     position: absolute;
     top: 0;
     bottom: 0;
-    width: 1px;
+    width: 1.5px;
     background: var(--orange);
   }
 
@@ -904,6 +1035,7 @@ const laneHref = (href: string, external?: boolean) =>
     top: 0;
     bottom: 0;
     border: 1.5px solid var(--ink);
+    border-radius: 6px;
     background: color-mix(in srgb, var(--ink) 8%, transparent);
     pointer-events: none;
   }
@@ -922,19 +1054,13 @@ const laneHref = (href: string, external?: boolean) =>
     white-space: nowrap;
   }
 
-  /* ————— small screens: the world pans natively, both banks ————— */
+  /* ————— small screens ————— */
 
   @media (max-width: 719px) {
-    .river-scroll {
-      height: 60vh;
-      max-height: 380px;
-      overflow: auto;
-      touch-action: pan-x pan-y;
-    }
-
     .river-hud {
       grid-template-columns: minmax(0, 1fr) minmax(120px, 34vw);
       row-gap: 0.5rem;
+      padding-inline: 0.8rem;
     }
 
     .river-hint {
@@ -950,7 +1076,7 @@ const laneHref = (href: string, external?: boolean) =>
       width: 64px;
     }
 
-    .river-now {
+    .river-nav {
       justify-self: start;
     }
 
@@ -968,7 +1094,7 @@ const laneHref = (href: string, external?: boolean) =>
   @media (prefers-reduced-motion: reduce) {
     .mark-dot,
     .lane-tag,
-    .river-now {
+    .river-btn {
       transition: none;
     }
   }

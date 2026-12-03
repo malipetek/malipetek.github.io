@@ -1,10 +1,19 @@
+@import './river.css';
 /* ————————————————————————————————————————————————
    GENERATIVE COVERS — the plates and their frames.
 
    The art lives in .cover-art (inline SVG from src/lib/covers.ts); the
    caption always sits outside it, on paper — a title is never printed on
-   its own art. Cards share one hover: a marked path redraws itself and a
-   shape drifts a few pixels, like a second pass through the press.
+   its own art. Each kind carries its own grammar (src/lib/covers.ts) and
+   its own lane ink: the <svg> root gets a ca-<kind> class and this sheet
+   maps it to --ca-lane, the river's lane colour for that track — so a
+   cover's one accent is the ink of the stream it swims in, light and
+   dark both. The river.css import above guarantees the lane tokens exist
+   wherever a cover is printed.
+
+   Cards share one light hover: a marked path redraws itself and a shape
+   drifts a few pixels, like a second pass through the press. Both are
+   no-ops under prefers-reduced-motion.
    ———————————————————————————————————————————————— */
 
 .cover-art {
@@ -13,6 +22,7 @@
   overflow: hidden;
   background: var(--paper);
   border: 1px solid var(--rule);
+  border-radius: 11px;
   color: var(--ink);
 }
 
@@ -21,6 +31,72 @@
   width: 100%;
   height: 100%;
 }
+
+/* ————— the plate grammar ————— */
+
+/* Each kind's lane ink: kb teal, plugins the signal orange, writing blue,
+   products green, jobs the clients purple, the editor's plate the orange
+   signal. Shape language leads; this tint only follows it. */
+.ca-kb {
+  --ca-lane: var(--lane-kb);
+}
+
+.ca-post {
+  --ca-lane: var(--lane-writing);
+}
+
+.ca-plugin {
+  --ca-lane: var(--lane-plugins);
+}
+
+.ca-project {
+  --ca-lane: var(--lane-products);
+}
+
+.ca-job {
+  --ca-lane: var(--lane-clients);
+}
+
+.ca-editor {
+  --ca-lane: var(--orange);
+}
+
+/* The fine dotted ground: lines of round dots, half-lost in the paper. */
+.ca-grid {
+  stroke: var(--rule-strong);
+  stroke-width: 1;
+  stroke-dasharray: 0.1 8;
+  stroke-linecap: round;
+  opacity: 0.5;
+}
+
+/* Registration crosses at the crop-safe corners. */
+.ca-tick {
+  stroke: var(--rule-strong);
+  stroke-width: 1;
+  stroke-linecap: round;
+}
+
+/* Small mono labels baked into the art: chips carry a box, labels ride
+   bare. They are registration detail, not content — the caption below
+   the plate says everything in words. */
+.ca-chip {
+  font-family: var(--font-mono);
+  font-size: 7px;
+  font-weight: 500;
+  letter-spacing: 0.09em;
+}
+
+.ca-label {
+  font-family: var(--font-mono);
+  font-size: 6.5px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  fill: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ————— the light hover, shared by every plate ————— */
 
 /* Draw-on-hover: pathLength="1" makes dasharray "1" mean "the whole path". */
 .ca-draw {
@@ -46,7 +122,7 @@ a:hover .ca-shift,
 .cover:hover .ca-shift,
 a:focus-visible .ca-shift,
 .cover:focus-visible .ca-shift {
-  transform: translate(2.5px, -2px) rotate(2deg);
+  transform: translate(2px, -1.5px) rotate(1.5deg);
 }
 
 @keyframes ca-draw-in {
@@ -68,7 +144,9 @@ a:focus-visible .ca-shift,
 
   .ca-shift,
   a:hover .ca-shift,
-  .cover:hover .ca-shift {
+  .cover:hover .ca-shift,
+  a:focus-visible .ca-shift,
+  .cover:focus-visible .ca-shift {
     transition: none;
     transform: none;
   }

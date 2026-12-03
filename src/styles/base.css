@@ -52,6 +52,14 @@
   --handle: 7px;
   --dash-h: linear-gradient(90deg, var(--rule-strong) 50%, transparent 0) 0 0 / var(--dash) 1px repeat-x;
 
+  /* corner radii: rounded like a dashboard panel, never a pill */
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 14px;
+
+  /* the presence dot on the header's wordmark portrait */
+  --live: #1d9d53;
+
   /* type */
   --font-display: 'Bricolage Grotesque', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-body: 'Source Serif 4', Georgia, 'Times New Roman', serif;
@@ -98,6 +106,7 @@
   --rule: #2a2723;
   --rule-strong: #3a3630;
   --code-bg: #0a0908;
+  --live: #3fd07f;
 }
 /* ————— reset ————— */
 
@@ -248,9 +257,24 @@ p {
   align-items: end;
   column-gap: clamp(1rem, 4vw, 3rem);
   row-gap: 0.4rem;
+  position: relative;
   margin: 0 0 clamp(1.6rem, 3vw, 2.4rem);
   padding-bottom: clamp(0.7rem, 1.4vw, 1rem);
-  border-bottom: 1px solid var(--rule);
+  border-bottom: 1px dashed var(--rule-strong);
+}
+
+/* A registration tick where the head's rule ends — the only ornament a
+   section head carries. */
+.sect-head::after {
+  content: '+';
+  position: absolute;
+  right: 0;
+  bottom: -0.55em;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  color: var(--ink-faint);
+  pointer-events: none;
 }
 
 .sect-kicker {
@@ -398,8 +422,8 @@ main {
   color: var(--ink);
   background: var(--bone);
   border: 1px solid var(--rule-strong);
-  /* Hairline chrome, never a pill. */
-  border-radius: 0;
+  /* Hairline chrome, rounded like a panel, never a pill. */
+  border-radius: var(--r-md);
   padding: 0.75em 1.25em;
   text-decoration: none;
   cursor: pointer;
@@ -484,6 +508,12 @@ main {
     var(--d) calc(100% - var(--pad)) 0 / 1px var(--dash) repeat-y;
 }
 
+
+/* The generative plates (styles in covers.css) sit in rounded frames like
+   every other panel; the art clips inside the corner. */
+.cover-art {
+  border-radius: var(--r-md);
+}
 
 .sr-only {
   position: absolute;
@@ -603,6 +633,7 @@ main {
   height: auto;
   margin: 1.4em 0;
   border: 2px solid var(--ink);
+  border-radius: var(--r-md);
 }
 
 /* ————— legal pages: same voice, plainer room ————— */
@@ -671,6 +702,7 @@ main {
   font-weight: 600;
   text-decoration: none;
   border: 2px solid var(--ink);
+  border-radius: var(--r-md);
   padding: 0.5em 1em;
   display: inline-block;
 }
@@ -687,6 +719,7 @@ samp {
 .prose :not(pre) > code {
   background: rgba(20, 19, 17, 0.06);
   border: 1px solid var(--rule);
+  border-radius: var(--r-sm);
   padding: 0.1em 0.35em;
 }
 
@@ -698,6 +731,7 @@ pre.astro-code {
   background: var(--astro-code-background);
   color: var(--astro-code-foreground);
   border: 2px solid var(--ink);
+  border-radius: var(--r-md);
   padding: 1em 1.1em;
   margin: 1.6em 0;
   overflow-x: auto;

@@ -35,10 +35,10 @@
   grid-area: auto;
   margin: 0 0 1.1rem;
   font-family: var(--font-display);
-  font-weight: 600;
-  font-size: clamp(2.6rem, 7.2vw, 6.2rem);
-  line-height: 0.94;
-  letter-spacing: -0.028em;
+  font-weight: 620;
+  font-size: clamp(2rem, 3vw, 2.75rem);
+  line-height: 1.06;
+  letter-spacing: normal;
 }
 
 .sect-head.kb-pagehead .sect-note {
@@ -75,6 +75,9 @@
   display: flex;
   align-items: stretch;
   border: 1px solid var(--rule-strong);
+  border-radius: var(--r-md);
+  /* The search button's fill stops at the rounded corner. */
+  overflow: hidden;
   background: transparent;
   transition: border-color var(--dur) var(--ease);
 }
@@ -519,6 +522,7 @@ a.kb-tag:hover {
 .kb-prose :not(pre) > code {
   padding: 0.1em 0.32em;
   border: 1px solid var(--rule);
+  border-radius: var(--r-sm);
   background: color-mix(in srgb, var(--ink) 6%, transparent);
   font-size: 0.85em;
 }
@@ -527,6 +531,7 @@ a.kb-tag:hover {
    code block on the site. */
 .kb-prose pre {
   padding: 1rem 1.05rem;
+  border-radius: var(--r-md);
   background: var(--astro-code-background);
   color: var(--astro-code-foreground);
   font-family: var(--font-mono);
@@ -604,7 +609,7 @@ a.kb-tag:hover {
   width: 100%;
   padding: 0.65rem 0.75rem;
   border: 1px solid var(--rule-strong);
-  border-radius: 0;
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--ink);
   font-family: var(--font-mono);
@@ -664,7 +669,7 @@ a.kb-tag:hover {
 
 .kb-admin .btn {
   padding: 0.85em 1.15em;
-  border-radius: 0;
+  border-radius: var(--r-sm);
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 500;

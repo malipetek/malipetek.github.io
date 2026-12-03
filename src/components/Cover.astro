@@ -1,11 +1,18 @@
 ---
 /*
  * One generative cover plate. The art comes from src/lib/covers.ts seeded by
- * the item's slug; the caption (kind, date, title) lives outside this
- * component so the title is always plain text next to the art, never on it.
+ * the item's slug — each kind its own visual grammar, tinted by its river
+ * lane — and the caption (kind, date, title) lives outside this component
+ * so the title is always plain text next to the art, never on it.
  *
  *   <Cover kind="kb" seed={entry.slug} sub={entry.status} />
- *   <Cover editor seeds={seeds} />   — the editor's own plate
+ *   <Cover kind="plugin" seed={p.slug} />   — version read from the manifest
+ *   <Cover editor seeds={seeds} />          — the editor's own plate
+ *
+ * Optional props ride through when a caller knows them: lang (a kb entry's
+ * language, printed as a corner chip), version (a plugin's, driving its
+ * detail count), status (a product's live/beta mark). Without them the
+ * art falls back to what it can read itself at build time.
  */
 import '../styles/covers.css';
 import { coverSvg, editorSvg, type CoverSeed } from '../lib/covers';
