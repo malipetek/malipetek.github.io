@@ -164,8 +164,8 @@ interface Track {
 const tracks: Track[] = [
   {
     index: "01",
-    name: "Harness plugins",
-    description: "Panels and tools for DeepSeek Harness.",
+    name: "DeepSeek Harness plugins",
+    description: "Panels, editors and tools I build for my own agent work.",
     href: "/plugins",
     item: leadPlugin ? `${leadPlugin.name} ${leadPlugin.version}`.trim() : "",
     prefix: "",
@@ -214,16 +214,26 @@ const tracks: Track[] = [
 
 <div class="front">
   <section class="intro" aria-labelledby="intro-title">
-    <p class="mono-label intro-eyebrow">M. Ali Petek</p>
-    <h1 class="intro-title" id="intro-title">
-      I build agent tooling, then run a software company with it.
-    </h1>
-    <p class="lede intro-lede">
-      DeepSeek Harness plugins, a knowledgebase my agents write, client sites
-      they build, and the products I ship.
-    </p>
-    {
-    }
+    <div class="intro-main">
+      <p class="mono-label intro-eyebrow">M. Ali Petek</p>
+      <h1 class="intro-title" id="intro-title">
+        I build agent tooling, then run a software company with it.
+      </h1>
+      <p class="lede intro-lede">
+        DeepSeek Harness plugins, a knowledgebase my agents write, client sites
+        they build, and the products I ship.
+      </p>
+    </div>
+    <figure class="intro-portrait">
+      <img
+        src="/me.webp"
+        alt="Muhammet Ali Petek"
+        width="620"
+        height="592"
+        loading="eager"
+        decoding="async"
+      />
+    </figure>
   </section>
 
   <nav class="tracks" aria-label="Tracks">
@@ -253,7 +263,7 @@ const tracks: Track[] = [
     </ul>
   </nav>
 
-  <section class="block shipped" aria-labelledby="shipped-title">
+  <section class="block shipped plate" aria-labelledby="shipped-title">
     <header class="sect-head">
       <p class="sect-kicker">Recent</p>
       <h2 class="sect-title" id="shipped-title">Shipped.</h2>
@@ -287,8 +297,60 @@ const tracks: Track[] = [
 <style>
   /* ————— intro ————— */
 
+  .intro {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(132px, 14vw, 200px);
+    gap: clamp(1.4rem, 4vw, 3.4rem);
+    align-items: end;
+  }
+
+  .intro-main {
+    min-width: 0;
+  }
+
   .intro-eyebrow {
     margin: 0;
+  }
+
+  /* One registration mark anchors the right side of the hero without
+     decorating anything: a 6px signal square, the same orange the rows use
+     for "live" and "newest". */
+  .intro-eyebrow::before {
+    content: '';
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-right: 0.55rem;
+    vertical-align: 0.12em;
+    background: var(--orange);
+  }
+
+  /* The portrait reads as a document plate, not a founder headshot: square
+     frame, ink hairline, no tint, true colour in both themes. */
+  .intro-portrait {
+    margin: 0;
+    justify-self: end;
+  }
+
+  .intro-portrait img {
+    display: block;
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    object-fit: cover;
+    border: 1px solid var(--ink);
+    filter: saturate(0.92);
+  }
+
+  @media (max-width: 719px) {
+    .intro {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .intro-portrait {
+      order: 3;
+      justify-self: start;
+      width: 132px;
+    }
   }
 
   .intro-title {
@@ -311,6 +373,15 @@ const tracks: Track[] = [
     margin-top: clamp(4rem, 9vw, 8rem);
   }
 
+  /* A recessed paper plate gives the log a second tonal plane without a
+     gradient or a shadow. */
+  .shipped.plate {
+    margin-top: clamp(4rem, 9vw, 8rem);
+    padding: clamp(1.25rem, 3vw, 2rem) clamp(1rem, 2.5vw, 1.75rem);
+    border: 1px solid var(--rule);
+    background: var(--paper);
+  }
+
   .track-list {
     list-style: none;
     margin: 0;
@@ -323,20 +394,41 @@ const tracks: Track[] = [
     column-gap: clamp(0.9rem, 2vw, 1.5rem);
     align-items: baseline;
     min-height: 64px;
-    padding: 1rem 0;
+    padding: 1rem 0.8rem;
+    margin-inline: -0.8rem;
     border-top: 1px solid var(--rule);
     color: var(--ink);
     text-decoration: none;
+    /* The hover is a bottom-up ink shutter, not a colour swap: the sheet
+       fills the row. One motion on the page, 260ms. */
+    background-image: linear-gradient(var(--ink) 0 0);
+    background-repeat: no-repeat;
+    background-position: bottom;
+    background-size: 100% 0%;
     transition:
-      background-color var(--dur) var(--ease),
+      background-size 260ms var(--ease),
       color var(--dur) var(--ease);
   }
 
-  /* Hover and keyboard focus read as one state: the row inverts to ink. */
+  /* Hover and keyboard focus read as one state: the row fills with ink and
+     gets the 3px signal rail on its left edge. */
   .track:hover,
   .track:focus-visible {
-    background: var(--ink);
+    background-size: 100% 100%;
+    box-shadow: inset 3px 0 0 var(--orange);
     color: var(--bone);
+  }
+
+  .track:hover .track-when::after,
+  .track:focus-visible .track-when::after {
+    content: ' \2192';
+    color: var(--orange);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .track {
+      transition: color var(--dur) var(--ease);
+    }
   }
 
   .track-index {

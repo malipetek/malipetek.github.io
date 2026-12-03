@@ -1,5 +1,15 @@
 export const JOBS = [
   {
+    years: '2026–now',
+    span: [2026, 2026.9],
+    name: 'PTech Solutions',
+    where: 'TR',
+    blurb:
+      'My own software company. Client work runs as vibe contracting: the agent builds, a developer signs off, billed by the minute. The portal, the billing, the agent fleet and the client sites behind it are all built here.',
+    tags: ['Astro', 'Cloudflare Workers', 'D1', 'Claude Code', 'DeepSeek Harness', 'Docker', 'Node.js'],
+    link: 'https://ptechsolutions.net',
+  },
+  {
     years: '2017–2019',
     span: [2017, 2019.9],
     name: 'Customily',
