@@ -516,7 +516,7 @@ export function ProjectOnboarding({ project, refresh }) {
                 ))
               )}
               {sending ? (
-                <div className="aw-onb__msg aw-onb__msg--assistant aw-onb__msg--thinking" role="status">
+                <div className="aw-onb__msg aw-onb__msg--assistant aw-onb__msg--thinking">
                   <div className="aw-onb__msgmeta"><span>Onboarding guide</span></div>
                   <p className="aw-onb__msgbody aw-onb__thinking">
                     <span className="aw-onb__thinkingdots" aria-hidden="true">

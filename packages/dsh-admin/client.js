@@ -14207,6 +14207,18 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
    wrapper (not the section) carries the card so .aw-project__section keeps its
    own vertical rhythm and no generic section padding can flatten the insides. */
 .aw-project .aw-onb {
+  /* The shared onboarding SVG paints from --ui-* with portal --cp-* fallbacks;
+     the admin page defines neither, so bridge them from the admin palette here
+     (identical in the desktop host, where both token sets follow the host). */
+  --ui-bg: var(--aw-surface);
+  --ui-bg-subtle: var(--aw-surface-sidebar);
+  --ui-border-strong: var(--aw-hairline-strong);
+  --ui-ink: var(--aw-ink);
+  --ui-ink-2: var(--aw-ink-2);
+  --ui-accent: var(--aw-accent);
+  --ui-ok: var(--aw-ok);
+  --ui-warn: var(--aw-warn);
+  --ui-bad: var(--aw-bad);
   display: flex;
   flex-direction: column;
   gap: 18px;
@@ -14415,7 +14427,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
 .aw-onb__skelrail { display: flex; flex-wrap: wrap; gap: 8px; }
 .aw-onb__skelbar--pill { width: 104px; height: 26px; }
 .aw-onb__skelgrid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(300px, .95fr); gap: 20px; }
-.aw-onb__skelpane { display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid var(--ui-border, var(--aw-hairline)); border-radius: 10px; background: var(--ui-bg, var(--aw-surface)); }
+.aw-onb__skelpane { display: flex; flex-direction: column; gap: 10px; min-height: 180px; padding: 14px; border: 1px solid var(--ui-border, var(--aw-hairline)); border-radius: 10px; background: var(--ui-bg, var(--aw-surface)); }
 .aw-onb__skelbar--line { width: 92%; }
 .aw-onb__skelbar--short { width: 64%; }
 @keyframes aw-onb-pulse { 0%, 100% { opacity: .5; } 50% { opacity: 1; } }
@@ -15698,8 +15710,11 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
 
   // packages/admin-ui/src/onboarding-visuals.jsx
   var ACCENT2 = "var(--ui-accent, var(--orange))";
+  var ACCENT_FILL = "color-mix(in srgb, var(--ui-accent, var(--orange)) 82%, var(--ui-ink, var(--ink)))";
   var ON_ACCENT = "var(--ui-bg, var(--bone))";
   var OK = "var(--ui-ok, var(--cp-ok))";
+  var OK_FILL = "color-mix(in srgb, var(--ui-ok, var(--cp-ok)) 78%, var(--ui-ink, var(--ink)))";
+  var OK_INK = "color-mix(in srgb, var(--ui-ok, var(--cp-ok)) 62%, var(--ui-ink, var(--ink)))";
   var WARN = "var(--ui-warn, var(--orange))";
   var BAD = "var(--ui-bad, var(--cp-bad))";
   var SURFACE = "var(--ui-bg, var(--cp-card-solid))";
@@ -15709,19 +15724,43 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
   var MUTED = "var(--ui-ink-2, var(--ink))";
   var SANS = "system-ui, sans-serif";
   var MONO = "ui-monospace, SFMono-Regular, monospace";
-  function clip(text, max) {
-    const value = String(text ?? "");
-    if (value.length <= max) return value;
-    return `${value.slice(0, Math.max(1, max - 1)).trimEnd()}\u2026`;
+  var ADVANCE = { space: 0.205, narrow: 0.26, lower: 0.52, upper: 0.66, digit: 0.6, other: 0.75 };
+  var NARROW = /* @__PURE__ */ new Set([..."iljtfrI.,:;!|\u2019'`()[]"]);
+  var SOLO = { W: 0.95, M: 0.87, "@": 0.9, m: 0.82, w: 0.74 };
+  function advance(ch) {
+    if (SOLO[ch]) return SOLO[ch];
+    if (ch === " ") return ADVANCE.space;
+    if (NARROW.has(ch)) return ADVANCE.narrow;
+    if (ch >= "0" && ch <= "9") return ADVANCE.digit;
+    if (ch >= "A" && ch <= "Z") return ADVANCE.upper;
+    if (ch >= "a" && ch <= "z") return ADVANCE.lower;
+    return ADVANCE.other;
   }
-  function T({ x, y, size = 11, weight, tone: tone2 = INK, muted = false, anchor, mono = false, children }) {
+  function textWidth(text, size, mono) {
+    if (mono) return [...text].length * size * 0.602;
+    let em = 0;
+    for (const ch of text) em += advance(ch);
+    return em * size;
+  }
+  function fit(text, maxPx, size, mono = false) {
+    const raw = String(text ?? "").replace(/\s+/g, " ").trim();
+    if (!raw) return "";
+    if (textWidth(raw, size, mono) * 1.1 <= maxPx) return raw;
+    let out = "";
+    for (const ch of raw) {
+      if (textWidth(`${out}${ch}\u2026`, size, mono) * 1.1 > maxPx) break;
+      out += ch;
+    }
+    return `${out.trimEnd()}\u2026`;
+  }
+  function T({ x, y, size = 11, weight, fill = INK, muted = false, anchor, mono = false, children }) {
     return /* @__PURE__ */ jsx(
       "text",
       {
         x,
         y,
-        fill: muted ? MUTED : tone2,
-        opacity: muted ? 0.72 : void 0,
+        fill: muted ? MUTED : fill,
+        opacity: muted ? "0.72" : void 0,
         fontSize: size,
         fontWeight: weight,
         textAnchor: anchor,
@@ -15732,70 +15771,55 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
   }
   function Badge({ x, y, n }) {
     return /* @__PURE__ */ jsxs("g", { children: [
-      /* @__PURE__ */ jsx("circle", { cx: x, cy: y, r: "13", fill: ACCENT2 }),
-      /* @__PURE__ */ jsx("text", { x, y: y + 4.2, textAnchor: "middle", fill: ON_ACCENT, fontSize: "12", fontWeight: "700", fontFamily: SANS, children: n })
+      /* @__PURE__ */ jsx("circle", { cx: x, cy: y, r: "13", fill: ACCENT_FILL }),
+      /* @__PURE__ */ jsx("text", { x, y: y + 4.3, textAnchor: "middle", fill: ON_ACCENT, fontSize: "12", fontWeight: "700", fontFamily: SANS, children: n })
     ] });
   }
-  function Check({ x, y, r = 8.5, tone: tone2 = OK }) {
+  function Check({ x, y, r = 9, tone: tone2 = OK_INK }) {
     return /* @__PURE__ */ jsxs("g", { children: [
       /* @__PURE__ */ jsx("circle", { cx: x, cy: y, r, fill: tone2 }),
       /* @__PURE__ */ jsx(
         "path",
         {
-          d: `M ${x - r * 0.38} ${y + 0.4} L ${x - r * 0.08} ${y + r * 0.36} L ${x + r * 0.42} ${y - r * 0.34}`,
+          d: `M ${x - r * 0.36} ${y + 0.6} L ${x - r * 0.06} ${y + r * 0.38} L ${x + r * 0.44} ${y - r * 0.32}`,
           fill: "none",
           stroke: ON_ACCENT,
-          strokeWidth: "1.8",
+          strokeWidth: "1.9",
           strokeLinecap: "round",
           strokeLinejoin: "round"
         }
       )
     ] });
   }
-  function Card({ x, y, w, h, tone: tone2 = BORDER, stroke = 1.2, fill = PANEL, fillOpacity, rx = 10, dash = false, badge, shadow = true, children }) {
+  function Card({ x, y, w, h, tone: tone2 = BORDER, fill = PANEL, fillOpacity, stroke = 1.2, dash = false, badge, badgeAt = "corner", children }) {
     return /* @__PURE__ */ jsxs("g", { children: [
-      shadow ? /* @__PURE__ */ jsx("rect", { x: x + 1, y: y + 2.5, width: w, height: h, rx, fill: BORDER, opacity: "0.32" }) : null,
-      /* @__PURE__ */ jsx(
-        "rect",
-        {
-          x,
-          y,
-          width: w,
-          height: h,
-          rx,
-          fill,
-          fillOpacity,
-          stroke: tone2,
-          strokeWidth: stroke,
-          strokeDasharray: dash ? "5 3" : void 0
-        }
-      ),
-      badge != null ? /* @__PURE__ */ jsx(Badge, { x: x + w - 3, y: y + 3, n: badge }) : null,
-      children
+      /* @__PURE__ */ jsx("rect", { x, y, width: w, height: h, rx: "10", fill, fillOpacity, stroke: tone2, strokeWidth: stroke, strokeDasharray: dash ? "5 3" : void 0 }),
+      children,
+      badge != null ? /* @__PURE__ */ jsx(Badge, { x: badgeAt === "top" ? x + w / 2 : x + w - 4, y: badgeAt === "top" ? y : y - 4, n: badge }) : null
     ] });
   }
-  function Arrow({ from, to, y, tone: tone2 = ACCENT2, dash = false }) {
+  function Arrow({ from, to, y, tone: tone2 = ACCENT2 }) {
     const head = 8;
     return /* @__PURE__ */ jsxs("g", { children: [
-      /* @__PURE__ */ jsx(
-        "line",
-        {
-          x1: from,
-          y1: y,
-          x2: to - head,
-          y2: y,
-          stroke: tone2,
-          strokeWidth: "2.2",
-          strokeLinecap: "round",
-          strokeDasharray: dash ? "5 3" : void 0
-        }
-      ),
+      /* @__PURE__ */ jsx("line", { x1: from, y1: y, x2: to - head, y2: y, stroke: tone2, strokeWidth: "2.2", strokeLinecap: "round" }),
       /* @__PURE__ */ jsx("polygon", { points: `${to - head},${y - 5} ${to},${y} ${to - head},${y + 5}`, fill: tone2 })
     ] });
   }
+  function Chevron({ x, y, tone: tone2 = ACCENT2 }) {
+    return /* @__PURE__ */ jsx(
+      "path",
+      {
+        d: `M ${x} ${y - 6} L ${x + 7} ${y} L ${x} ${y + 6}`,
+        fill: "none",
+        stroke: tone2,
+        strokeWidth: "2.2",
+        strokeLinecap: "round",
+        strokeLinejoin: "round"
+      }
+    );
+  }
   function BrowserFrame({ url, children }) {
     return /* @__PURE__ */ jsxs("g", { children: [
-      /* @__PURE__ */ jsx("rect", { x: "13", y: "14", width: "580", height: "260", rx: "12", fill: BORDER, opacity: "0.3" }),
       /* @__PURE__ */ jsx("rect", { x: "10", y: "10", width: "580", height: "260", rx: "12", fill: SURFACE, stroke: BORDER, strokeWidth: "1.2" }),
       /* @__PURE__ */ jsx("path", { d: "M 10 22 A 12 12 0 0 1 22 10 H 578 A 12 12 0 0 1 590 22 V 46 H 10 Z", fill: PANEL }),
       /* @__PURE__ */ jsx("line", { x1: "10", y1: "46", x2: "590", y2: "46", stroke: BORDER, strokeWidth: "1" }),
@@ -15807,7 +15831,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
         /* @__PURE__ */ jsx("path", { d: "M 95.5 25.6 v-1.7 a 2.4 2.4 0 0 1 4.8 0 v1.7" }),
         /* @__PURE__ */ jsx("rect", { x: "94.5", y: "25.1", width: "6.8", height: "5.6", rx: "1.2", fill: MUTED, stroke: "none" })
       ] }),
-      /* @__PURE__ */ jsx(T, { x: 108, y: 32, mono: true, muted: true, children: clip(url, 58) }),
+      /* @__PURE__ */ jsx(T, { x: 108, y: 32, mono: true, muted: true, children: fit(url, 384, 11, true) }),
       /* @__PURE__ */ jsxs("g", { fill: MUTED, opacity: "0.45", children: [
         /* @__PURE__ */ jsx("circle", { cx: "559", cy: "28", r: "1.5" }),
         /* @__PURE__ */ jsx("circle", { cx: "565", cy: "28", r: "1.5" }),
@@ -15817,101 +15841,104 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     ] });
   }
   function OnboardingVisual({ visual, projectName = "Your project" }) {
-    const safeName = clip(String(projectName || "").trim() || "Your project", 20);
+    const name = fit(String(projectName || "").trim() || "Your project", 400, 12);
     let label = "Onboarding step illustration";
     let content = null;
     switch (visual) {
       case "app-store-connect":
         label = "Visual guide: App Store Connect API Individual Key vs Team Key and .p8 file drop";
         content = /* @__PURE__ */ jsxs(BrowserFrame, { url: "appstoreconnect.apple.com/access/integrations/api", children: [
-          /* @__PURE__ */ jsx(T, { x: 28, y: 70, muted: true, children: "Users and Access  \u203A  Integrations  \u203A  App Store Connect API" }),
-          /* @__PURE__ */ jsx("rect", { x: "28", y: "82", width: "104", height: "32", rx: "6", fill: PANEL, stroke: BORDER, strokeWidth: "1" }),
-          /* @__PURE__ */ jsx(T, { x: 80, y: 102, size: 12, anchor: "middle", muted: true, children: "Team Keys" }),
-          /* @__PURE__ */ jsx("rect", { x: "140", y: "82", width: "196", height: "32", rx: "6", fill: ACCENT2, fillOpacity: "0.14", stroke: ACCENT2, strokeWidth: "1.4" }),
-          /* @__PURE__ */ jsx(T, { x: 238, y: 102, size: 12, weight: 700, anchor: "middle", children: "Individual Keys (1 app)" }),
-          /* @__PURE__ */ jsxs(Card, { x: 28, y: 126, w: 284, h: 114, tone: ACCENT2, stroke: 1.5, badge: 1, children: [
-            /* @__PURE__ */ jsx(T, { x: 44, y: 152, size: 14, weight: 700, children: "Generate API Key" }),
-            /* @__PURE__ */ jsx(T, { x: 44, y: 172, muted: true, children: `Scoped to ${clip(safeName, 12)} \xB7 App Manager` }),
-            /* @__PURE__ */ jsx("rect", { x: "44", y: "181", width: "180", height: "26", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
-            /* @__PURE__ */ jsx(T, { x: 54, y: 198, size: 11, mono: true, children: "AuthKey_WL2X.p8" }),
-            /* @__PURE__ */ jsx(T, { x: 44, y: 228, muted: true, children: "Download once \u2014 keep it safe" })
+          /* @__PURE__ */ jsx(T, { x: 26, y: 70, muted: true, children: "Users and Access \u203A Integrations \u203A App Store Connect API" }),
+          /* @__PURE__ */ jsxs(Card, { x: 26, y: 92, w: 284, h: 146, tone: ACCENT2, stroke: 1.5, badge: "1", children: [
+            /* @__PURE__ */ jsx(T, { x: 42, y: 116, size: 14, weight: 700, children: "Generate API Key" }),
+            /* @__PURE__ */ jsx("rect", { x: "42", y: "124", width: "88", height: "28", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx(T, { x: 86, y: 143, size: 12, anchor: "middle", muted: true, children: "Team Keys" }),
+            /* @__PURE__ */ jsx("rect", { x: "130", y: "124", width: "164", height: "28", rx: "5", fill: ACCENT2, fillOpacity: "0.14", stroke: ACCENT2, strokeWidth: "1.4" }),
+            /* @__PURE__ */ jsx(T, { x: 212, y: 143, size: 12, weight: 700, anchor: "middle", children: "Individual Keys (1 app)" }),
+            /* @__PURE__ */ jsx(T, { x: 42, y: 172, muted: true, children: `Scoped to ${fit(name, 118, 11)} \xB7 App Manager` }),
+            /* @__PURE__ */ jsx("rect", { x: "42", y: "180", width: "252", height: "26", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx(T, { x: 52, y: 198, mono: true, children: "AuthKey_WL2X.p8" }),
+            /* @__PURE__ */ jsx(T, { x: 42, y: 226, muted: true, children: "Download once \u2014 keep it safe" })
           ] }),
-          /* @__PURE__ */ jsx("path", { d: "M 318 198 C 338 198, 338 170, 352 170", fill: "none", stroke: ACCENT2, strokeWidth: "2.2", strokeDasharray: "5 3" }),
-          /* @__PURE__ */ jsx("polygon", { points: "352,164 362,170 352,176", fill: ACCENT2 }),
-          /* @__PURE__ */ jsxs(Card, { x: 364, y: 126, w: 208, h: 114, tone: OK, stroke: 1.5, dash: true, badge: 2, shadow: false, children: [
-            /* @__PURE__ */ jsx(T, { x: 468, y: 152, size: 13, weight: 700, anchor: "middle", children: "Drop .p8 here" }),
-            /* @__PURE__ */ jsx(T, { x: 468, y: 170, muted: true, anchor: "middle", children: "Auto-verified on drop" }),
-            /* @__PURE__ */ jsx("rect", { x: "384", y: "180", width: "168", height: "28", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
-            /* @__PURE__ */ jsx(T, { x: 468, y: 198, size: 11, mono: true, anchor: "middle", children: "AuthKey_WL2X.p8" }),
-            /* @__PURE__ */ jsx(T, { x: 468, y: 230, size: 11, weight: 700, tone: OK, anchor: "middle", children: "Key ID: WL2X \u2713" })
+          /* @__PURE__ */ jsx("path", { d: "M 310 208 C 322 208, 322 172, 336 172", fill: "none", stroke: ACCENT2, strokeWidth: "2.2", strokeDasharray: "5 3" }),
+          /* @__PURE__ */ jsx("polygon", { points: "336,166 346,172 336,178", fill: ACCENT2 }),
+          /* @__PURE__ */ jsxs(Card, { x: 336, y: 92, w: 238, h: 146, tone: OK, stroke: 1.5, dash: true, badge: "2", children: [
+            /* @__PURE__ */ jsx(T, { x: 455, y: 120, size: 14, weight: 700, anchor: "middle", children: "Drop .p8 here" }),
+            /* @__PURE__ */ jsx(T, { x: 455, y: 142, muted: true, anchor: "middle", children: "Auto-verified on drop" }),
+            /* @__PURE__ */ jsx("rect", { x: "352", y: "152", width: "206", height: "26", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx(T, { x: 455, y: 170, mono: true, anchor: "middle", children: "AuthKey_WL2X.p8" }),
+            /* @__PURE__ */ jsx(T, { x: 455, y: 208, size: 12, weight: 700, fill: OK_INK, anchor: "middle", children: "Key ID: WL2X \u2713" })
           ] }),
-          /* @__PURE__ */ jsx(T, { x: 28, y: 254, muted: true, children: "Leave Issuer ID blank for Individual Keys; add it only for Team Keys." })
+          /* @__PURE__ */ jsx(T, { x: 26, y: 252, muted: true, children: "Leave Issuer ID blank for Individual Keys; add it only for Team Keys." })
         ] });
         break;
       case "xcode-cloud":
         label = "Visual guide: Enable Xcode Cloud once and let PTech create your TestFlight workflow";
         content = /* @__PURE__ */ jsxs(BrowserFrame, { url: "appstoreconnect.apple.com/apps \u203A Xcode Cloud", children: [
-          /* @__PURE__ */ jsxs(Card, { x: 28, y: 80, w: 256, h: 164, tone: ACCENT2, stroke: 1.5, badge: 1, children: [
-            /* @__PURE__ */ jsx(T, { x: 44, y: 114, size: 14, weight: 700, children: "App Store Connect" }),
-            /* @__PURE__ */ jsx(T, { x: 44, y: 136, muted: true, children: `Open ${clip(safeName, 12)} \u2192 Xcode Cloud` }),
-            /* @__PURE__ */ jsx("rect", { x: "44", y: "148", width: "224", height: "36", rx: "6", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
-            /* @__PURE__ */ jsx(T, { x: 156, y: 171, size: 12, weight: 600, anchor: "middle", children: "Get Started \u2192 Grant GitHub" }),
-            /* @__PURE__ */ jsx("rect", { x: "44", y: "194", width: "224", height: "38", rx: "6", fill: OK, fillOpacity: "0.12" }),
-            /* @__PURE__ */ jsx(T, { x: 58, y: 208, size: 11, weight: 600, tone: OK, children: "\u2713 25 free build hrs / month" }),
-            /* @__PURE__ */ jsx(T, { x: 58, y: 222, size: 11, weight: 600, tone: OK, children: "\u2713 Apple auto-manages signing" })
+          /* @__PURE__ */ jsxs(Card, { x: 26, y: 84, w: 268, h: 164, tone: ACCENT2, stroke: 1.5, badge: "1", children: [
+            /* @__PURE__ */ jsx(T, { x: 42, y: 116, size: 14, weight: 700, children: "App Store Connect" }),
+            /* @__PURE__ */ jsx(T, { x: 42, y: 138, muted: true, children: `Open ${fit(name, 112, 11)} \u2192 Xcode Cloud` }),
+            /* @__PURE__ */ jsx("rect", { x: "42", y: "148", width: "236", height: "36", rx: "6", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx(T, { x: 160, y: 171, size: 12, weight: 600, anchor: "middle", children: "Get Started \u2192 Grant GitHub" }),
+            /* @__PURE__ */ jsx("rect", { x: "42", y: "194", width: "236", height: "46", rx: "6", fill: OK, fillOpacity: "0.12" }),
+            /* @__PURE__ */ jsx(T, { x: 56, y: 213, size: 11, weight: 600, fill: OK_INK, children: "\u2713 25 free build hrs / month" }),
+            /* @__PURE__ */ jsx(T, { x: 56, y: 233, size: 11, weight: 600, fill: OK_INK, children: "\u2713 Apple auto-manages signing" })
           ] }),
-          /* @__PURE__ */ jsx(Arrow, { from: 288, to: 308, y: 166 }),
-          /* @__PURE__ */ jsxs(Card, { x: 312, y: 80, w: 260, h: 164, badge: 2, children: [
-            /* @__PURE__ */ jsx(T, { x: 328, y: 114, size: 14, weight: 700, children: "Back in PTech" }),
-            /* @__PURE__ */ jsx(T, { x: 328, y: 136, muted: true, children: "PTech creates the workflow" }),
-            /* @__PURE__ */ jsx("rect", { x: "328", y: "148", width: "228", height: "36", rx: "6", fill: ACCENT2 }),
-            /* @__PURE__ */ jsx(T, { x: 442, y: 171, size: 12, weight: 700, tone: ON_ACCENT, anchor: "middle", children: "Create TestFlight workflow" }),
-            /* @__PURE__ */ jsx(T, { x: 328, y: 200, size: 11, mono: true, children: "push main \u2192 Archive iOS" }),
-            /* @__PURE__ */ jsx(T, { x: 328, y: 226, size: 12, weight: 700, tone: OK, children: "\u2192 TestFlight build ready \u2713" })
+          /* @__PURE__ */ jsx(Arrow, { from: 294, to: 322, y: 166 }),
+          /* @__PURE__ */ jsxs(Card, { x: 322, y: 84, w: 252, h: 164, badge: "2", children: [
+            /* @__PURE__ */ jsx(T, { x: 338, y: 116, size: 14, weight: 700, children: "Back in PTech" }),
+            /* @__PURE__ */ jsx(T, { x: 338, y: 138, muted: true, children: "PTech creates the workflow" }),
+            /* @__PURE__ */ jsx("rect", { x: "338", y: "148", width: "220", height: "36", rx: "6", fill: ACCENT_FILL }),
+            /* @__PURE__ */ jsx(T, { x: 448, y: 171, size: 12, weight: 700, fill: ON_ACCENT, anchor: "middle", children: "Create TestFlight workflow" }),
+            /* @__PURE__ */ jsx(T, { x: 338, y: 208, mono: true, children: "push main \u2192 Archive iOS" }),
+            /* @__PURE__ */ jsx(T, { x: 338, y: 234, size: 12, weight: 700, fill: OK_INK, children: "\u2192 TestFlight build ready \u2713" })
           ] })
         ] });
         break;
       case "github":
         label = "Visual guide: Install the PTech GitHub App on just this repository";
         content = /* @__PURE__ */ jsxs(BrowserFrame, { url: "github.com/apps/malipetek-dev/installations/new", children: [
-          /* @__PURE__ */ jsx(T, { x: 28, y: 76, size: 14, weight: 700, children: "Install PTech GitHub App" }),
-          /* @__PURE__ */ jsx(T, { x: 28, y: 96, muted: true, children: "Scoped OAuth access \u2014 revoke anytime, no personal tokens." }),
-          /* @__PURE__ */ jsx("rect", { x: "28", y: "106", width: "320", height: "34", rx: "6", fill: PANEL, stroke: BORDER, strokeWidth: "1" }),
-          /* @__PURE__ */ jsx("circle", { cx: "46", cy: "123", r: "5.5", fill: "none", stroke: MUTED, strokeWidth: "1.4" }),
-          /* @__PURE__ */ jsx(T, { x: 62, y: 128, size: 12, children: "All repositories" }),
-          /* @__PURE__ */ jsxs(Card, { x: 28, y: 150, w: 320, h: 94, tone: ACCENT2, stroke: 1.6, badge: 1, children: [
-            /* @__PURE__ */ jsx("circle", { cx: "46", cy: "172", r: "5.5", fill: ACCENT2 }),
-            /* @__PURE__ */ jsx(T, { x: 62, y: 177, size: 12, weight: 700, children: "Only select repositories" }),
-            /* @__PURE__ */ jsx("rect", { x: "62", y: "188", width: "200", height: "26", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
-            /* @__PURE__ */ jsx(T, { x: 74, y: 205, size: 11, mono: true, tone: OK, children: `${safeName} \u2713` })
+          /* @__PURE__ */ jsx(T, { x: 26, y: 76, size: 14, weight: 700, children: "Install PTech GitHub App" }),
+          /* @__PURE__ */ jsx(T, { x: 26, y: 98, muted: true, children: "Scoped OAuth access \u2014 revoke anytime." }),
+          /* @__PURE__ */ jsxs(Card, { x: 26, y: 112, w: 336, h: 136, badge: "1", children: [
+            /* @__PURE__ */ jsx(T, { x: 42, y: 138, muted: true, children: "Repository access" }),
+            /* @__PURE__ */ jsx("rect", { x: "42", y: "148", width: "304", height: "34", rx: "6", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx("circle", { cx: "60", cy: "165", r: "5.5", fill: "none", stroke: MUTED, strokeWidth: "1.4" }),
+            /* @__PURE__ */ jsx(T, { x: 78, y: 170, size: 12, children: "All repositories" }),
+            /* @__PURE__ */ jsx("rect", { x: "42", y: "188", width: "304", height: "52", rx: "8", fill: ACCENT2, fillOpacity: "0.1", stroke: ACCENT2, strokeWidth: "1.4" }),
+            /* @__PURE__ */ jsx("circle", { cx: "60", cy: "214", r: "5.5", fill: ACCENT2 }),
+            /* @__PURE__ */ jsx("circle", { cx: "60", cy: "214", r: "2", fill: SURFACE }),
+            /* @__PURE__ */ jsx(T, { x: 78, y: 208, size: 12, weight: 700, children: "Only select repositories" }),
+            /* @__PURE__ */ jsx("rect", { x: "78", y: "216", width: "238", height: "20", rx: "4", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx(T, { x: 88, y: 230, mono: true, fill: OK_INK, children: `${fit(name, 186, 11, true)} \u2713` })
           ] }),
-          /* @__PURE__ */ jsxs(Card, { x: 376, y: 106, w: 196, h: 138, badge: 2, children: [
-            /* @__PURE__ */ jsx(T, { x: 392, y: 142, size: 13, weight: 700, children: "Approve access" }),
-            /* @__PURE__ */ jsx(T, { x: 392, y: 164, muted: true, children: "Scoped to this repo" }),
-            /* @__PURE__ */ jsx("rect", { x: "392", y: "178", width: "164", height: "38", rx: "8", fill: OK }),
-            /* @__PURE__ */ jsx(T, { x: 474, y: 203, size: 12, weight: 700, tone: ON_ACCENT, anchor: "middle", children: "Install & Authorize" }),
-            /* @__PURE__ */ jsx(T, { x: 392, y: 232, muted: true, children: "You stay in control" })
+          /* @__PURE__ */ jsxs(Card, { x: 380, y: 112, w: 194, h: 136, badge: "2", children: [
+            /* @__PURE__ */ jsx(T, { x: 396, y: 144, size: 13, weight: 700, children: "Approve access" }),
+            /* @__PURE__ */ jsx(T, { x: 396, y: 166, muted: true, children: "Scoped to this repo" }),
+            /* @__PURE__ */ jsx("rect", { x: "396", y: "176", width: "162", height: "38", rx: "8", fill: OK_FILL }),
+            /* @__PURE__ */ jsx(T, { x: 477, y: 201, size: 12, weight: 700, fill: ON_ACCENT, anchor: "middle", children: "Install & Authorize" }),
+            /* @__PURE__ */ jsx(T, { x: 396, y: 234, muted: true, children: "You stay in control" })
           ] })
         ] });
         break;
       case "cloudflare":
         label = "Visual guide: Adopt an existing Cloudflare Pages or Workers site via OAuth";
         content = /* @__PURE__ */ jsxs(BrowserFrame, { url: "dash.cloudflare.com/oauth2/auth \xB7 Ptech Solutions", children: [
-          /* @__PURE__ */ jsxs(Card, { x: 28, y: 80, w: 244, h: 164, tone: ACCENT2, stroke: 1.5, badge: 1, children: [
-            /* @__PURE__ */ jsx(T, { x: 44, y: 116, size: 14, weight: 700, children: "Ptech Solutions OAuth" }),
-            /* @__PURE__ */ jsx(T, { x: 44, y: 142, muted: true, children: "Adopts your existing Pages &" }),
-            /* @__PURE__ */ jsx(T, { x: 44, y: 160, muted: true, children: "Workers project automatically." }),
-            /* @__PURE__ */ jsx("rect", { x: "44", y: "180", width: "212", height: "38", rx: "6", fill: ACCENT2 }),
-            /* @__PURE__ */ jsx(T, { x: 150, y: 204, size: 12, weight: 700, tone: ON_ACCENT, anchor: "middle", children: "Allow access" })
+          /* @__PURE__ */ jsxs(Card, { x: 26, y: 84, w: 268, h: 164, tone: ACCENT2, stroke: 1.5, badge: "1", children: [
+            /* @__PURE__ */ jsx(T, { x: 42, y: 116, size: 14, weight: 700, children: "Ptech Solutions OAuth" }),
+            /* @__PURE__ */ jsx(T, { x: 42, y: 138, muted: true, children: "Adopts your existing Pages &" }),
+            /* @__PURE__ */ jsx(T, { x: 42, y: 156, muted: true, children: "Workers project automatically." }),
+            /* @__PURE__ */ jsx("rect", { x: "42", y: "174", width: "236", height: "38", rx: "6", fill: ACCENT_FILL }),
+            /* @__PURE__ */ jsx(T, { x: 160, y: 198, size: 12, weight: 700, fill: ON_ACCENT, anchor: "middle", children: "Allow access" })
           ] }),
-          /* @__PURE__ */ jsx(Arrow, { from: 280, to: 308, y: 162, tone: OK }),
-          /* @__PURE__ */ jsxs(Card, { x: 320, y: 80, w: 252, h: 164, tone: OK, stroke: 1.4, badge: 2, children: [
-            /* @__PURE__ */ jsx(T, { x: 336, y: 116, size: 13, weight: 700, tone: OK, children: "Safe preview workflow \u2713" }),
-            /* @__PURE__ */ jsx("rect", { x: "336", y: "138", width: "220", height: "32", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
-            /* @__PURE__ */ jsx(T, { x: 348, y: 159, size: 11, mono: true, children: "preview branch \u2192 review" }),
-            /* @__PURE__ */ jsx("rect", { x: "336", y: "176", width: "220", height: "32", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
-            /* @__PURE__ */ jsx(T, { x: 348, y: 197, size: 11, mono: true, tone: OK, children: "you approve \u2192 live site" }),
-            /* @__PURE__ */ jsx(T, { x: 336, y: 232, muted: true, children: "Live site stays untouched first." })
+          /* @__PURE__ */ jsx(Arrow, { from: 294, to: 322, y: 166, tone: OK }),
+          /* @__PURE__ */ jsxs(Card, { x: 322, y: 84, w: 252, h: 164, tone: OK, stroke: 1.4, badge: "2", children: [
+            /* @__PURE__ */ jsx(T, { x: 338, y: 116, size: 13, weight: 700, fill: OK_INK, children: "Safe preview workflow \u2713" }),
+            /* @__PURE__ */ jsx("rect", { x: "338", y: "130", width: "220", height: "32", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx(T, { x: 352, y: 151, mono: true, children: "preview branch \u2192 review" }),
+            /* @__PURE__ */ jsx("rect", { x: "338", y: "170", width: "220", height: "32", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx(T, { x: 352, y: 191, mono: true, fill: OK_INK, children: "you approve \u2192 live site" }),
+            /* @__PURE__ */ jsx(T, { x: 338, y: 226, muted: true, children: "Live site stays untouched first." })
           ] })
         ] });
         break;
@@ -15919,160 +15946,146 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
       case "eas":
         label = visual === "eas" ? "Visual guide: Expo EAS cloud builds for iOS and Android" : "Visual guide: Automated GitHub Actions build pipeline";
         content = /* @__PURE__ */ jsxs(BrowserFrame, { url: visual === "eas" ? "expo.dev/settings/access-tokens" : "github.com \u203A .github/workflows/ci-release.yml", children: [
-          /* @__PURE__ */ jsx(T, { x: 28, y: 76, size: 14, weight: 700, children: "Automatic build pipeline" }),
-          /* @__PURE__ */ jsx(T, { x: 572, y: 76, size: 11, anchor: "end", muted: true, children: "Runs on every push" }),
+          /* @__PURE__ */ jsx(T, { x: 26, y: 76, size: 14, weight: 700, children: "Automatic build pipeline" }),
+          /* @__PURE__ */ jsx(T, { x: 574, y: 76, anchor: "end", muted: true, children: "Runs on every push" }),
           [
-            { x: 28, n: "1", title: "Code push / PR", sub: clip(safeName, 14) },
-            { x: 217, n: "2", title: visual === "eas" ? "Expo EAS Cloud" : "GitHub Actions", sub: "Builds & tests" },
+            { x: 26, n: "1", title: "Code push / PR", sub: fit(name, 132, 11) },
+            { x: 216, n: "2", title: visual === "eas" ? "Expo EAS Cloud" : "GitHub Actions", sub: "Builds & tests" },
             { x: 406, n: "3", title: "Test build ready", sub: "TestFlight / Play \u2713", good: true }
           ].map((box) => /* @__PURE__ */ jsxs("g", { children: [
-            /* @__PURE__ */ jsxs(
-              Card,
-              {
-                x: box.x,
-                y: 90,
-                w: 166,
-                h: 108,
-                tone: box.good ? OK : box.n === "2" ? ACCENT2 : BORDER,
-                stroke: box.good || box.n === "2" ? 1.5 : 1.1,
-                badge: box.n,
-                children: [
-                  /* @__PURE__ */ jsx(T, { x: box.x + 16, y: 136, size: 13, weight: 700, children: box.title }),
-                  /* @__PURE__ */ jsx(T, { x: box.x + 16, y: 160, muted: !box.good, tone: OK, children: box.sub })
-                ]
-              }
-            ),
-            box.n !== "3" ? /* @__PURE__ */ jsx(Arrow, { from: box.x + 170, to: box.x + 186, y: 152 }) : null
+            /* @__PURE__ */ jsxs(Card, { x: box.x, y: 104, w: 168, h: 100, badgeAt: "top", badge: box.n, tone: box.good ? OK : box.n === "2" ? ACCENT2 : BORDER, stroke: box.good || box.n === "2" ? 1.5 : 1.1, children: [
+              /* @__PURE__ */ jsx(T, { x: box.x + 16, y: 140, size: 13, weight: 700, children: box.title }),
+              /* @__PURE__ */ jsx(T, { x: box.x + 16, y: 164, muted: !box.good, fill: OK_INK, children: box.sub })
+            ] }),
+            box.n !== "3" ? /* @__PURE__ */ jsx(Chevron, { x: box.x + 174, y: 154 }) : null
           ] }, box.n)),
-          /* @__PURE__ */ jsx(T, { x: 28, y: 232, muted: true, children: "TestFlight and Play Console update from the same workflow." })
+          /* @__PURE__ */ jsx(T, { x: 26, y: 232, muted: true, children: "TestFlight and Play Console update from the same workflow." })
         ] });
         break;
       case "google-play":
         label = "Visual guide: Google Cloud service account JSON and Play Console invite";
         content = /* @__PURE__ */ jsxs(BrowserFrame, { url: "play.google.com/console \u203A Users and permissions", children: [
-          /* @__PURE__ */ jsxs(Card, { x: 28, y: 86, w: 170, h: 158, badge: 1, children: [
-            /* @__PURE__ */ jsx(T, { x: 44, y: 122, size: 13, weight: 700, children: "Google Cloud" }),
-            /* @__PURE__ */ jsx(T, { x: 44, y: 148, muted: true, children: "Create service" }),
-            /* @__PURE__ */ jsx(T, { x: 44, y: 166, muted: true, children: "account & key" }),
-            /* @__PURE__ */ jsx("rect", { x: "44", y: "186", width: "138", height: "32", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
-            /* @__PURE__ */ jsx("circle", { cx: "58", cy: "202", r: "3", fill: ACCENT2 }),
-            /* @__PURE__ */ jsx(T, { x: 69, y: 206, size: 11, mono: true, children: "key.json" })
+          /* @__PURE__ */ jsxs(Card, { x: 26, y: 98, w: 176, h: 144, badgeAt: "top", badge: "1", children: [
+            /* @__PURE__ */ jsx(T, { x: 42, y: 132, size: 13, weight: 700, children: "Google Cloud" }),
+            /* @__PURE__ */ jsx(T, { x: 42, y: 156, muted: true, children: "Create a service" }),
+            /* @__PURE__ */ jsx(T, { x: 42, y: 174, muted: true, children: "account & key" }),
+            /* @__PURE__ */ jsx("rect", { x: "42", y: "186", width: "144", height: "30", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx("circle", { cx: "56", cy: "201", r: "3", fill: ACCENT2 }),
+            /* @__PURE__ */ jsx(T, { x: 66, y: 205, mono: true, children: "key.json" })
           ] }),
-          /* @__PURE__ */ jsxs(Card, { x: 215, y: 86, w: 170, h: 158, badge: 2, children: [
-            /* @__PURE__ */ jsx(T, { x: 231, y: 122, size: 13, weight: 700, children: "Play Console" }),
-            /* @__PURE__ */ jsx(T, { x: 231, y: 148, muted: true, children: "Invite the service" }),
-            /* @__PURE__ */ jsx(T, { x: 231, y: 166, muted: true, children: "account email" }),
-            /* @__PURE__ */ jsx("rect", { x: "231", y: "186", width: "138", height: "32", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
-            /* @__PURE__ */ jsx("circle", { cx: "245", cy: "202", r: "3", fill: ACCENT2 }),
-            /* @__PURE__ */ jsx(T, { x: 256, y: 206, size: 11, mono: true, children: "service account" })
+          /* @__PURE__ */ jsxs(Card, { x: 212, y: 98, w: 176, h: 144, badgeAt: "top", badge: "2", children: [
+            /* @__PURE__ */ jsx(T, { x: 228, y: 132, size: 13, weight: 700, children: "Play Console" }),
+            /* @__PURE__ */ jsx(T, { x: 228, y: 156, muted: true, children: "Invite the service" }),
+            /* @__PURE__ */ jsx(T, { x: 228, y: 174, muted: true, children: `email to ${fit(name, 74, 11)}` }),
+            /* @__PURE__ */ jsx("rect", { x: "228", y: "186", width: "144", height: "30", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx("circle", { cx: "242", cy: "201", r: "3", fill: ACCENT2 }),
+            /* @__PURE__ */ jsx(T, { x: 252, y: 205, mono: true, children: "service account" })
           ] }),
-          /* @__PURE__ */ jsxs(Card, { x: 402, y: 86, w: 170, h: 158, tone: OK, stroke: 1.5, badge: 3, children: [
-            /* @__PURE__ */ jsx(T, { x: 418, y: 122, size: 13, weight: 700, tone: OK, children: "Drop .json" }),
-            /* @__PURE__ */ jsx(T, { x: 418, y: 148, muted: true, children: "Encrypted at rest" }),
-            /* @__PURE__ */ jsx(T, { x: 418, y: 166, muted: true, children: "verified instantly" }),
-            /* @__PURE__ */ jsx("rect", { x: "418", y: "186", width: "138", height: "32", rx: "5", fill: OK, fillOpacity: "0.1", stroke: OK, strokeWidth: "1.2", strokeDasharray: "5 3" }),
-            /* @__PURE__ */ jsx(T, { x: 487, y: 206, size: 11, weight: 600, tone: OK, anchor: "middle", children: "Browse files" })
+          /* @__PURE__ */ jsxs(Card, { x: 398, y: 98, w: 176, h: 144, tone: OK, stroke: 1.5, badgeAt: "top", badge: "3", children: [
+            /* @__PURE__ */ jsx(T, { x: 414, y: 132, size: 13, weight: 700, fill: OK_INK, children: "Drop .json" }),
+            /* @__PURE__ */ jsx(T, { x: 414, y: 156, muted: true, children: "Encrypted at rest" }),
+            /* @__PURE__ */ jsx(T, { x: 414, y: 174, muted: true, children: "verified instantly \u2713" }),
+            /* @__PURE__ */ jsx("rect", { x: "414", y: "186", width: "144", height: "30", rx: "5", fill: OK, fillOpacity: "0.1", stroke: OK, strokeWidth: "1.2", strokeDasharray: "5 3" }),
+            /* @__PURE__ */ jsx(T, { x: 486, y: 205, size: 11, weight: 600, fill: OK_INK, anchor: "middle", children: "Browse files" })
           ] })
         ] });
         break;
       case "shopify":
         label = "Visual guide: Create a Shopify custom app and copy the Admin API token";
         content = /* @__PURE__ */ jsxs(BrowserFrame, { url: "admin.shopify.com \u203A Settings \u203A Apps \u203A Develop apps", children: [
-          /* @__PURE__ */ jsxs(Card, { x: 28, y: 84, w: 256, h: 156, tone: ACCENT2, stroke: 1.5, badge: 1, children: [
-            /* @__PURE__ */ jsx(T, { x: 44, y: 118, size: 13, weight: 700, children: "Custom App Scopes" }),
-            /* @__PURE__ */ jsx(T, { x: 44, y: 148, size: 11, weight: 600, tone: OK, children: "\u2713 Themes (read & write)" }),
-            /* @__PURE__ */ jsx(T, { x: 44, y: 170, size: 11, weight: 600, tone: OK, children: "\u2713 Products (read & write)" }),
-            /* @__PURE__ */ jsx("line", { x1: "44", y1: "186", x2: "268", y2: "186", stroke: BORDER, strokeWidth: "1" }),
-            /* @__PURE__ */ jsx(T, { x: 44, y: 208, muted: true, children: "Admin API access" }),
-            /* @__PURE__ */ jsx(T, { x: 44, y: 228, size: 11, mono: true, children: "store.myshopify.com" })
+          /* @__PURE__ */ jsxs(Card, { x: 26, y: 84, w: 256, h: 156, tone: ACCENT2, stroke: 1.5, badge: "1", children: [
+            /* @__PURE__ */ jsx(T, { x: 42, y: 118, size: 13, weight: 700, children: "Custom App Scopes" }),
+            /* @__PURE__ */ jsx(T, { x: 42, y: 146, size: 11, weight: 600, fill: OK_INK, children: "\u2713 Themes (read & write)" }),
+            /* @__PURE__ */ jsx(T, { x: 42, y: 168, size: 11, weight: 600, fill: OK_INK, children: "\u2713 Products (read & write)" }),
+            /* @__PURE__ */ jsx("line", { x1: "42", y1: "182", x2: "266", y2: "182", stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx(T, { x: 42, y: 204, muted: true, children: "Admin API access" }),
+            /* @__PURE__ */ jsx(T, { x: 42, y: 226, mono: true, children: "store.myshopify.com" })
           ] }),
-          /* @__PURE__ */ jsxs(Card, { x: 312, y: 84, w: 260, h: 156, tone: OK, stroke: 1.4, badge: 2, children: [
-            /* @__PURE__ */ jsx(T, { x: 328, y: 118, size: 13, weight: 700, children: "Install & paste token" }),
-            /* @__PURE__ */ jsx("rect", { x: "328", y: "136", width: "228", height: "34", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
-            /* @__PURE__ */ jsx(T, { x: 340, y: 158, size: 11, mono: true, children: "shpat_\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022" }),
-            /* @__PURE__ */ jsx(T, { x: 328, y: 202, size: 12, weight: 700, tone: OK, children: "Verified against store \u2713" }),
-            /* @__PURE__ */ jsx(T, { x: 328, y: 228, muted: true, children: "Used for publish previews" })
+          /* @__PURE__ */ jsxs(Card, { x: 310, y: 84, w: 264, h: 156, tone: OK, stroke: 1.4, badge: "2", children: [
+            /* @__PURE__ */ jsx(T, { x: 326, y: 118, size: 13, weight: 700, children: "Install & paste token" }),
+            /* @__PURE__ */ jsx("rect", { x: "326", y: "134", width: "232", height: "34", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx(T, { x: 340, y: 156, mono: true, children: "shpat_\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022" }),
+            /* @__PURE__ */ jsx(T, { x: 326, y: 200, size: 12, weight: 700, fill: OK_INK, children: "Verified against store \u2713" }),
+            /* @__PURE__ */ jsx(T, { x: 326, y: 226, muted: true, children: "Used for publish previews" })
           ] })
         ] });
         break;
       case "owner":
         label = "Visual guide: Assign the project owner so their OAuth connections carry the project";
         content = /* @__PURE__ */ jsxs(BrowserFrame, { url: "ptechsolutions.net/portal/admin \u203A Setup \u203A People", children: [
-          /* @__PURE__ */ jsxs(Card, { x: 28, y: 84, w: 236, h: 150, tone: ACCENT2, stroke: 1.6, badge: 1, children: [
-            /* @__PURE__ */ jsx(T, { x: 44, y: 120, size: 14, weight: 700, children: "Client Account" }),
-            /* @__PURE__ */ jsx(T, { x: 44, y: 144, muted: true, children: "Select the account owner" }),
-            /* @__PURE__ */ jsx("rect", { x: "44", y: "158", width: "164", height: "36", rx: "6", fill: ACCENT2 }),
-            /* @__PURE__ */ jsx(T, { x: 126, y: 182, size: 12, weight: 700, tone: ON_ACCENT, anchor: "middle", children: "Make owner" }),
-            /* @__PURE__ */ jsx(T, { x: 44, y: 218, muted: true, children: "OAuth follows this person" })
+          /* @__PURE__ */ jsxs(Card, { x: 26, y: 84, w: 236, h: 154, tone: ACCENT2, stroke: 1.6, badge: "1", children: [
+            /* @__PURE__ */ jsx(T, { x: 42, y: 116, size: 13, weight: 700, children: "Client Account" }),
+            /* @__PURE__ */ jsx(T, { x: 42, y: 138, muted: true, children: "Select the account owner" }),
+            /* @__PURE__ */ jsx("rect", { x: "42", y: "150", width: "204", height: "36", rx: "6", fill: ACCENT_FILL }),
+            /* @__PURE__ */ jsx(T, { x: 144, y: 174, size: 12, weight: 700, fill: ON_ACCENT, anchor: "middle", children: "Make owner" }),
+            /* @__PURE__ */ jsx(T, { x: 42, y: 214, muted: true, children: "OAuth follows this person" })
           ] }),
-          /* @__PURE__ */ jsx(Arrow, { from: 272, to: 302, y: 159, tone: OK }),
-          /* @__PURE__ */ jsxs(Card, { x: 308, y: 84, w: 264, h: 150, tone: OK, stroke: 1.4, children: [
-            /* @__PURE__ */ jsx(T, { x: 324, y: 120, size: 13, weight: 700, tone: OK, children: "Owner\u2019s OAuth Keys \u2713" }),
-            /* @__PURE__ */ jsx(T, { x: 328, y: 152, size: 11, weight: 700, tone: OK, children: "\u2713" }),
-            /* @__PURE__ */ jsx(T, { x: 340, y: 152, size: 12, children: "GitHub App repos" }),
-            /* @__PURE__ */ jsx(T, { x: 328, y: 174, size: 11, weight: 700, tone: OK, children: "\u2713" }),
-            /* @__PURE__ */ jsx(T, { x: 340, y: 174, size: 12, children: "Cloudflare hosting" }),
-            /* @__PURE__ */ jsx(T, { x: 328, y: 196, size: 11, weight: 700, tone: OK, children: "\u2713" }),
-            /* @__PURE__ */ jsx(T, { x: 340, y: 196, size: 12, children: "App Store Connect" }),
-            /* @__PURE__ */ jsx(T, { x: 324, y: 220, muted: true, children: "Never mixes client accounts" })
+          /* @__PURE__ */ jsx(Arrow, { from: 262, to: 288, y: 161, tone: OK }),
+          /* @__PURE__ */ jsxs(Card, { x: 288, y: 84, w: 286, h: 154, tone: OK, stroke: 1.4, badge: "2", children: [
+            /* @__PURE__ */ jsx(T, { x: 304, y: 116, size: 13, weight: 700, fill: OK_INK, children: "Owner\u2019s OAuth Keys \u2713" }),
+            /* @__PURE__ */ jsx(T, { x: 304, y: 146, size: 12, weight: 700, fill: OK_INK, children: "\u2713" }),
+            /* @__PURE__ */ jsx(T, { x: 318, y: 146, size: 12, children: "GitHub App repositories" }),
+            /* @__PURE__ */ jsx(T, { x: 304, y: 168, size: 12, weight: 700, fill: OK_INK, children: "\u2713" }),
+            /* @__PURE__ */ jsx(T, { x: 318, y: 168, size: 12, children: "Cloudflare hosting" }),
+            /* @__PURE__ */ jsx(T, { x: 304, y: 190, size: 12, weight: 700, fill: OK_INK, children: "\u2713" }),
+            /* @__PURE__ */ jsx(T, { x: 318, y: 190, size: 12, children: "App Store Connect" }),
+            /* @__PURE__ */ jsx(T, { x: 304, y: 216, muted: true, children: "Never mixes client accounts" })
           ] })
         ] });
         break;
       case "ready":
         label = "Visual guide: Project fully onboarded and ready for changes";
-        content = /* @__PURE__ */ jsxs(BrowserFrame, { url: clip(`ptechsolutions.net/portal \xB7 ${safeName}`, 58), children: [
-          /* @__PURE__ */ jsx(Check, { x: 35, y: 74, r: "9" }),
-          /* @__PURE__ */ jsx(T, { x: 52, y: 79, size: 14, weight: 700, children: "Project ready" }),
-          /* @__PURE__ */ jsx(T, { x: 572, y: 79, size: 11, anchor: "end", muted: true, children: "All four stages connected" }),
+        content = /* @__PURE__ */ jsxs(BrowserFrame, { url: `ptechsolutions.net/portal \xB7 ${name}`, children: [
+          /* @__PURE__ */ jsx(Check, { x: 36, y: 74 }),
+          /* @__PURE__ */ jsx(T, { x: 54, y: 79, size: 14, weight: 700, children: "Project ready" }),
+          /* @__PURE__ */ jsx(T, { x: 574, y: 79, anchor: "end", muted: true, children: "All four stages connected" }),
           [
             { x: 28, title: "Code", sub: "GitHub \u2713" },
-            { x: 170, title: "Accounts", sub: "Verified \u2713" },
-            { x: 312, title: "Builds", sub: "Preview \u2713" },
-            { x: 454, title: "Release", sub: "You approve \u2713" }
+            { x: 168, title: "Accounts", sub: "Verified \u2713" },
+            { x: 308, title: "Builds", sub: "Preview \u2713" },
+            { x: 448, title: "Release", sub: "You approve \u2713" }
           ].map((node, i) => /* @__PURE__ */ jsxs("g", { children: [
-            /* @__PURE__ */ jsxs(Card, { x: node.x, y: 102, w: 118, h: 100, tone: OK, stroke: 1.4, fill: OK, fillOpacity: "0.09", shadow: false, children: [
-              /* @__PURE__ */ jsx(T, { x: node.x + 59, y: 142, size: 13, weight: 700, anchor: "middle", children: node.title }),
-              /* @__PURE__ */ jsx(T, { x: node.x + 59, y: 166, size: 12, weight: 600, tone: OK, anchor: "middle", children: node.sub })
+            /* @__PURE__ */ jsxs(Card, { x: node.x, y: 104, w: 124, h: 96, tone: OK, stroke: 1.4, fill: OK, fillOpacity: "0.09", children: [
+              /* @__PURE__ */ jsx(T, { x: node.x + 62, y: 144, size: 13, weight: 700, anchor: "middle", children: node.title }),
+              /* @__PURE__ */ jsx(T, { x: node.x + 62, y: 170, size: 12, weight: 600, fill: OK_INK, anchor: "middle", children: node.sub })
             ] }),
-            i < 3 ? /* @__PURE__ */ jsx(Arrow, { from: node.x + 122, to: node.x + 138, y: 152, tone: OK }) : null
+            i < 3 ? /* @__PURE__ */ jsx(Chevron, { x: node.x + 128, y: 152, tone: OK }) : null
           ] }, node.title)),
-          /* @__PURE__ */ jsx(T, { x: 300, y: 236, size: 11, anchor: "middle", muted: true, children: "Preview first \u2014 you approve every release." })
+          /* @__PURE__ */ jsx("rect", { x: "26", y: "214", width: "548", height: "36", rx: "6", fill: OK, fillOpacity: "0.1", stroke: OK, strokeWidth: "1.2" }),
+          /* @__PURE__ */ jsx(T, { x: 300, y: 237, size: 12, weight: 700, fill: OK_INK, anchor: "middle", children: "Preview first \u2014 you approve every release." })
         ] });
         break;
       case "solutions":
       default:
         label = "Visual guide: Choose your project type to load the tailored onboarding steps";
-        content = /* @__PURE__ */ jsxs(BrowserFrame, { url: clip(`ptechsolutions.net/portal \xB7 ${safeName}`, 58), children: [
-          /* @__PURE__ */ jsx(T, { x: 28, y: 76, size: 14, weight: 700, children: "Choose a project type" }),
-          /* @__PURE__ */ jsx(T, { x: 572, y: 76, size: 11, anchor: "end", muted: true, children: "You can add more later" }),
+        content = /* @__PURE__ */ jsxs(BrowserFrame, { url: `ptechsolutions.net \xB7 ${name}`, children: [
+          /* @__PURE__ */ jsx(T, { x: 26, y: 78, size: 14, weight: 700, children: "Choose a project type" }),
+          /* @__PURE__ */ jsx(T, { x: 574, y: 78, anchor: "end", muted: true, children: "You can add more later" }),
           [
-            { x: 28, y: 88, title: "Website", sub: "GitHub + Cloudflare" },
-            { x: 215, y: 88, title: "iOS app", sub: "ASC + Xcode Cloud", on: true },
-            { x: 402, y: 88, title: "Shopify", sub: "Admin API + Preview" },
-            { x: 28, y: 176, title: "Android", sub: "Play Console + CI" },
-            { x: 215, y: 176, title: "Cross-platform", sub: "Expo EAS + Stores" },
-            { x: 402, y: 176, title: "Cloud / Server", sub: "AWS / GCP / Docker" }
-          ].map((card) => /* @__PURE__ */ jsxs("g", { children: [
-            /* @__PURE__ */ jsxs(
-              Card,
-              {
-                x: card.x,
-                y: card.y,
-                w: 170,
-                h: 78,
-                tone: card.on ? ACCENT2 : BORDER,
-                stroke: card.on ? 1.6 : 1.1,
-                fill: card.on ? ACCENT2 : PANEL,
-                fillOpacity: card.on ? 0.07 : void 0,
-                shadow: false,
-                children: [
-                  /* @__PURE__ */ jsx(T, { x: card.x + 16, y: card.y + 31, size: 13, weight: 700, children: card.title }),
-                  /* @__PURE__ */ jsx(T, { x: card.x + 16, y: card.y + 53, muted: true, children: card.sub })
-                ]
-              }
-            ),
-            card.on ? /* @__PURE__ */ jsx(Check, { x: card.x + 149, y: card.y + 21, tone: ACCENT2 }) : null
-          ] }, card.title))
+            { x: 26, y: 90, title: "Website", sub: "GitHub + Cloudflare" },
+            { x: 214, y: 90, title: "iOS app", sub: "ASC + Xcode Cloud", on: true },
+            { x: 402, y: 90, title: "Shopify", sub: "Admin API + Preview" },
+            { x: 26, y: 176, title: "Android", sub: "Play Console + CI" },
+            { x: 214, y: 176, title: "Cross-platform", sub: "Expo EAS + Stores" },
+            { x: 402, y: 176, title: "Cloud / Server", sub: "AWS \xB7 GCP \xB7 Docker" }
+          ].map((card) => /* @__PURE__ */ jsx("g", { children: /* @__PURE__ */ jsxs(
+            Card,
+            {
+              x: card.x,
+              y: card.y,
+              w: 172,
+              h: 74,
+              tone: card.on ? ACCENT2 : BORDER,
+              stroke: card.on ? 1.6 : 1.1,
+              fill: card.on ? ACCENT2 : PANEL,
+              fillOpacity: card.on ? 0.07 : void 0,
+              children: [
+                /* @__PURE__ */ jsx(T, { x: card.x + 16, y: card.y + 32, size: 13, weight: 700, children: card.title }),
+                /* @__PURE__ */ jsx(T, { x: card.x + 16, y: card.y + 54, muted: true, children: card.sub }),
+                card.on ? /* @__PURE__ */ jsx(Check, { x: card.x + 150, y: card.y + 18, tone: ACCENT_FILL }) : null
+              ]
+            }
+          ) }, card.title))
         ] });
         break;
     }
@@ -16453,7 +16466,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
                 " \u2192"
               ] }) : null
             ] }, m.id)),
-            sending ? /* @__PURE__ */ jsxs("div", { className: "aw-onb__msg aw-onb__msg--assistant aw-onb__msg--thinking", role: "status", children: [
+            sending ? /* @__PURE__ */ jsxs("div", { className: "aw-onb__msg aw-onb__msg--assistant aw-onb__msg--thinking", children: [
               /* @__PURE__ */ jsx("div", { className: "aw-onb__msgmeta", children: /* @__PURE__ */ jsx("span", { children: "Onboarding guide" }) }),
               /* @__PURE__ */ jsxs("p", { className: "aw-onb__msgbody aw-onb__thinking", children: [
                 /* @__PURE__ */ jsxs("span", { className: "aw-onb__thinkingdots", "aria-hidden": "true", children: [

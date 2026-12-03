@@ -1238,6 +1238,18 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
    wrapper (not the section) carries the card so .aw-project__section keeps its
    own vertical rhythm and no generic section padding can flatten the insides. */
 .aw-project .aw-onb {
+  /* The shared onboarding SVG paints from --ui-* with portal --cp-* fallbacks;
+     the admin page defines neither, so bridge them from the admin palette here
+     (identical in the desktop host, where both token sets follow the host). */
+  --ui-bg: var(--aw-surface);
+  --ui-bg-subtle: var(--aw-surface-sidebar);
+  --ui-border-strong: var(--aw-hairline-strong);
+  --ui-ink: var(--aw-ink);
+  --ui-ink-2: var(--aw-ink-2);
+  --ui-accent: var(--aw-accent);
+  --ui-ok: var(--aw-ok);
+  --ui-warn: var(--aw-warn);
+  --ui-bad: var(--aw-bad);
   display: flex;
   flex-direction: column;
   gap: 18px;
@@ -1446,7 +1458,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
 .aw-onb__skelrail { display: flex; flex-wrap: wrap; gap: 8px; }
 .aw-onb__skelbar--pill { width: 104px; height: 26px; }
 .aw-onb__skelgrid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(300px, .95fr); gap: 20px; }
-.aw-onb__skelpane { display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid var(--ui-border, var(--aw-hairline)); border-radius: 10px; background: var(--ui-bg, var(--aw-surface)); }
+.aw-onb__skelpane { display: flex; flex-direction: column; gap: 10px; min-height: 180px; padding: 14px; border: 1px solid var(--ui-border, var(--aw-hairline)); border-radius: 10px; background: var(--ui-bg, var(--aw-surface)); }
 .aw-onb__skelbar--line { width: 92%; }
 .aw-onb__skelbar--short { width: 64%; }
 @keyframes aw-onb-pulse { 0%, 100% { opacity: .5; } 50% { opacity: 1; } }
