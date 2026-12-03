@@ -5,30 +5,37 @@ import { JOBS } from '../lib/experience.js';
 
 <Base
   site="lab"
-  title="Work — M. Ali Petek's lab"
-  description="Where the time went, 2017 to present."
+  title="Work — M. Ali Petek"
+  description="The work record, 2017 to present: employers, the stack, and what each job actually was."
   current="/experience"
 >
-  <header class="page-head">
-    <h1>Work</h1>
-    <p class="lede">2017 to present. Every row is real; the gaps are called burnout and hiking.</p>
+  <header class="sect-head">
+    <p class="sect-kicker">Work record</p>
+    <h1 class="sect-title page-title">Work</h1>
+    <p class="sect-note">
+      2017 to present. Every row is real; the gaps are burnout and hiking.
+    </p>
   </header>
 
   <ol class="jobs">
-    {JOBS.map((j) => (
-      <li class="job">
-        <p class="job-years">{j.years}</p>
-        <div class="job-main">
-          <h2 class="job-name">{j.link ? <a href={j.link}>{j.name}</a> : j.name}</h2>
-          <p class="job-where">{j.where}</p>
-          <p class="job-blurb">{j.blurb}</p>
-          <p class="job-tags">{j.tags.join(' · ')}</p>
-        </div>
-      </li>
-    ))}
+    {
+      JOBS.map((j) => (
+        <li class="job">
+          <p class="job-years">{j.years}</p>
+          <div class="job-main">
+            <h2 class="job-name">
+              {j.link ? <a href={j.link}>{j.name}</a> : j.name}
+            </h2>
+            <p class="job-where">{j.where}</p>
+            <p class="job-blurb">{j.blurb}</p>
+            <p class="job-tags">{j.tags.join(' · ')}</p>
+          </div>
+        </li>
+      ))
+    }
   </ol>
 
-  <p class="muted jobs-note">
+  <p class="jobs-note">
     Agencies billed, specifics under NDA. The long TRUTH note lives at
     <a href="/experience/truth">TRUTH NYC</a>, and a session diary written from
     the other side of the keyboard — an agent on a hardware reverse-engineering
@@ -37,37 +44,41 @@ import { JOBS } from '../lib/experience.js';
 </Base>
 
 <style>
+  .page-title {
+    font-size: clamp(2.6rem, 7.2vw, 6.2rem);
+    line-height: 0.94;
+    letter-spacing: -0.028em;
+  }
+
   .jobs {
     list-style: none;
     margin: 0;
     padding: 0;
-    border-top: 2px solid var(--ink);
+    border-bottom: 1px solid var(--rule);
   }
 
   .job {
     display: grid;
-    grid-template-columns: minmax(0, 9rem) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 8.5rem) minmax(0, 1fr);
     gap: 0.35rem clamp(1rem, 3vw, 2.5rem);
-    padding: clamp(1.25rem, 3.5vw, 2rem) 0;
-    border-bottom: 1px solid var(--rule);
-    transition: background var(--dur) var(--ease);
+    padding: 1.35rem 0;
+    border-top: 1px solid var(--rule);
   }
 
-  .job:last-child {
-    border-bottom: 2px solid var(--ink);
-  }
-
-  .job:hover {
-    background: rgba(20, 19, 17, 0.035);
+  /* The section head's rule is the list's top rule; a second one would double it. */
+  .jobs > .job:first-child {
+    border-top: 0;
   }
 
   .job-years {
     margin: 0;
-    font-family: var(--font-display);
-    font-weight: 600;
-    font-size: 15px;
-    line-height: 1.2;
-    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.5;
+    letter-spacing: 0.02em;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-soft);
+    white-space: nowrap;
   }
 
   .job-main {
@@ -76,47 +87,67 @@ import { JOBS } from '../lib/experience.js';
 
   .job-name {
     margin: 0;
-    font-size: clamp(1.4rem, 3vw, 1.9rem);
-    line-height: 1;
-    letter-spacing: -0.03em;
+    font-family: var(--font-body);
+    font-size: 20px;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.01em;
   }
 
   .job-name a {
+    color: var(--ink);
     text-decoration: none;
   }
 
   .job-name a:hover {
     text-decoration: underline;
     text-decoration-color: var(--orange);
-    text-decoration-thickness: 3px;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 4px;
   }
 
   .job-where {
-    margin: 0.25rem 0 0;
-    font-size: 14px;
+    margin: 0.15rem 0 0;
+    font-family: var(--font-body);
+    font-size: 15px;
+    line-height: 1.5;
     color: var(--ink-soft);
   }
 
   .job-blurb {
-    margin: 0.55rem 0 0.5rem;
-    max-width: 62ch;
+    margin: 0.5rem 0 0.4rem;
+    font-family: var(--font-body);
+    font-size: 17px;
+    line-height: 1.6;
+    max-width: 68ch;
   }
 
   .job-tags {
     margin: 0;
+    font-family: var(--font-body);
     font-size: 14px;
+    line-height: 1.5;
     color: var(--ink-soft);
+    max-width: 68ch;
   }
 
   .jobs-note {
     margin-top: clamp(1.5rem, 4vw, 2.25rem);
-    max-width: 62ch;
+    font-family: var(--font-body);
+    font-size: 17px;
+    line-height: 1.6;
+    color: var(--ink-soft);
+    max-width: 68ch;
   }
 
   @media (max-width: 620px) {
     .job {
       grid-template-columns: minmax(0, 1fr);
-      gap: 0.2rem;
+      gap: 0.25rem;
+    }
+
+    .job-name {
+      font-size: 19px;
     }
   }
 </style>

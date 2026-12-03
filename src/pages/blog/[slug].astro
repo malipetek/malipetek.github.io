@@ -21,120 +21,179 @@ const { Content } = await render(post);
 
 <Base
   site="lab"
-  title={`${post.data.title} — M. Ali Petek's lab`}
+  title={`${post.data.title} — M. Ali Petek`}
   description={post.data.summary}
   current="/blog"
   type="article"
 >
   <article class="entry">
-    <p class="entry-back"><a href="/blog">← All writing</a></p>
-    <header class="entry-head">
-      <p class="post-meta">{fmtDate(post.data.date)} · {post.data.category} · {readMinutes(post.body)} min</p>
-      <h1>{post.data.title}</h1>
-      {post.data.summary && <p class="entry-lede">{post.data.summary}</p>}
+    <a class="entry-back" href="/blog">← Writing</a>
+
+    <header class="sect-head entry-head">
+      <p class="sect-kicker">
+        <time datetime={post.data.date.toISOString()}>
+          {fmtDate(post.data.date)}
+        </time>
+        <span aria-hidden="true"> · </span>
+        {post.data.category}
+        <span aria-hidden="true"> · </span>
+        {readMinutes(post.body)} min
+      </p>
+      <h1 class="sect-title entry-title">{post.data.title}</h1>
     </header>
 
-    <div class="prose">
+    {post.data.summary && <p class="entry-lede">{post.data.summary}</p>}
+
+    <div class="prose entry-body">
       <Content />
     </div>
 
     <nav class="entry-nav" aria-label="More writing">
-      {prev && (
-        <a class="entry-step" href={`/blog/${prev.id}`}>
-          <span class="entry-step-dir">← Older</span>
-          <span class="entry-step-title">{prev.data.title}</span>
-        </a>
-      )}
-      {next && (
-        <a class="entry-step entry-next" href={`/blog/${next.id}`}>
-          <span class="entry-step-dir">Newer →</span>
-          <span class="entry-step-title">{next.data.title}</span>
-        </a>
-      )}
+      {
+        prev && (
+          <a class="entry-step" href={`/blog/${prev.id}`}>
+            <span class="entry-step-dir">← Older</span>
+            <span class="entry-step-title">{prev.data.title}</span>
+          </a>
+        )
+      }
+      {
+        next && (
+          <a class="entry-step" href={`/blog/${next.id}`}>
+            <span class="entry-step-dir">Newer →</span>
+            <span class="entry-step-title">{next.data.title}</span>
+          </a>
+        )
+      }
     </nav>
   </article>
 </Base>
 
 <style>
   .entry-back {
-    margin: 0 0 1.5rem;
-    font-size: 15px;
+    display: inline-block;
+    margin-bottom: clamp(1.5rem, 3vw, 2.25rem);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.4;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-soft);
+    text-decoration: none;
+  }
+
+  .entry-back:hover {
+    color: var(--ink);
+    text-decoration: underline;
+    text-decoration-color: var(--orange);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 4px;
   }
 
   .entry-head {
-    margin-bottom: clamp(1.75rem, 4.5vw, 2.75rem);
+    margin-bottom: clamp(1.25rem, 3vw, 2rem);
   }
 
-  .entry-head h1 {
-    /* The reading title carries the page: big, tight, Bricolage. */
-    font-size: clamp(2.2rem, 6vw, 3.8rem);
-    line-height: 1;
-    letter-spacing: -0.035em;
-    margin-bottom: 0;
-    max-width: 20ch;
+  .entry-title {
+    font-size: clamp(2.2rem, 6vw, 4.6rem);
+    line-height: 0.98;
+    letter-spacing: -0.03em;
+    max-width: 26ch;
+    text-wrap: balance;
   }
 
   .entry-lede {
-    margin: clamp(0.9rem, 2vw, 1.3rem) 0 0;
-    font-size: clamp(1.05rem, 1.8vw, 1.25rem);
-    line-height: 1.4;
+    margin: clamp(1rem, 2.2vw, 1.5rem) 0 clamp(2rem, 5vw, 3rem);
+    font-family: var(--font-body);
+    font-size: clamp(1.05rem, 1.6vw, 1.3rem);
+    line-height: 1.5;
     color: var(--ink-soft);
-    max-width: 58ch;
+    max-width: 52ch;
   }
 
+  .entry-body {
+    margin-bottom: clamp(2.5rem, 6vw, 4rem);
+  }
+
+  /* Some posts repeat their title as a markdown H1. Keep the heading, but at a
+     section step instead of the display size the page title already owns. */
+  .entry-body :global(h1) {
+    font-size: clamp(1.3rem, 2.6vw, 1.6rem);
+    line-height: 1.2;
+    letter-spacing: -0.01em;
+    margin: 2em 0 0.6em;
+  }
+
+  /* Previous / next are hairline rows, not cards. */
   .entry-nav {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 1rem;
-    max-width: 76ch;
-    margin-top: clamp(2.5rem, 6vw, 4rem);
-    padding-top: 1.25rem;
-    border-top: 2px solid var(--ink);
+    border-bottom: 1px solid var(--rule);
   }
 
   .entry-step {
     display: grid;
-    gap: 0.3rem;
-    padding: 0.9rem 1rem;
-    border: 2px solid var(--ink);
+    grid-template-columns: 7rem minmax(0, 1fr);
+    align-items: baseline;
+    gap: 0.25rem clamp(1rem, 3vw, 2.5rem);
+    padding: 1rem clamp(0.4rem, 1.2vw, 0.8rem);
+    margin-inline: calc(-1 * clamp(0.4rem, 1.2vw, 0.8rem));
+    border-top: 1px solid var(--rule);
     text-decoration: none;
+    color: var(--ink);
     transition: background var(--dur) var(--ease);
-  }
-
-  .entry-step:hover {
-    background: var(--orange);
   }
 
   .entry-step-dir {
     font-family: var(--font-mono);
-    font-size: 12.5px;
-    letter-spacing: 0.06em;
+    font-size: 11.5px;
+    line-height: 1.4;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
     color: var(--ink-soft);
-  }
-
-  .entry-step:hover .entry-step-dir {
-    color: var(--ink);
+    transition: color var(--dur) var(--ease);
   }
 
   .entry-step-title {
-    font-family: var(--font-display);
+    font-family: var(--font-body);
+    font-size: 17px;
     font-weight: 600;
-    font-size: 16px;
-    line-height: 1.25;
+    line-height: 1.3;
+    letter-spacing: -0.01em;
+    transition: color var(--dur) var(--ease);
   }
 
-  .entry-next {
-    grid-column: 2;
-    text-align: right;
+  .entry-step:hover,
+  .entry-step:focus-visible {
+    background: var(--ink);
+  }
+
+  .entry-step:hover .entry-step-dir,
+  .entry-step:focus-visible .entry-step-dir {
+    color: var(--bone);
+    opacity: 0.72;
+  }
+
+  .entry-step:hover .entry-step-title,
+  .entry-step:focus-visible .entry-step-title {
+    color: var(--bone);
+  }
+
+  .entry-step:focus-visible {
+    outline-offset: -2px;
   }
 
   @media (max-width: 620px) {
-    .entry-nav {
+    .entry-step {
       grid-template-columns: minmax(0, 1fr);
+      gap: 0.3rem;
     }
+  }
 
-    .entry-next {
-      grid-column: 1;
+  @media (prefers-reduced-motion: reduce) {
+    .entry-step,
+    .entry-step-dir,
+    .entry-step-title {
+      transition: none;
     }
   }
 </style>

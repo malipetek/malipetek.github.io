@@ -39,9 +39,12 @@
   --paper: #f8f7f4;
   --ink: #16140f;
   --ink-soft: #5d5850;
+  --ink-faint: #6f6a61;
   --rule: #e8e4dd;
   --rule-strong: #d2ccc2;
   --orange: #ff5a1f;
+  /* Focus ring: darker than the accent so it clears 3:1 on paper and dark. */
+  --focus: #c2410c;
   --code-bg: #1b1a17;
 
   /* hairline system: dashed rules and the corner handles on framed blocks */
@@ -64,6 +67,7 @@
 
   /* layout */
   --pad: clamp(1.1rem, 4vw, 3rem);
+  --measure: 1180px;
 
   /* shiki css-variables (Astro prefixes them --astro-code-), mapped to the shelf palette — code blocks only */
   --astro-code-background: var(--code-bg);
@@ -88,10 +92,11 @@
 :root[data-theme='dark'] {
   --bone: #0f0e0c;
   --paper: #171512;
-  --ink: #ece5d8;
-  --ink-soft: #a0978a;
-  --rule: #2a2622;
-  --rule-strong: #3e3933;
+  --ink: #f2eee6;
+  --ink-soft: #a49e93;
+  --ink-faint: #8a857b;
+  --rule: #2a2723;
+  --rule-strong: #3a3630;
   --code-bg: #0a0908;
 }
 /* ————— reset ————— */
@@ -117,9 +122,9 @@ body {
   min-height: 100vh;
   background: var(--bone);
   color: var(--ink);
-  font-family: var(--font-display);
-  font-size: 16px;
-  line-height: 1.5;
+  font-family: var(--font-body);
+  font-size: 17px;
+  line-height: 1.6;
   overflow-x: clip;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
@@ -153,33 +158,51 @@ h2,
 h3,
 h4 {
   font-family: var(--font-display);
-  font-weight: 700;
+  font-weight: 600;
   line-height: 1.05;
   letter-spacing: -0.02em;
   margin: 0 0 0.5em;
 }
 
-h1 {
-  font-size: clamp(2rem, 5vw, 3.1rem);
+/* Display: the homepage H1, page titles and track names. */
+h1,
+.display {
+  font-size: clamp(2.6rem, 7.2vw, 6.2rem);
+  font-weight: 560;
+  line-height: 0.94;
+  letter-spacing: -0.028em;
+  margin: 0 0 0.42em;
 }
 
-h2 {
-  font-size: clamp(1.4rem, 3vw, 2rem);
+/* Section titles; .sect-title is the same step on a section header. */
+h2,
+.sect-title {
+  font-size: clamp(1.6rem, 3vw, 2.4rem);
+  font-weight: 560;
+  line-height: 1.02;
+  letter-spacing: -0.02em;
+  margin: 0 0 0.45em;
 }
 
 h3 {
   font-size: 1.2rem;
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
 }
 
 p {
   margin: 0 0 1em;
 }
 
+/* Lede: serif, one step above body, 52ch of comfortably-set type. */
 .lede {
-  font-size: clamp(1.1rem, 2.2vw, 1.4rem);
-  line-height: 1.35;
-  letter-spacing: -0.01em;
-  max-width: 46ch;
+  font-family: var(--font-body);
+  font-size: clamp(1.05rem, 1.6vw, 1.3rem);
+  line-height: 1.5;
+  letter-spacing: 0;
+  max-width: 52ch;
+  margin: 0 0 1.25em;
 }
 
 .label {
@@ -190,6 +213,85 @@ p {
 
 .muted {
   color: var(--ink-soft);
+}
+
+/* Meta / mono label: 11px uppercase. Colour is --ink-soft rather than
+   --ink-faint: the faint token sits at 5.0:1, which clears 4.5:1 but has no
+   margin at 11px, and --ink-soft reads better in company with the display type. */
+.mono-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+
+/* Data / mono: tabular where numbers line up. */
+.data {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.5;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ————— section header pattern ————— */
+
+/* Kicker above the title, note to the right on wide screens, hairline under
+   the whole head. Same pattern on every page. */
+.sect-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  column-gap: clamp(1rem, 4vw, 3rem);
+  row-gap: 0.4rem;
+  margin: 0 0 clamp(1.6rem, 3vw, 2.4rem);
+  padding-bottom: clamp(0.7rem, 1.4vw, 1rem);
+  border-bottom: 1px solid var(--rule);
+}
+
+.sect-kicker {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+
+.sect-head .sect-title {
+  grid-column: 1;
+  margin: 0;
+}
+
+.sect-note {
+  grid-column: 2;
+  justify-self: end;
+  max-width: 30ch;
+  margin: 0;
+  font-family: var(--font-body);
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--ink-soft);
+}
+
+@media (max-width: 46rem) {
+  .sect-head {
+    grid-template-columns: 1fr;
+  }
+
+  .sect-note {
+    grid-column: 1;
+    justify-self: start;
+    max-width: 52ch;
+    margin-top: 0.35rem;
+  }
 }
 
 /* ————— links ————— */
@@ -219,11 +321,11 @@ a:hover {
   text-decoration-color: var(--ink);
 }
 
-.wordmark-site:hover,
-.site-nav a:hover {
+.site-nav a:hover:not([aria-current="page"]) {
   text-decoration: underline;
   text-decoration-color: var(--orange);
-  text-decoration-thickness: 3px;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
 }
 
 ::placeholder {
@@ -233,9 +335,11 @@ a:hover {
 
 /* ————— focus ————— */
 
+/* Every interactive element gets the same ring: 2px of signal orange, held
+   3px off the element, in both themes. */
 :focus-visible {
-  outline: 2px solid var(--ink);
-  outline-offset: 2px;
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
 }
 
 /* ————— layout primitives ————— */
@@ -245,9 +349,11 @@ main {
   position: relative;
 }
 
-.wrap {
+/* The container: --measure wide, --pad at the sides. */
+.wrap,
+.measure {
   width: 100%;
-  max-width: 78rem;
+  max-width: var(--measure);
   margin-inline: auto;
   padding-inline: var(--pad);
 }
@@ -260,8 +366,12 @@ main {
   margin-bottom: 0.25em;
 }
 
+/* Section rhythm: clamp(4rem, 9vw, 8rem) between sections, each one opened
+   by a 1px rule that spans the container. */
 .block {
-  margin-top: clamp(2.5rem, 6vw, 4rem);
+  margin-top: clamp(4rem, 9vw, 8rem);
+  padding-top: clamp(1.25rem, 2.6vw, 2rem);
+  border-top: 1px solid var(--rule);
 }
 
 .block-head {
@@ -288,7 +398,8 @@ main {
   color: var(--ink);
   background: var(--bone);
   border: 1px solid var(--rule-strong);
-  border-radius: 999px;
+  /* Hairline chrome, never a pill. */
+  border-radius: 0;
   padding: 0.75em 1.25em;
   text-decoration: none;
   cursor: pointer;
@@ -365,7 +476,7 @@ main {
   position: absolute;
   inset-block: 0;
   left: 50%;
-  width: min(78rem, 100%);
+  width: min(var(--measure), 100%);
   transform: translateX(-50%);
   --d: linear-gradient(var(--rule-strong) 50%, transparent 0);
   background:
@@ -737,7 +848,8 @@ pre.astro-code {
 #writing,
 #work,
 #talk {
-  scroll-margin-top: 1rem;
+  /* Clear the sticky header when an in-page anchor jumps. */
+  scroll-margin-top: 5rem;
 }
 
 /* ————— page transitions ————— */
@@ -875,9 +987,9 @@ html:active-view-transition-type(page) {
 
 /* A hop between origins cannot share a page transition, so Base.astro
    plays it in halves (kept for the portal hop): the page being left fades
-   everything but "malipetek"; the page arriving holds the same parts hidden
-   until its first frame, then brings them in. "/lab" draws back into the
-   mark on the way out of the lab and out of it on the way in. */
+   everything but the wordmark; the page arriving holds the same parts hidden
+   until its first frame, then brings them in. The .wordmark-site hooks stay
+   for the portal's own brand suffix, which client-portal.css still draws. */
 html[data-hop='leave'] :is(main, .site-foot, .site-nav, .site-tools) {
   animation: calc(150ms * var(--vt-slow)) ease-in both page-out;
 }

@@ -1,7 +1,7 @@
 ---
 import Base from "../layouts/Base.astro";
 import Home from "../components/Home.astro";
-import Lab from "../components/Lab.astro";
+import Front from "../components/Front.astro";
 import { siteT } from "../lib/site.js";
 import { LOCALES, SOURCE_LOCALE } from "../lib/locales.js";
 import { isLabRequest } from "../lib/siteHosts";
@@ -18,11 +18,11 @@ const t = siteT(SOURCE_LOCALE);
   lab ? (
     <Base
       site="lab"
-      title="M. Ali Petek's lab"
-      description="What agents learned on real jobs, DeepSeek Harness plugins, writing and work, from M. Ali Petek's lab."
+      title="M. Ali Petek — agentic developer"
+      description="DeepSeek Harness plugins, a knowledgebase my agents write, client sites built by agents, and the products I ship. The work of M. Ali Petek, agentic developer."
       current="/"
     >
-      <Lab />
+      <Front />
     </Base>
   ) : (
     <Base
