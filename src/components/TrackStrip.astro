@@ -2,7 +2,7 @@
 /*
  * The track strip: one lane of the river, thin, as an index page's head
  * graphic. The geometry comes from buildStrip in src/lib/river.ts — the same
- * axis the homepage's river uses (2017 at the source, now at the mouth), the
+ * falloff the homepage's river uses, cut to the track's own life (first item to now), the
  * same density falloff — so each index page opens with a cut of the same
  * water the homepage shows whole.
  *
@@ -46,7 +46,7 @@ const fmt = (t: number) =>
 /* The caption says what the strip draws. Client work is a current, not a
    set of dated items: its line is the running chapters. */
 const caption = dated.length
-  ? `${items.length} ${unit} · first ${fmt(dated[0].at)} · latest ${fmt(dated.at(-1)!.at)} · 2017 → now`
+  ? `${items.length} ${unit} · first ${fmt(dated[0].at)} · latest ${fmt(dated.at(-1)!.at)}`
   : jobs.length
     ? `${jobs.length} ${unit} · 2017 → now · the current swells where several ran at once`
     : `${unit} · nothing dated yet — the line stays flat until the work starts`;

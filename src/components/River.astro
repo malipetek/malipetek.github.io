@@ -160,6 +160,7 @@ const laneHref = (href: string, external?: boolean) =>
             class={`lane-tag lane-tag--${l.id}`}
             href={l.href}
             style={`top:${(l.cy / SCENE_H) * 100}%`}
+            data-cy={l.cy}
             {...laneHref(l.href, l.external)}
           >
             <span class="track-name lane-tag-name">
@@ -243,7 +244,12 @@ const laneHref = (href: string, external?: boolean) =>
      the first paint, so a page transition's first frame is already there. */
   (() => {
     const s = document.querySelector('[data-river-scroll]');
-    if (s) s.scrollLeft = s.scrollWidth;
+    if (!s) return;
+    // A narrow stage has no room for labels past the mouth: park "now" at
+    // the right edge instead, and let the labels ride over the lanes.
+    const w = s.querySelector('[data-now-x]');
+    const nowX = w ? Number(w.getAttribute('data-now-x')) : NaN;
+    s.scrollLeft = s.clientWidth < 720 && nowX ? nowX - s.clientWidth + 48 : s.scrollWidth;
   })();
 </script>
 
@@ -324,7 +330,18 @@ const laneHref = (href: string, external?: boolean) =>
     const dock = () => {
       const edge = stage.clientWidth;
       const mouth = X_NOW - scroller.scrollLeft;
+      const narrow = edge < 720;
+      stage.classList.toggle('is-narrow', narrow);
       for (const tag of tags) {
+        if (narrow) {
+          // The narrow port scrolls vertically too: follow the lane's own y.
+          const y = Number(tag.dataset.cy) - scroller.scrollTop;
+          tag.style.top = `${y}px`;
+          tag.style.visibility = y < 8 || y > scroller.clientHeight - 8 ? 'hidden' : '';
+          tag.style.left = '10px';
+          tag.style.right = 'auto';
+          continue;
+        }
         const free = edge - tag.offsetWidth - 10;
         tag.style.left = `${Math.max(10, Math.min(free, mouth + 12))}px`;
         tag.style.right = 'auto';
@@ -724,6 +741,13 @@ const laneHref = (href: string, external?: boolean) =>
     transition:
       background var(--dur) var(--ease),
       color var(--dur) var(--ease);
+  }
+
+  /* On a narrow stage the tags ride over the lanes' left edge, smaller. */
+  :global(.is-narrow) .lane-tag {
+    padding: 0.2rem 0.4rem 0.2rem 0.5rem;
+    font-size: 9.5px;
+    letter-spacing: 0.08em;
   }
 
   .lane-tag--plugins { --lane: var(--lane-plugins); }

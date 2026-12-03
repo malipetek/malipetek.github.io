@@ -288,6 +288,7 @@ export interface StripGeom {
   /** Career spans behind the water, for the work record's strip. */
   spans: { x: number; w: number; own?: boolean }[];
   nowX: number;
+  from: number;
 }
 
 export function buildStrip(
@@ -300,14 +301,19 @@ export function buildStrip(
   const marginR = 26; // clear water right of the mouth
   const plotW = STRIP_W - marginR;
   const starts = items.map((i) => i.at).concat(jobs.map((j) => j.from));
-  const t0 = Math.min(Date.UTC(2017, 0, 1), ...starts);
+  // A track's strip spans that track's own life, not the whole river: the KB
+  // is weeks old, and on a 2017 axis all of it would sit in one pixel.
+  // Career strips (/experience) keep the full run.
+  const own = items.filter((i) => i.lane === lane.id).map((i) => i.at);
+  const first = own.length && lane.id !== 'clients' ? Math.min(...own) : Math.min(Date.UTC(2017, 0, 1), ...starts);
+  const t0 = own.length && lane.id !== 'clients' ? first - Math.max(14 * DAY, (now - first) * 0.08) : first;
   const t1 = now;
   const span = t1 - t0;
   const x = (t: number) => Math.max(0, Math.min(plotW, ((t - t0) / span) * plotW));
 
   /* The band: the same density falloff as the big river, drawn thin. */
   const cy = Math.round(height * 0.42);
-  const step = Math.max(7 * DAY, span / 240);
+  const step = Math.max(DAY / 2, span / 240);
   const samples: number[] = [];
   for (let t = t0; t < t1; t += step) samples.push(t);
   samples.push(t1);
@@ -315,7 +321,7 @@ export function buildStrip(
   const overlap = (t: number) => jobs.filter((j) => j.from <= t && t < j.to).length;
   const half = (t: number): number => {
     if (lane.id === 'clients') return Math.min(13, 2.5 + 2.6 * overlap(t));
-    const sigma = lane.sigmaDays * DAY;
+    const sigma = Math.min(lane.sigmaDays * DAY, span / 30);
     let w = 0;
     for (const i of items) {
       if (i.lane !== lane.id) continue;
@@ -346,10 +352,22 @@ export function buildStrip(
     else marks.push({ x: px, items: [item] });
   }
 
-  /* One tick per year, t0's own year included at the source. */
+  /* Year ticks on a long strip; month ticks when the track is under three years old. */
   const ticks: { x: number; yy: string }[] = [];
-  for (let y = new Date(t0).getUTCFullYear(); y <= new Date(t1).getUTCFullYear(); y++) {
-    ticks.push({ x: x(Date.UTC(y, 0, 1)), yy: String(y).slice(2) });
+  if (span > 3 * 365 * DAY) {
+    for (let y = new Date(t0).getUTCFullYear(); y <= new Date(t1).getUTCFullYear(); y++) {
+      ticks.push({ x: x(Date.UTC(y, 0, 1)), yy: String(y).slice(2) });
+    }
+  } else {
+    const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+    const d0 = new Date(t0);
+    const months = Math.ceil(span / (30 * DAY));
+    const every = months > 18 ? 3 : months > 9 ? 2 : 1;
+    for (let y = d0.getUTCFullYear(), m = d0.getUTCMonth() + 1; Date.UTC(y, m, 1) <= t1; m++) {
+      if (m > 11) { m = 0; y++; }
+      if (m % every) continue;
+      ticks.push({ x: x(Date.UTC(y, m, 1)), yy: m === 0 ? String(y) : MON[m] });
+    }
   }
 
   const spans = jobs.map((j) => ({
@@ -358,5 +376,5 @@ export function buildStrip(
     own: j.name === 'PTech Solutions',
   }));
 
-  return { width: STRIP_W, height, fill, ridge: line(ridge), marks, ticks, spans, nowX: x(t1) };
+  return { width: STRIP_W, height, fill, ridge: line(ridge), marks, ticks, spans, nowX: x(t1), from: t0 };
 }
