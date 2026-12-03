@@ -28,7 +28,7 @@
   font-weight: 500;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: var(--ink-soft);
+  /* The ink itself comes from river.css: the head names this page's lane. */
 }
 
 .sect-head.kb-pagehead .sect-title {

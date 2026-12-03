@@ -1,7 +1,9 @@
 ---
 import Base from '../../layouts/Base.astro';
 import Cover from '../../components/Cover.astro';
+import TrackStrip from '../../components/TrackStrip.astro';
 import { getCollection } from 'astro:content';
+import { LANES, type RiverItem } from '../../lib/river';
 
 // The editor's `order` first, then the year.
 const projects = (await getCollection('projects')).sort(
@@ -21,6 +23,24 @@ const STATUS = {
   archived: 'Archived',
   wip: 'Work in progress',
 };
+
+/* This track's marks on the strip: a year is the only date a project
+   carries, so each product sits at midsummer of its year. */
+const stripItems: RiverItem[] = projects.flatMap((p) => {
+  if (!p.data.year) return [];
+  return [
+    {
+      id: `project-${p.id}`,
+      lane: 'products',
+      at: Date.UTC(p.data.year, 5, 15),
+      title: p.data.title,
+      href: `/projects/${p.id}`,
+      kind: `${KIND[p.data.kind] ?? p.data.kind} · ${STATUS[p.data.status]}`,
+      blurb: p.data.tagline ?? '',
+      iso: String(p.data.year),
+    },
+  ];
+});
 ---
 
 <Base
@@ -29,11 +49,13 @@ const STATUS = {
   description="Apps, games and tools built over the years: what they are, what state they are in, and where to use them."
   current="/projects"
 >
-  <header class="sect-head">
+  <header class="sect-head lane-head" style="--lane:var(--lane-products)">
     <p class="sect-kicker">04 / Products</p>
     <h1 class="sect-title page-title">Products</h1>
     <p class="sect-note">Apps, games and tools I made and still run.</p>
   </header>
+
+  <TrackStrip lane={LANES.find((l) => l.id === 'products')!} items={stripItems} unit="products" />
 
   {
     projects.length > 0 ? (

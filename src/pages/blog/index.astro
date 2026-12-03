@@ -1,9 +1,23 @@
 ---
 import Base from '../../layouts/Base.astro';
 import Cover from '../../components/Cover.astro';
+import TrackStrip from '../../components/TrackStrip.astro';
 import { getPosts, fmtDate, readMinutes } from '../../lib/posts.js';
+import { LANES, type RiverItem } from '../../lib/river';
 
 const posts = await getPosts();
+
+/* This track's marks on the strip: every published post at its real date. */
+const stripItems: RiverItem[] = posts.map((p) => ({
+  id: `post-${p.id}`,
+  lane: 'writing',
+  at: p.data.date.getTime(),
+  title: p.data.title,
+  href: `/blog/${p.id}`,
+  kind: `post · ${p.data.category}`,
+  blurb: '',
+  iso: fmtDate(p.data.date),
+}));
 ---
 
 <Base
@@ -12,11 +26,13 @@ const posts = await getPosts();
   description="Fixes and notes from real work: what broke, what I tried, and what actually fixed it."
   current="/blog"
 >
-  <header class="sect-head">
+  <header class="sect-head lane-head" style="--lane:var(--lane-writing)">
     <p class="sect-kicker">05 / Writing</p>
     <h1 class="sect-title page-title">Writing</h1>
     <p class="sect-note">Problems I hit myself, newest first.</p>
   </header>
+
+  <TrackStrip lane={LANES.find((l) => l.id === 'writing')!} items={stripItems} unit="posts" />
 
   {
     posts.length > 0 ? (

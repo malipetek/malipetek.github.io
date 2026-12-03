@@ -43,6 +43,24 @@ interface PkgJson {
   };
 }
 
+/**
+ * The day each package first appeared in the repo (first commit touching
+ * `packages/<slug>`), baked in so the front page's timeline never needs git.
+ * When a package ships, add its day here.
+ */
+export const PLUGIN_BORN: Record<string, string> = {
+  'dsh-action-cards': '2026-10-10',
+  'dsh-admin': '2026-10-12',
+  'dsh-ai-workspace': '2026-10-10',
+  'dsh-external-agents': '2026-11-05',
+  'dsh-file-editor': '2026-10-27',
+  'dsh-git-graph': '2026-10-27',
+  'dsh-projects-manager': '2026-10-10',
+  'dsh-projects-panel': '2026-10-10',
+  'dsh-recall': '2026-11-25',
+  'admin-ui': '2026-10-27',
+};
+
 /** The plugins in the order they read best, not alphabetical order. */
 const ORDER = [
   'dsh-projects-panel',

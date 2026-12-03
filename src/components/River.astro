@@ -1,0 +1,951 @@
+---
+/*
+ * THE RIVER: every track on one timeline, full-bleed.
+ *
+ * One horizontal current runs from 2017 (the source, left) to today (the
+ * mouth, right, where the page opens). Five lanes flow side by side —
+ * plugins, knowledgebase, client work, products, writing — each a band that
+ * swells where the work was dense. Every mark is a real thing at its real
+ * date, and each mark carries the same seeded cover its grid prints, so the
+ * art on the river is the art on the shelf: hover or focus a mark and its
+ * plate is read out in the specimen bar below the stage. Career chapters
+ * sit behind the water as bands.
+ *
+ * The lane labels ride with their lanes (the known flaw of the first river:
+ * a legend pinned far off the stage): each tag sits at its lane's own height
+ * and hugs the mouth, docking to the stage edge only when its lane has
+ * panned out of sight — always readable, always attached.
+ *
+ * The geometry is pure and shared (src/lib/river.ts): the same numbers drive
+ * the SVG streams, the marks and the minimap, so they can never disagree.
+ * Pan by wheel, drag or arrow keys; on a phone the world pans natively.
+ */
+import Cover from './Cover.astro';
+import '../styles/river.css';
+import {
+  buildRiver,
+  LANES,
+  SCENE_H,
+  type RiverItem,
+  type RiverJob,
+} from '../lib/river';
+
+interface Props {
+  /** Every dated piece of work; each should carry its cover seed. */
+  items: RiverItem[];
+  /** The career chapters, from src/lib/experience.js. */
+  jobs: RiverJob[];
+}
+
+const { items, jobs } = Astro.props;
+const G = buildRiver(items, jobs);
+
+/* The specimen bar opens on the freshest mark: real content at load, with
+   no script, and the plate swaps as marks are hovered. */
+const newest = [...items].sort((a, b) => b.at - a.at)[0] ?? null;
+
+const laneHref = (href: string, external?: boolean) =>
+  external ? { href, rel: 'noreferrer' } : { href };
+---
+
+<section class="river" data-river aria-labelledby="river-title">
+  <header class="river-head">
+    <p class="river-kicker">The whole run</p>
+    <h2 class="river-title" id="river-title">2017 → now, on one current.</h2>
+    <p class="river-sub">
+      Every plugin, entry, product and post at its real date, the chapters
+      behind the water. Hover a mark — its cover rises in the specimen bar;
+      wheel, drag or ← → to sail upstream.
+    </p>
+  </header>
+
+  <div class="river-stage" data-river-stage>
+    <div
+      class="river-scroll"
+      data-river-scroll
+      tabindex="0"
+      role="region"
+      aria-label="Timeline of the work, 2017 to today. Scrolls horizontally; arrow keys pan it."
+    >
+      <div
+        class="river-world"
+        data-river-world
+        data-now-x={G.xNow}
+        style={`width:${G.width}px;height:${G.height}px`}
+      >
+        <svg
+          class="river-svg"
+          width={G.width}
+          height={G.height}
+          viewBox={`0 0 ${G.width} ${G.height}`}
+          aria-hidden="true"
+        >
+          {
+            G.bands.map((b) => (
+              <rect class:list={['band', b.own && 'band--own']} x={b.x} y={0} width={b.w} height={G.height} />
+            ))
+          }
+          {G.ticks.map((t) => (
+            <line class="yr-line" x1={t.x} y1={0} x2={t.x} y2={G.height} />
+          ))}
+          {G.lanes.map((l) => (
+            <path class={`fill fill--${l.def.id}`} d={l.fill} />
+          ))}
+          {G.lanes.map((l) => (
+            <path class={`ridge ridge--${l.def.id}`} d={l.ridge} />
+          ))}
+          <line class="now-line" x1={G.xNow} y1={0} x2={G.xNow} y2={G.height} />
+        </svg>
+
+        {
+          G.ticks.map((t) => (
+            <span class="yr" aria-hidden="true" style={`left:${t.x}px`}>
+              {t.year}
+            </span>
+          ))
+        }
+        {
+          G.bands.map((b) =>
+            b.href ? (
+              <a class:list={['band-tag', b.own && 'band-tag--own']} href={b.href} style={`left:${b.x + 8}px`}>
+                {b.name} · {b.years}
+              </a>
+            ) : (
+              <span class:list={['band-tag', b.own && 'band-tag--own']} style={`left:${b.x + 8}px`}>
+                {b.name} · {b.years}
+              </span>
+            ),
+          )
+        }
+
+        {
+          G.marks.map((m) => (
+            <a
+              class:list={['mark', `mark--${m.item.lane}`, m.labelled && `mark--lbl-${m.side}`]}
+              href={m.item.href}
+              style={`left:${m.x}px;top:${m.y}px`}
+              data-kind={m.item.kind}
+              data-title={m.item.title}
+              data-when={m.item.iso}
+              data-blurb={m.item.blurb}
+              {...(m.item.external ? { rel: 'noreferrer' } : {})}
+              title={`${m.item.title} — ${m.item.iso}`}
+              aria-label={`${m.item.title}, ${m.item.iso}, ${m.item.kind}`}
+            >
+              <i class="mark-dot" aria-hidden="true" />
+              {m.item.cover && (
+                <span class="mark-art" hidden aria-hidden="true">
+                  <Cover {...m.item.cover} />
+                </span>
+              )}
+              {m.labelled && (
+                <span class="mark-label" aria-hidden="true">
+                  {m.item.title}
+                </span>
+              )}
+            </a>
+          ))
+        }
+
+        <span class="now-tag" aria-hidden="true" style={`left:${G.xNow}px`}>
+          now
+        </span>
+      </div>
+    </div>
+
+    <nav class="river-lanes" aria-label="The five tracks">
+      {
+        LANES.map((l) => (
+          <a
+            class={`lane-tag lane-tag--${l.id}`}
+            href={l.href}
+            style={`top:${(l.cy / SCENE_H) * 100}%`}
+            {...laneHref(l.href, l.external)}
+          >
+            <span class="track-name lane-tag-name">
+              {l.label}
+              {l.external && <span aria-hidden="true"> ↗</span>}
+            </span>
+          </a>
+        ))
+      }
+    </nav>
+  </div>
+
+  <div class="river-hud">
+    <p class="river-specimen" data-specimen>
+      <span class="spec-art" data-spec-art>
+        {newest?.cover && <Cover {...newest.cover} />}
+      </span>
+      <span class="spec-body">
+        <span class="spec-kind" data-spec-kind>
+          {newest ? `latest · ${newest.kind}` : 'the river'}
+        </span>
+        {
+          newest ? (
+            <a class="spec-title" data-spec-title href={newest.href}>
+              {newest.title}
+            </a>
+          ) : (
+            <span class="spec-title" data-spec-title>
+              Hover any mark to read it.
+            </span>
+          )
+        }
+        <span class="spec-meta" data-spec-meta>
+          {newest ? [newest.iso, newest.blurb].filter(Boolean).join(' · ') : ''}
+        </span>
+      </span>
+    </p>
+
+    <button class="river-now" type="button" data-river-now style="visibility:hidden">
+      → now
+    </button>
+
+    <div
+      class="river-mini"
+      data-minimap
+      tabindex="0"
+      role="scrollbar"
+      aria-label="Whole timeline: drag or use arrow keys to scrub"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={100}
+      aria-orientation="horizontal"
+    >
+      {
+        G.bands.map((b) => (
+          <i class="mm-band" aria-hidden="true" style={`left:${(b.x / G.width) * 100}%;width:${(b.w / G.width) * 100}%`} />
+        ))
+      }
+      {
+        G.marks.map((m) => {
+          const cy = LANES.find((l) => l.id === m.item.lane)!.cy;
+          return (
+            <i
+              class={`mm-tick mm-tick--${m.item.lane}`}
+              aria-hidden="true"
+              style={`left:${(m.x / G.width) * 100}%;top:${(cy / SCENE_H) * 100}%`}
+            />
+          );
+        })
+      }
+      <i class="mm-now" aria-hidden="true" style={`left:${(G.xNow / G.width) * 100}%`} />
+      <i class="mm-view" data-mm-view aria-hidden="true" />
+    </div>
+
+    <p class="river-hint" aria-hidden="true">wheel · drag · ← →</p>
+  </div>
+</section>
+
+<script is:inline>
+  /* The page opens at the mouth: park the scroll port on the present before
+     the first paint, so a page transition's first frame is already there. */
+  (() => {
+    const s = document.querySelector('[data-river-scroll]');
+    if (s) s.scrollLeft = s.scrollWidth;
+  })();
+</script>
+
+<script>
+  const scroller = document.querySelector<HTMLElement>('[data-river-scroll]');
+  const stage = document.querySelector<HTMLElement>('[data-river-stage]');
+  const river = document.querySelector<HTMLElement>('[data-river]');
+  const world = document.querySelector<HTMLElement>('[data-river-world]');
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  if (scroller && river && world && stage) {
+    /* ————— pan: wheel, drag, keys (the focused port scrolls itself) ————— */
+
+    // Vertical wheel sails upstream (down = back in time); at the far bank
+    // the gesture falls through to the page.
+    river.addEventListener(
+      'wheel',
+      (e) => {
+        const unit = e.deltaMode === 1 ? 16 : 1;
+        const dx = (e.deltaX - e.deltaY) * unit;
+        if (!dx) return;
+        const max = scroller.scrollWidth - scroller.clientWidth;
+        const at = scroller.scrollLeft;
+        if ((dx > 0 && at >= max - 1) || (dx < 0 && at <= 0)) return;
+        e.preventDefault();
+        scroller.scrollLeft = at + dx;
+      },
+      { passive: false },
+    );
+
+    let drag: { x: number; left: number; moved: number } | null = null;
+    let suppress = false;
+    scroller.addEventListener('pointerdown', (e) => {
+      drag = { x: e.clientX, left: scroller.scrollLeft, moved: 0 };
+    });
+    scroller.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const dx = e.clientX - drag.x;
+      drag.moved = Math.max(drag.moved, Math.abs(dx));
+      if (drag.moved > 5) {
+        scroller.classList.add('is-drag');
+        if (!scroller.hasPointerCapture(e.pointerId)) {
+          try {
+            scroller.setPointerCapture(e.pointerId);
+          } catch {}
+        }
+      }
+      if (drag.moved > 5) scroller.scrollLeft = drag.left - dx;
+    });
+    const endDrag = () => {
+      if (drag && drag.moved > 5) suppress = true;
+      drag = null;
+      scroller.classList.remove('is-drag');
+    };
+    scroller.addEventListener('pointerup', endDrag);
+    scroller.addEventListener('pointercancel', endDrag);
+    scroller.addEventListener(
+      'click',
+      (e) => {
+        if (suppress) {
+          e.preventDefault();
+          e.stopPropagation();
+          suppress = false;
+        }
+      },
+      true,
+    );
+
+    /* ————— the lane labels ride with their lanes ————— */
+
+    /* Each tag sits at its lane's own height. Horizontally it hugs the mouth
+       (just past the now line, where its lane ends) and docks to the stage
+       edge when the mouth pans out of sight — never a legend marooned off
+       stage. Server-rendered default: docked right, so no-script still
+       reads. */
+    const X_NOW = world.dataset.nowX ? Number(world.dataset.nowX) : 0;
+    const tags = [...stage.querySelectorAll<HTMLElement>('.lane-tag')];
+    const dock = () => {
+      const edge = stage.clientWidth;
+      const mouth = X_NOW - scroller.scrollLeft;
+      for (const tag of tags) {
+        const free = edge - tag.offsetWidth - 10;
+        tag.style.left = `${Math.max(10, Math.min(free, mouth + 12))}px`;
+        tag.style.right = 'auto';
+      }
+    };
+
+    /* ————— the specimen bar: a mark's cover, title and date ————— */
+
+    const specKind = document.querySelector<HTMLElement>('[data-spec-kind]');
+    const specTitle = document.querySelector<HTMLAnchorElement>('[data-spec-title]');
+    const specMeta = document.querySelector<HTMLElement>('[data-spec-meta]');
+    const specArt = document.querySelector<HTMLElement>('[data-spec-art]');
+    const specHome = {
+      kind: specKind?.textContent ?? '',
+      title: specTitle?.textContent ?? '',
+      href: specTitle?.getAttribute('href') ?? '',
+      meta: specMeta?.textContent ?? '',
+      art: specArt?.innerHTML ?? '',
+    };
+
+    const readMark = (mark: Element | null) => {
+      if (!specKind || !specTitle || !specMeta || !specArt) return;
+      if (!mark) {
+        specKind.textContent = specHome.kind;
+        specTitle.textContent = specHome.title;
+        specTitle.setAttribute('href', specHome.href);
+        specMeta.textContent = specHome.meta;
+        specArt.innerHTML = specHome.art;
+        return;
+      }
+      const d = (mark as HTMLElement).dataset;
+      specKind.textContent = d.kind ?? '';
+      specTitle.textContent = d.title ?? mark.getAttribute('title') ?? '';
+      specTitle.setAttribute('href', mark.getAttribute('href') ?? '#');
+      specMeta.textContent = [d.when, d.blurb].filter(Boolean).join(' · ');
+      /* The plate travels with the mark: the same seeded cover the grids
+         print, moved into the bar so the art matches the shelf. */
+      const art = mark.querySelector('.cover-art');
+      if (art) specArt.replaceChildren(art.cloneNode(true));
+      else specArt.innerHTML = specHome.art;
+    };
+
+    world.addEventListener('mouseover', (e) => {
+      const mark = (e.target as HTMLElement).closest?.('.mark');
+      if (mark) readMark(mark);
+    });
+    world.addEventListener('mouseout', (e) => {
+      const from = (e.target as HTMLElement).closest?.('.mark');
+      const to = (e.relatedTarget as HTMLElement | null)?.closest?.('.mark');
+      if (from && !to) readMark(null);
+    });
+    world.addEventListener('focusin', (e) => {
+      const mark = (e.target as HTMLElement).closest?.('.mark');
+      if (mark) readMark(mark);
+    });
+    world.addEventListener('focusout', (e) => {
+      const to = (e.relatedTarget as HTMLElement | null)?.closest?.('.mark');
+      if (!to) readMark(null);
+    });
+
+    /* ————— the minimap, the now chip, the labels' docking ————— */
+
+    const mini = document.querySelector<HTMLElement>('[data-minimap]');
+    const view = document.querySelector<HTMLElement>('[data-mm-view]');
+    const nowBtn = document.querySelector<HTMLButtonElement>('[data-river-now]');
+    const atEnd = () => scroller.scrollLeft >= scroller.scrollWidth - scroller.clientWidth - 8;
+
+    const sync = () => {
+      if (mini && view) {
+        const max = scroller.scrollWidth - scroller.clientWidth;
+        const w = scroller.clientWidth / scroller.scrollWidth;
+        const p = max > 0 ? scroller.scrollLeft / max : 0;
+        view.style.width = `${w * 100}%`;
+        view.style.left = `${p * (1 - w) * 100}%`;
+        mini.setAttribute('aria-valuenow', String(Math.round(p * 100)));
+      }
+      /* Visibility, not display: the button's HUD column keeps its width
+         while the mouth is already in view, so the bar never reflows. */
+      if (nowBtn) nowBtn.style.visibility = atEnd() ? 'hidden' : 'visible';
+      dock();
+    };
+    scroller.addEventListener('scroll', sync, { passive: true });
+    new ResizeObserver(sync).observe(scroller);
+    new ResizeObserver(sync).observe(stage);
+    sync();
+
+    if (mini) {
+      let scrubbing = false;
+      const scrubTo = (e: PointerEvent) => {
+        const box = mini.getBoundingClientRect();
+        const frac = Math.max(0, Math.min(1, (e.clientX - box.left) / box.width));
+        scroller.scrollLeft = frac * scroller.scrollWidth - scroller.clientWidth / 2;
+      };
+      mini.addEventListener('pointerdown', (e) => {
+        scrubbing = true;
+        mini.setPointerCapture(e.pointerId);
+        scrubTo(e);
+      });
+      mini.addEventListener('pointermove', (e) => {
+        if (scrubbing) scrubTo(e);
+      });
+      mini.addEventListener('pointerup', () => (scrubbing = false));
+      mini.addEventListener('pointercancel', () => (scrubbing = false));
+      mini.addEventListener('keydown', (e) => {
+        const jump = scroller.clientWidth * 0.7;
+        if (e.key === 'ArrowLeft') scroller.scrollLeft -= jump;
+        else if (e.key === 'ArrowRight') scroller.scrollLeft += jump;
+        else if (e.key === 'Home') scroller.scrollLeft = 0;
+        else if (e.key === 'End') scroller.scrollLeft = scroller.scrollWidth;
+        else return;
+        e.preventDefault();
+      });
+    }
+
+    nowBtn?.addEventListener('click', () => {
+      scroller.scrollTo({
+        left: scroller.scrollWidth,
+        behavior: reduced ? 'auto' : 'smooth',
+      });
+    });
+  }
+</script>
+
+<style>
+  /* ————— the river, full-bleed ————— */
+
+  .river {
+    position: relative;
+    width: 100vw;
+    margin-left: calc(50% - 50vw);
+    margin-top: clamp(3rem, 7vw, 5rem);
+    border-block: 1px solid var(--rule);
+  }
+
+  .river-head {
+    max-width: var(--measure);
+    margin-inline: auto;
+    padding: clamp(1.4rem, 3vw, 2.2rem) var(--pad) clamp(1rem, 2.2vw, 1.4rem);
+  }
+
+  .river-kicker {
+    margin: 0 0 0.8rem;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--ink-soft);
+  }
+
+  .river-kicker::after {
+    content: '';
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-left: 0.55rem;
+    vertical-align: 0.12em;
+    background: var(--orange);
+  }
+
+  .river-title {
+    margin: 0 0 0.4rem;
+    font-size: clamp(1.7rem, 3.4vw, 2.6rem);
+    font-weight: 620;
+    line-height: 1;
+    letter-spacing: -0.026em;
+  }
+
+  .river-sub {
+    max-width: 62ch;
+    margin: 0;
+    font-family: var(--font-body);
+    font-size: clamp(0.9rem, 1.2vw, 1.02rem);
+    line-height: 1.5;
+    color: var(--ink-soft);
+  }
+
+  /* ————— the stage ————— */
+
+  .river-stage {
+    position: relative;
+  }
+
+  .river-scroll {
+    height: 500px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    overscroll-behavior-x: contain;
+    cursor: grab;
+  }
+
+  .river-scroll::-webkit-scrollbar {
+    display: none;
+  }
+
+  .river-scroll.is-drag {
+    cursor: grabbing;
+  }
+
+  .river-scroll:focus-visible {
+    outline-offset: -2px;
+  }
+
+  .river-world {
+    position: relative;
+  }
+
+  .river-svg {
+    position: absolute;
+    inset: 0;
+  }
+
+  /* Career chapters: faint shelves behind the water, labelled at the bed.
+     The own-company shelf stays a whisper — a warm block behind the lanes
+     would cancel their inks exactly where the newest work is densest. */
+  .band {
+    fill: color-mix(in srgb, var(--ink) 4%, transparent);
+  }
+
+  .band--own {
+    fill: color-mix(in srgb, var(--lane-plugins) 4%, transparent);
+  }
+
+  .band-tag {
+    position: absolute;
+    bottom: 10px;
+    max-width: 34ch;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    color: var(--ink-faint);
+    text-decoration: none;
+  }
+
+  a.band-tag:hover {
+    color: var(--ink);
+  }
+
+  .yr-line {
+    stroke: var(--rule);
+    stroke-width: 1;
+    stroke-dasharray: 2 5;
+  }
+
+  .yr {
+    position: absolute;
+    top: 8px;
+    translate: -1px 0;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: 0.1em;
+    color: var(--ink-faint);
+  }
+
+  /* The streams: the band is the lane ink watered down, the ridge a thin
+     current line. Client work runs dashed — it never stops. */
+  .fill--plugins { fill: color-mix(in srgb, var(--lane-plugins) 15%, transparent); }
+  .fill--kb { fill: color-mix(in srgb, var(--lane-kb) 14%, transparent); }
+  .fill--clients { fill: color-mix(in srgb, var(--lane-clients) 10%, transparent); }
+  .fill--products { fill: color-mix(in srgb, var(--lane-products) 15%, transparent); }
+  .fill--writing { fill: color-mix(in srgb, var(--lane-writing) 14%, transparent); }
+
+  .fill {
+    stroke-width: 1;
+  }
+  .fill--plugins { stroke: color-mix(in srgb, var(--lane-plugins) 42%, transparent); }
+  .fill--kb { stroke: color-mix(in srgb, var(--lane-kb) 42%, transparent); }
+  .fill--clients { stroke: color-mix(in srgb, var(--lane-clients) 32%, transparent); }
+  .fill--products { stroke: color-mix(in srgb, var(--lane-products) 42%, transparent); }
+  .fill--writing { stroke: color-mix(in srgb, var(--lane-writing) 42%, transparent); }
+
+  .ridge {
+    fill: none;
+    stroke-width: 1;
+  }
+  .ridge--plugins { stroke: color-mix(in srgb, var(--lane-plugins) 52%, transparent); }
+  .ridge--kb { stroke: color-mix(in srgb, var(--lane-kb) 50%, transparent); }
+  .ridge--clients {
+    stroke: color-mix(in srgb, var(--lane-clients) 46%, transparent);
+    stroke-dasharray: 4 7;
+  }
+  .ridge--products { stroke: color-mix(in srgb, var(--lane-products) 50%, transparent); }
+  .ridge--writing { stroke: color-mix(in srgb, var(--lane-writing) 50%, transparent); }
+
+  .now-line {
+    stroke: var(--orange);
+    stroke-width: 1.5;
+    stroke-dasharray: 1 5;
+  }
+
+  .now-tag {
+    position: absolute;
+    top: 30px;
+    translate: 10px 0;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--orange);
+  }
+
+  /* ————— the marks: a dot on the water, its cover riding under it ————— */
+
+  .mark {
+    position: absolute;
+    display: block;
+    text-decoration: none;
+    z-index: 2;
+  }
+
+  .mark-dot {
+    display: block;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    translate: -50% -50%;
+    box-shadow: 0 0 0 2px var(--bone);
+    transition: scale var(--dur) var(--ease);
+  }
+
+  .mark--plugins .mark-dot { background: var(--lane-plugins); }
+  .mark--kb .mark-dot { background: var(--lane-kb); }
+  .mark--clients .mark-dot { background: var(--lane-clients); }
+  .mark--products .mark-dot { background: var(--lane-products); }
+  .mark--writing .mark-dot { background: var(--lane-writing); }
+
+  .mark-label {
+    position: absolute;
+    top: -5px;
+    max-width: 200px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    letter-spacing: 0.01em;
+    color: var(--ink-soft);
+  }
+
+  .mark--lbl-r .mark-label { left: 13px; }
+  .mark--lbl-l .mark-label { right: 13px; }
+
+  /* The rest of the water stills while one mark is read. */
+  .river-world:hover .mark:not(:hover) .mark-dot,
+  .river-world:focus-within .mark:not(:focus-visible) .mark-dot {
+    opacity: 0.4;
+  }
+
+  .mark:hover .mark-dot,
+  .mark:focus-visible .mark-dot {
+    scale: 1.7;
+  }
+
+  .mark:hover .mark-label,
+  .mark:focus-visible .mark-label {
+    color: var(--ink);
+  }
+
+  .mark:focus-visible {
+    outline: none;
+  }
+  .mark:focus-visible .mark-dot {
+    outline: 2px solid var(--focus);
+    outline-offset: 3px;
+  }
+
+  /* ————— the lane labels, at their lanes ————— */
+
+  .river-lanes {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    pointer-events: none;
+  }
+
+  .lane-tag {
+    position: absolute;
+    right: 10px;
+    translate: 0 -50%;
+    display: block;
+    padding: 0.3rem 0.55rem 0.3rem 0.7rem;
+    border-left: 3px solid var(--lane);
+    background: color-mix(in srgb, var(--bone) 90%, transparent);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 500;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    color: var(--ink);
+    text-decoration: none;
+    pointer-events: auto;
+    transition:
+      background var(--dur) var(--ease),
+      color var(--dur) var(--ease);
+  }
+
+  .lane-tag--plugins { --lane: var(--lane-plugins); }
+  .lane-tag--kb { --lane: var(--lane-kb); }
+  .lane-tag--clients { --lane: var(--lane-clients); }
+  .lane-tag--products { --lane: var(--lane-products); }
+  .lane-tag--writing { --lane: var(--lane-writing); }
+
+  .lane-tag:hover,
+  .lane-tag:focus-visible {
+    background: var(--ink);
+    color: var(--bone);
+  }
+
+  /* ————— the hud: specimen plate, minimap, hint ————— */
+
+  .river-hud {
+    position: relative;
+    z-index: 3;
+    display: grid;
+    grid-template-columns: minmax(0, 1.25fr) auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: clamp(0.8rem, 2.4vw, 2rem);
+    max-width: var(--measure);
+    margin-inline: auto;
+    padding: 0.8rem var(--pad) 0.9rem;
+    border-top: 1px solid var(--rule);
+  }
+
+  .river-specimen {
+    display: grid;
+    grid-template-columns: 76px minmax(0, 1fr);
+    align-items: center;
+    gap: 0.9rem;
+    min-width: 0;
+    margin: 0;
+  }
+
+  /* The plate itself: a small print of the hovered mark's cover, framed
+     like every other plate on the site. */
+  .spec-art :global(.cover-art) {
+    width: 76px;
+  }
+
+  .spec-body {
+    display: grid;
+    gap: 0.12rem;
+    min-width: 0;
+  }
+
+  .spec-kind {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--ink-soft);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .spec-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-display);
+    font-size: 16px;
+    font-weight: 580;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+    text-decoration: none;
+  }
+
+  a.spec-title:hover {
+    text-decoration: underline;
+    text-decoration-color: var(--orange);
+    text-decoration-thickness: 2px;
+    text-underline-offset: 3px;
+  }
+
+  .spec-meta {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 0.02em;
+    color: var(--ink-soft);
+  }
+
+  .river-now {
+    padding: 0.32rem 0.7rem;
+    border: 1px solid var(--rule-strong);
+    background: var(--bone);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--ink);
+    cursor: pointer;
+    transition:
+      border-color var(--dur) var(--ease),
+      color var(--dur) var(--ease);
+  }
+
+  .river-now:hover {
+    border-color: var(--orange);
+    color: var(--orange);
+  }
+
+  /* The whole river on one strip: bands as washes, marks as ticks, the
+     viewport as a frame you can drag. */
+  .river-mini {
+    position: relative;
+    height: 34px;
+    min-width: 180px;
+    border: 1px solid var(--rule);
+    background: var(--bone);
+    cursor: ew-resize;
+  }
+
+  .mm-band {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: color-mix(in srgb, var(--ink) 5%, transparent);
+  }
+
+  .mm-tick {
+    position: absolute;
+    width: 2px;
+    height: 7px;
+    translate: -1px -50%;
+  }
+
+  .mm-tick--plugins { background: var(--lane-plugins); }
+  .mm-tick--kb { background: var(--lane-kb); }
+  .mm-tick--clients { background: var(--lane-clients); }
+  .mm-tick--products { background: var(--lane-products); }
+  .mm-tick--writing { background: var(--lane-writing); }
+
+  .mm-now {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background: var(--orange);
+  }
+
+  .mm-view {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    border: 1.5px solid var(--ink);
+    background: color-mix(in srgb, var(--ink) 8%, transparent);
+    pointer-events: none;
+  }
+
+  .river-mini:focus-visible {
+    outline-offset: 3px;
+  }
+
+  .river-hint {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-faint);
+    white-space: nowrap;
+  }
+
+  /* ————— small screens: the world pans natively, both banks ————— */
+
+  @media (max-width: 719px) {
+    .river-scroll {
+      height: 60vh;
+      max-height: 380px;
+      overflow: auto;
+      touch-action: pan-x pan-y;
+    }
+
+    .river-hud {
+      grid-template-columns: minmax(0, 1fr) minmax(120px, 34vw);
+      row-gap: 0.5rem;
+    }
+
+    .river-hint {
+      display: none;
+    }
+
+    .river-specimen {
+      grid-column: 1 / -1;
+      grid-template-columns: 64px minmax(0, 1fr);
+    }
+
+    .spec-art :global(.cover-art) {
+      width: 64px;
+    }
+
+    .river-now {
+      justify-self: start;
+    }
+
+    .river-mini {
+      grid-column: 2;
+      width: 100%;
+      min-width: 0;
+    }
+
+    .river-title {
+      max-width: 16ch;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .mark-dot,
+    .lane-tag,
+    .river-now {
+      transition: none;
+    }
+  }
+</style>

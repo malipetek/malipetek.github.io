@@ -1,0 +1,101 @@
+---
+/*
+ * The track strip: one lane of the river, thin, as an index page's head
+ * graphic. The geometry comes from buildStrip in src/lib/river.ts — the same
+ * axis the homepage's river uses (2017 at the source, now at the mouth), the
+ * same density falloff — so each index page opens with a cut of the same
+ * water the homepage shows whole.
+ *
+ * The dots are real items at their real dates; where several would sit on
+ * one another they merge into one dot that links to the newest of them and
+ * says how many it stands for. The caption under the strip carries the same
+ * facts as text (the SVG stays out of the accessibility tree; the grid below
+ * is where every item is reachable to everyone).
+ */
+import {
+  buildStrip,
+  type LaneDef,
+  type RiverItem,
+  type RiverJob,
+} from '../lib/river';
+import '../styles/river.css';
+
+interface Props {
+  /** The page's own lane: its ink, its density, its strip height. */
+  lane: LaneDef;
+  items: RiverItem[];
+  /** Career spans behind the water (the work record's strip). */
+  jobs?: RiverJob[];
+  /** The caption's counting word: "entries", "posts", "packages", "chapters". */
+  unit: string;
+}
+
+const { lane, items, jobs = [], unit } = Astro.props;
+const G = buildStrip(lane, items, jobs);
+const cy = Math.round(G.height * 0.42);
+
+const dated = items.filter((i) => i.at > 0).sort((a, b) => a.at - b.at);
+const fmt = (t: number) =>
+  new Date(t).toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+
+/* The caption says what the strip draws. Client work is a current, not a
+   set of dated items: its line is the running chapters. */
+const caption = dated.length
+  ? `${items.length} ${unit} · first ${fmt(dated[0].at)} · latest ${fmt(dated.at(-1)!.at)} · 2017 → now`
+  : jobs.length
+    ? `${jobs.length} ${unit} · 2017 → now · the current swells where several ran at once`
+    : `${unit} · nothing dated yet — the line stays flat until the work starts`;
+
+/** A merged dot links to its newest item and names every one it stands for. */
+const dotTitle = (m: { items: RiverItem[] }) =>
+  m.items.length > 1
+    ? `${m.items.length} here, newest: ${m.items.at(-1)!.title} (${m.items.at(-1)!.iso})`
+    : `${m.items[0].title} · ${m.items[0].iso}`;
+---
+
+<div class="track-strip" style={`--lane:var(--lane-${lane.id})`}>
+  <svg
+    class="track-strip-svg"
+    viewBox={`0 0 ${G.width} ${G.height}`}
+    style={`aspect-ratio:${G.width}/${G.height}`}
+    aria-hidden="true"
+    focusable="false"
+  >
+    {
+      G.spans.map((s) => (
+        <rect class:list={['ts-span', s.own && 'ts-span--own']} x={s.x} y={12} width={s.w} height={G.height - 34} />
+      ))
+    }
+    {G.ticks.map((t) => (
+      <line class="ts-tick" x1={t.x} y1={10} x2={t.x} y2={G.height - 17} />
+    ))}
+    <path class="ts-fill" d={G.fill} />
+    <path class:list={['ts-ridge', `ts-ridge--${lane.id}`]} d={G.ridge} />
+    <line class="ts-now" x1={G.nowX} y1={10} x2={G.nowX} y2={G.height - 17} />
+    {
+      G.marks.map((m) => {
+        const newest = m.items.at(-1)!;
+        return (
+          <a href={newest.href} tabindex="-1">
+            <title>{dotTitle(m)}</title>
+            <circle class="ts-dot" cx={m.x} cy={cy} r={m.items.length > 1 ? 3.4 : 2.6} />
+          </a>
+        );
+      })
+    }
+    <circle class="ts-bead" cx={G.nowX} cy={cy} r={2.6} />
+    {
+      G.ticks.map((t) => (
+        <text class="ts-yr" x={t.x} y={G.height - 4} text-anchor={t.x === 0 ? 'start' : 'middle'}>
+          {t.yy}
+        </text>
+      ))
+    }
+  </svg>
+  <p class="track-strip-cap">{caption}</p>
+</div>

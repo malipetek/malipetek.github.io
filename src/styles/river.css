@@ -1,0 +1,168 @@
+/* ————————————————————————————————————————————————
+   THE RIVER — five inks on one paper.
+
+   Lane colours are shared by the homepage's river and every index page's
+   track strip, so a lane reads as the same stream wherever it appears. They
+   are inks, not decals: each is the river branch's colour pulled toward the
+   site's ink so five lanes can sit on one sheet without turning rainbow —
+   except plugins, which keeps the signal orange, the one accent the covers
+   already spend everywhere.
+   ———————————————————————————————————————————————— */
+
+:root {
+  --lane-plugins: #ff5a1f;
+  --lane-kb: #0b6f6a;
+  --lane-clients: #5b4a8a;
+  --lane-products: #3f6b40;
+  --lane-writing: #35548c;
+}
+
+:root[data-theme='dark'] {
+  --lane-plugins: #ff7a45;
+  --lane-kb: #2ba89f;
+  --lane-clients: #8d7cc9;
+  --lane-products: #57a05e;
+  --lane-writing: #6b8fc9;
+}
+
+/* ————— the lane kicker: a page's track named in its ink ————— */
+
+/* An index page marks its own lane by setting --lane on its section head
+   (style="--lane:var(--lane-kb)"); the kicker sets in that ink and gains a
+   small square, like a colour plate's registration chip. The ink is pulled
+   toward the site's ink — a 11px label needs the contrast more than the
+   pure hue. */
+.lane-head .sect-kicker {
+  color: color-mix(in srgb, var(--lane) 72%, var(--ink));
+}
+
+.lane-head .sect-kicker::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 0.55rem;
+  vertical-align: 0.06em;
+  background: var(--lane);
+}
+
+/* ————— the track strip: this lane's density over time, as a head graphic ————— */
+
+/* A thin cut of the river: same axis (2017 → now) as the homepage's world,
+   rendered from src/lib/river.ts's buildStrip. The chart takes the whole row
+   — it is the point of the block — and the caption sits under it, set to the
+   right like a chart annotation. Decorative-but-real: the caption carries
+   the same facts as text, so the SVG itself stays out of the accessibility
+   tree. */
+.track-strip {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.4rem;
+  margin: 0 0 clamp(1.8rem, 4vw, 2.6rem);
+  padding-top: clamp(0.9rem, 2vw, 1.3rem);
+  border-bottom: 1px solid var(--rule);
+}
+
+.track-strip-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  color: var(--ink);
+}
+
+/* The watered-down band, the thin current line, the year axis. */
+.ts-fill {
+  fill: color-mix(in srgb, var(--lane) 16%, transparent);
+  stroke: color-mix(in srgb, var(--lane) 42%, transparent);
+  stroke-width: 1;
+}
+
+.ts-ridge {
+  fill: none;
+  stroke: color-mix(in srgb, var(--lane) 52%, transparent);
+  stroke-width: 1;
+}
+
+/* Client work never stops: the current runs dashed, as on the river. */
+.ts-ridge--clients {
+  stroke-dasharray: 4 7;
+}
+
+/* Career spans behind the water. Overlaps stack, so the years with several
+   chapters running at once read darker — that is the story of the strip. */
+.ts-span {
+  fill: color-mix(in srgb, var(--ink) 7%, transparent);
+  stroke: var(--rule-strong);
+  stroke-width: 0.8;
+}
+
+.ts-span--own {
+  fill: color-mix(in srgb, var(--lane-plugins) 6%, transparent);
+}
+
+.ts-tick {
+  stroke: var(--rule-strong);
+  stroke-width: 1;
+  stroke-dasharray: 2 4;
+}
+
+.ts-yr {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  fill: var(--ink-faint);
+}
+
+.ts-now {
+  stroke: var(--orange);
+  stroke-width: 1.5;
+  stroke-dasharray: 1 4;
+}
+
+/* Dots: real items. A cluster that merged into one dot is slightly heavier
+   and says so in its tooltip. */
+.ts-dot {
+  fill: var(--lane);
+  transition: r calc(200ms * var(--vt-slow, 1)) var(--ease);
+}
+
+a:hover .ts-dot,
+a:focus-visible .ts-dot {
+  r: 4.2;
+}
+
+a:focus-visible {
+  outline: none;
+}
+
+/* The mouth: the band ends in a small orange bead — now is always the
+   right-hand edge. */
+.ts-bead {
+  fill: var(--orange);
+}
+
+/* The caption: the same facts the strip draws, said in words, set to the
+   right edge like an annotation under a chart. */
+.track-strip-cap {
+  justify-self: end;
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.6;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-soft);
+  max-width: 72ch;
+}
+
+@media (max-width: 640px) {
+  .track-strip-cap {
+    justify-self: start;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ts-dot {
+    transition: none;
+  }
+}

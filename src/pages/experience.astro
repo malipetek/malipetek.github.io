@@ -1,7 +1,20 @@
 ---
 import Base from '../layouts/Base.astro';
 import Cover from '../components/Cover.astro';
+import TrackStrip from '../components/TrackStrip.astro';
 import { JOBS } from '../lib/experience.js';
+import { LANES, spanMs, type RiverJob } from '../lib/river';
+
+/* The career bands timeline: every chapter's true span behind the client
+   current, on the same 2017 → now axis the river uses. */
+const jobs: RiverJob[] = JOBS.map((j) => ({
+  from: spanMs(j.span[0]),
+  to: spanMs(j.span[1]),
+  name: j.name,
+  years: j.years,
+  where: j.where,
+  href: j.link,
+}));
 ---
 
 <Base
@@ -10,13 +23,15 @@ import { JOBS } from '../lib/experience.js';
   description="The work record, 2017 to present: employers, the stack, and what each job actually was."
   current="/experience"
 >
-  <header class="sect-head">
-    <p class="sect-kicker">Work record</p>
+  <header class="sect-head lane-head" style="--lane:var(--lane-clients)">
+    <p class="sect-kicker">06 / Work record</p>
     <h1 class="sect-title page-title">Work</h1>
     <p class="sect-note">
       2017 to present. Every row is real; the gaps are burnout and hiking.
     </p>
   </header>
+
+  <TrackStrip lane={LANES.find((l) => l.id === 'clients')!} items={[]} jobs={jobs} unit="chapters" />
 
   <ol class="jobs">
     {

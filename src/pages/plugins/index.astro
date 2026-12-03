@@ -1,7 +1,10 @@
 ---
 import Base from '../../layouts/Base.astro';
 import Cover from '../../components/Cover.astro';
-import { getPlugins } from '../../lib/plugins';
+import TrackStrip from '../../components/TrackStrip.astro';
+import { getPlugins, PLUGIN_BORN } from '../../lib/plugins';
+import { LANES, type RiverItem } from '../../lib/river';
+import { kbDate } from '../../lib/kb';
 
 // Prerender is off: the npm numbers are fetched per request and cached at the
 // edge, so a release shows up here without a redeploy.
@@ -19,6 +22,31 @@ function stateTone(p: (typeof plugins)[number]) {
   if (p.npm.published) return 'on';
   return p.npm.checked ? 'off' : 'unknown';
 }
+
+/* This track's marks on the strip: a package appears the day it first
+   landed in the repo (PLUGIN_BORN). Undated packages stay on the shelf
+   below — the strip never invents a date. */
+const stripItems: RiverItem[] = plugins.flatMap((p) => {
+  const at = kbDate(PLUGIN_BORN[p.slug] ?? null);
+  if (!at) return [];
+  return [
+    {
+      id: `plugin-${p.slug}`,
+      lane: 'plugins',
+      at,
+      title: p.title,
+      href: `/plugins/${p.slug}`,
+      kind: 'plugin',
+      blurb: '',
+      iso: new Date(at).toLocaleDateString('en-GB', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+        timeZone: 'UTC',
+      }),
+    },
+  ];
+});
 ---
 
 <Base
@@ -27,7 +55,7 @@ function stateTone(p: (typeof plugins)[number]) {
   description="Plugins for DeepSeek Harness: a projects panel, momentum tracking, managed dev processes, and action cards."
   current="/plugins"
 >
-  <header class="sect-head plugin-pagehead">
+  <header class="sect-head plugin-pagehead lane-head" style="--lane:var(--lane-plugins)">
     <p class="sect-kicker">01 / Harness plugins</p>
     <h1 class="sect-title">DeepSeek Harness plugins</h1>
     <p class="sect-note">
@@ -35,6 +63,8 @@ function stateTone(p: (typeof plugins)[number]) {
       wires up both halves.
     </p>
   </header>
+
+  <TrackStrip lane={LANES.find((l) => l.id === 'plugins')!} items={stripItems} unit="packages" />
 
   <ol class="plugin-grid">
     {
@@ -102,7 +132,7 @@ function stateTone(p: (typeof plugins)[number]) {
     font-weight: 500;
     letter-spacing: 0.14em;
     text-transform: uppercase;
-    color: var(--ink-soft);
+    /* The ink itself comes from river.css: the head names this page's lane. */
   }
 
   .sect-head.plugin-pagehead .sect-title {
