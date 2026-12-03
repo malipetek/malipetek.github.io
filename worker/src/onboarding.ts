@@ -11,6 +11,7 @@
  *      using the Worker's DeepSeek tool-calling engine (same pattern as
  *      intake.ts) with persistent message history and scoped project tools.
  */
+import { buildDefaultWorkPacket, parseHouseRules, parseProtectedAreas } from './factory.ts';
 import { readDeployTarget } from './hosting.ts';
 import { verifyIntegration } from './integrations.ts';
 import { portalLinks } from './links.ts';
@@ -18,6 +19,7 @@ import { createXcodeCloudWorkflow, inspectProjectPipelines, type ProjectPipeline
 import { openProjectSecret } from './projectAccess.ts';
 import { getSettings } from './queue.ts';
 import { now, type Env } from './shared.ts';
+import { runProjectWatchmen } from './watchmen.ts';
 import {
   INTEGRATION_CATALOG,
   SOLUTION_CATALOG,
@@ -860,6 +862,20 @@ const ONBOARDING_TOOLS = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'remember_house_rule',
+      description: 'Save a permanent plain-English house rule on this project so every future run obeys it.',
+      parameters: {
+        type: 'object',
+        properties: {
+          rule: { type: 'string', description: 'One concise plain-English rule, e.g. "Never change pricing without owner approval".' },
+        },
+        required: ['rule'],
+      },
+    },
+  },
 ];
 
 async function defaultChat(env: Env, messages: ChatMessage[], tools: unknown[]): Promise<{ message?: ChatMessage; error?: string }> {
@@ -1038,6 +1054,16 @@ async function runTool(
         suggestedStep: focus,
       };
     }
+    case 'remember_house_rule': {
+      const rule = typeof args.rule === 'string' ? args.rule.trim().replace(/\s+/g, ' ').slice(0, 240) : '';
+      if (!rule) return { result: { error: 'rule_required' } };
+      const saved = await appendProjectHouseRule(env, projectId, rule);
+      if (!saved.ok) return { result: { error: saved.error } };
+      return {
+        result: { ok: true, rule, totalRules: saved.rules.length },
+        chip: { tool: name, label: `Saved house rule: ${rule.slice(0, 64)}${rule.length > 64 ? '…' : ''}`, ok: true },
+      };
+    }
     default:
       return { result: { error: `unknown_tool_${name}` } };
   }
@@ -1214,5 +1240,189 @@ export async function chatProjectOnboarding(
     actions,
     suggestedStep,
     onboarding: finalSnapshot,
+  };
+}
+
+/* —————————————— Project Memory ("Remember this rule") + Captain 1-line steer —————————————— */
+
+const MAX_HOUSE_RULES = 25;
+
+export async function appendProjectHouseRule(
+  env: Env,
+  projectId: string,
+  rawRule: string,
+): Promise<{ ok: true; rule: string; rules: string[]; alreadyPresent: boolean } | { ok: false; error: string }> {
+  const rule = rawRule.trim().replace(/\s+/g, ' ').slice(0, 240);
+  if (!rule) return { ok: false, error: 'rule_required' };
+  const row = await env.DB.prepare('SELECT id, house_rules FROM projects WHERE id = ?')
+    .bind(projectId)
+    .first<{ id: string; house_rules: string | null }>();
+  if (!row) return { ok: false, error: 'not_found' };
+  const existing = parseHouseRules(row.house_rules);
+  if (existing.some((r) => r.toLowerCase() === rule.toLowerCase())) {
+    return { ok: true, rule, rules: existing, alreadyPresent: true };
+  }
+  const next = [...existing, rule].slice(-MAX_HOUSE_RULES);
+  await env.DB.prepare('UPDATE projects SET house_rules = ? WHERE id = ?').bind(JSON.stringify(next), projectId).run();
+  return { ok: true, rule, rules: next, alreadyPresent: false };
+}
+
+export interface CaptainSteerResult {
+  ok: true;
+  action: 'approved' | 'dismissed' | 'remembered' | 'watchmen' | 'queued';
+  summary: string;
+  ticketId?: number;
+  rule?: string;
+}
+
+/**
+ * Capy-inspired Captain 1-line steer: accepts concise executive commands right
+ * from the Project Overview or Client Portal digest strip:
+ *   - "approve #42" / "merge #42"  → approves/queues ticket #42 on this project
+ *   - "dismiss #42" / "hold #42"   → dismisses/declines ticket #42
+ *   - "remember: <rule>"           → appends a permanent House Rule
+ *   - "run watchmen" / "check health" → runs Watchmen checks immediately
+ *   - any other sentence           → files a focused request on this project
+ */
+export async function steerProjectCaptain(
+  env: Env,
+  projectId: string,
+  actor: OnboardingActor & { projectRole?: 'owner' | 'approver' | 'reporter' | null },
+  rawCommand: string,
+): Promise<CaptainSteerResult | { ok: false; error: string; status?: number }> {
+  const command = rawCommand.trim().replace(/\s+/g, ' ').slice(0, 1000);
+  if (!command) return { ok: false, error: 'empty_command', status: 400 };
+
+  const project = await env.DB.prepare('SELECT id, name, solutions, protected_areas, owner_user_id FROM projects WHERE id = ?')
+    .bind(projectId)
+    .first<{ id: string; name: string; solutions: string | null; protected_areas: string | null; owner_user_id: string | null }>();
+  if (!project) return { ok: false, error: 'not_found', status: 404 };
+
+  const isAdmin = actor.role === 'admin';
+  const canDecide = isAdmin || actor.projectRole !== 'reporter';
+  const t = now();
+
+  // 1. "remember: <rule>" / "rule: <rule>" / "from now on, <rule>"
+  const rememberMatch = /^(?:remember(?:\s+that)?|rule|house\s+rule)\s*[:,-]?\s+(.+)$/i.exec(command)
+    ?? /^(from\s+now\s+on[\s,:]+.+)$/i.exec(command);
+  if (rememberMatch) {
+    if (!canDecide) return { ok: false, error: 'forbidden', status: 403 };
+    const saved = await appendProjectHouseRule(env, projectId, rememberMatch[1]);
+    if (!saved.ok) return { ok: false, error: saved.error, status: 400 };
+    return {
+      ok: true,
+      action: 'remembered',
+      rule: saved.rule,
+      summary: saved.alreadyPresent
+        ? `Already in House Rules: “${saved.rule}”.`
+        : `Saved to House Rules (${saved.rules.length} active): “${saved.rule}”.`,
+    };
+  }
+
+  // 2. "approve #42" / "ok #42" / "ship #42"
+  const approveMatch = /^(?:approve|ok|accept|queue|go\s+ahead(?:\s+with)?)\s+#?(\d+)\b/i.exec(command);
+  if (approveMatch) {
+    if (!canDecide) return { ok: false, error: 'forbidden', status: 403 };
+    const ticketId = Number(approveMatch[1]);
+    const ticket = await env.DB.prepare('SELECT id, title, status, proposed FROM tickets WHERE id = ? AND project_id = ?')
+      .bind(ticketId, projectId)
+      .first<{ id: number; title: string; status: string; proposed: number }>();
+    if (!ticket) return { ok: false, error: 'ticket_not_found', status: 404 };
+    const nextStatus = isAdmin && ticket.status === 'new' ? 'approved' : ticket.status === 'declined' ? 'new' : ticket.status;
+    await env.DB.prepare('UPDATE tickets SET proposed = 0, status = ?, updated_at = ? WHERE id = ?')
+      .bind(nextStatus, t, ticketId)
+      .run();
+    await env.DB.prepare(
+      `INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, 'system', ?, 0, ?)`,
+    )
+      .bind(ticketId, `${actor.name || actor.email} approved via Captain steer.`, t)
+      .run();
+    return {
+      ok: true,
+      action: 'approved',
+      ticketId,
+      summary: `Approved #${ticketId} (${ticket.title}).`,
+    };
+  }
+
+  // 3. "dismiss #42" / "hold #42" / "decline #42"
+  const dismissMatch = /^(?:dismiss|decline|hold|skip|cancel|close)\s+#?(\d+)\b/i.exec(command);
+  if (dismissMatch) {
+    if (!canDecide) return { ok: false, error: 'forbidden', status: 403 };
+    const ticketId = Number(dismissMatch[1]);
+    const ticket = await env.DB.prepare('SELECT id, title FROM tickets WHERE id = ? AND project_id = ?')
+      .bind(ticketId, projectId)
+      .first<{ id: number; title: string }>();
+    if (!ticket) return { ok: false, error: 'ticket_not_found', status: 404 };
+    await env.DB.prepare(`UPDATE tickets SET status = 'declined', proposed = 0, updated_at = ? WHERE id = ?`)
+      .bind(t, ticketId)
+      .run();
+    await env.DB.prepare(
+      `INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, 'system', ?, 0, ?)`,
+    )
+      .bind(ticketId, `${actor.name || actor.email} dismissed via Captain steer.`, t)
+      .run();
+    return {
+      ok: true,
+      action: 'dismissed',
+      ticketId,
+      summary: `Dismissed #${ticketId} (${ticket.title}).`,
+    };
+  }
+
+  // 4. "run watchmen" / "check health"
+  if (/^(?:run\s+watchmen|check\s+(?:site|project|health)|watchmen\s+run)\b/i.test(command)) {
+    if (!canDecide) return { ok: false, error: 'forbidden', status: 403 };
+    const runs = await runProjectWatchmen(env, { projectId });
+    const first = runs[0];
+    const summary = first
+      ? `Checked ${first.checksRun} area${first.checksRun === 1 ? '' : 's'} · ${first.created} proposal${first.created === 1 ? '' : 's'} created.`
+      : 'Watchmen are off for this project — turn them on under Setup → Watchmen.';
+    return { ok: true, action: 'watchmen', summary };
+  }
+
+  // 5. Fallback: file a focused request on this project.
+  const stripped = command.replace(/^(?:do|ship|fix|build|add|request)\s*[:,-]?\s+/i, '').trim() || command;
+  const title = stripped.slice(0, 120);
+  const settings = await getSettings(env);
+  const areas = parseProtectedAreas(project.protected_areas);
+  const packet = buildDefaultWorkPacket({ title, body: stripped, protectedAreas: areas });
+  const isProposed = !isAdmin && actor.projectRole === 'reporter' ? 1 : 0;
+  const status = isAdmin && /^(?:do|ship)\s*[:,-]/i.test(command) ? 'approved' : 'new';
+  const kind = isAdmin ? 'system' : 'client';
+  const row = await env.DB.prepare(
+    `INSERT INTO tickets (user_id, project_id, title, status, kind, source, priority, requires, attention, proposed, work_packet, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'auto', ?, ?, ?, ?) RETURNING id`,
+  )
+    .bind(
+      actor.userId,
+      project.id,
+      title,
+      status,
+      kind,
+      isAdmin ? 'dsh' : 'portal',
+      settings.defaultPriority,
+      JSON.stringify(requiresFor(parseSolutions(project.solutions))),
+      isProposed,
+      JSON.stringify(packet),
+      t,
+      t,
+    )
+    .first<{ id: number }>();
+  if (!row) return { ok: false, error: 'insert_failed', status: 500 };
+  await env.DB.prepare(
+    `INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, ?, ?, ?, ?)`,
+  )
+    .bind(row.id, isAdmin ? 'ali' : 'client', stripped, isAdmin ? 1 : 0, t)
+    .run();
+  return {
+    ok: true,
+    action: 'queued',
+    ticketId: row.id,
+    summary: isProposed
+      ? `Proposed #${row.id}: ${title}`
+      : status === 'approved'
+        ? `Queued & approved #${row.id}: ${title}`
+        : `Created request #${row.id}: ${title}`,
   };
 }

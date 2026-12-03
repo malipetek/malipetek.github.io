@@ -14,6 +14,7 @@
 import { now, type Env } from './shared.ts';
 import { runTypedModelStep } from './eventBus.ts';
 import { buildDefaultWorkPacket, type ProtectedArea } from './factory.ts';
+import { matchesRunWhen, parseWatchmenConfig } from './watchmen.ts';
 
 export type ProjectRole = 'owner' | 'approver' | 'reporter';
 export type ProposalSource = 'team' | 'meeting' | 'watchman' | 'slack';
@@ -422,21 +423,35 @@ export async function verifySlackSignature(
   return diff === 0;
 }
 
+const SLACK_BURST_WINDOW_SEC = 300;
+
 /**
  * Turn a message in a bound Slack channel into a proposed ticket on the
  * project: zero-spend, never auto-approved, with a default work packet.
+ * Rapid bursts within 5 minutes fold into the open Slack proposal instead of
+ * spamming duplicate tickets, and the project's "Only act when…" filter runs
+ * before filing a brand-new proposal.
  */
 export async function handleSlackMessage(
   env: Env,
   args: { channelId: string; userName: string; text: string },
-): Promise<{ ok: true; ticketId: number; projectId: string } | { ok: false; error: string }> {
+): Promise<{ ok: true; ticketId: number; projectId: string; grouped?: boolean } | { ok: false; error: string }> {
   const channelId = args.channelId.trim().slice(0, 40);
   const text = args.text.trim().slice(0, 4000);
   if (!channelId) return { ok: false, error: 'bad_channel' };
   if (!text) return { ok: false, error: 'empty_text' };
-  const project = await env.DB.prepare('SELECT id, name, owner_user_id, created_by, protected_areas FROM projects WHERE slack_channel_id = ?')
+  const project = await env.DB.prepare(
+    'SELECT id, name, owner_user_id, created_by, protected_areas, watchmen_config FROM projects WHERE slack_channel_id = ?',
+  )
     .bind(channelId)
-    .first<{ id: string; name: string; owner_user_id: string | null; created_by: string | null; protected_areas: string }>();
+    .first<{
+      id: string;
+      name: string;
+      owner_user_id: string | null;
+      created_by: string | null;
+      protected_areas: string;
+      watchmen_config: string | null;
+    }>();
   if (!project) return { ok: false, error: 'unknown_channel' };
   const ownerId = project.owner_user_id ?? project.created_by;
   if (!ownerId) return { ok: false, error: 'no_owner' };
@@ -444,6 +459,30 @@ export async function handleSlackMessage(
   const reporter = args.userName.trim().slice(0, MAX_REPORTER_CHARS) || 'Slack user';
   const firstLine = text.split('\n').map((line) => line.trim()).find(Boolean) ?? '';
   const title = (firstLine.slice(0, MAX_TITLE_CHARS) || `Slack message from ${reporter}`).slice(0, MAX_TITLE_CHARS);
+  const t = now();
+
+  const watchmen = parseWatchmenConfig(project.watchmen_config);
+  if (watchmen.runWhen) {
+    const verdict = await matchesRunWhen(env, watchmen.runWhen, { area: 'slack', title, detail: text });
+    if (!verdict.allow) return { ok: false, error: 'filtered_by_run_when' };
+  }
+
+  // Group rapid Slack bursts (within 5 minutes) into the open Slack proposal.
+  const recent = await env.DB.prepare(
+    `SELECT id FROM tickets
+      WHERE project_id = ? AND proposed = 1 AND proposal_source = 'slack' AND status = 'new' AND updated_at >= ?
+      ORDER BY updated_at DESC LIMIT 1`,
+  )
+    .bind(project.id, t - SLACK_BURST_WINDOW_SEC)
+    .first<{ id: number }>();
+  if (recent) {
+    await env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, 'client', ?, 0, ?)`)
+      .bind(recent.id, `${reporter}: ${text}`, t)
+      .run();
+    await env.DB.prepare('UPDATE tickets SET updated_at = ? WHERE id = ?').bind(t, recent.id).run();
+    return { ok: true, ticketId: recent.id, projectId: project.id, grouped: true };
+  }
+
   let areas: ProtectedArea[] = [];
   try {
     const parsed = JSON.parse(project.protected_areas || '[]');
@@ -452,7 +491,6 @@ export async function handleSlackMessage(
     /* tolerating anything */
   }
   const packet = buildDefaultWorkPacket({ title, body: text, protectedAreas: areas });
-  const t = now();
   const ticket = await env.DB.prepare(
     `INSERT INTO tickets (user_id, project_id, title, status, attention, kind, requires, proposed, proposal_source, reporter_name, work_packet, created_at, updated_at)
      VALUES (?, ?, ?, 'new', 'checked', 'client', '[]', 1, 'slack', ?, ?, ?, ?) RETURNING id`,

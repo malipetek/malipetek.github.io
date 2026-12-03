@@ -44,7 +44,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { SOLUTION_CATALOG, INTEGRATION_CATALOG, cleanSolutions, fieldBelongs, integrationStatus, integrationsFor, parseSolutions, requiresFor } from './solutions.ts';
 import { verifyIntegration } from './integrations.ts';
 import { createXcodeCloudWorkflow, inspectProjectPipelines, type CreateXcodeCloudWorkflowInput } from './pipelines.ts';
-import { buildProjectOnboarding, chatProjectOnboarding, updateOnboardingState } from './onboarding.ts';
+import { buildProjectOnboarding, chatProjectOnboarding, steerProjectCaptain, updateOnboardingState } from './onboarding.ts';
 import { ATTENTION_KEYS, billOf, DEFAULT_ATTENTION, money, priceLine, priceOf } from '../../src/lib/pricing.js';
 import { claimTicketById, finishRun, normalizeReport, sessionKey, sharedLine, ticketRuns } from './runs.ts';
 import { finishContentCycle } from './content.ts';
@@ -1388,6 +1388,19 @@ for (const prefix of ['/portal/admin', '/admin']) {
     c.header('Cache-Control', 'no-store');
     return out.ok ? reply(c, out) : reply(c, { ok: false, error: out.error }, out.status ?? 400);
   });
+  portal.post(`${prefix}/projects/:id/steer`, async c => {
+    const id = c.req.param('id');
+    const body = (await readJson<{ command?: string }>(c)) ?? {};
+    const user = c.get('user');
+    const out = await steerProjectCaptain(
+      c.env,
+      id,
+      { userId: user.id, email: user.email, name: user.name, role: 'admin', locale: user.locale },
+      String(body.command ?? ''),
+    );
+    c.header('Cache-Control', 'no-store');
+    return out.ok ? reply(c, out) : reply(c, { ok: false, error: out.error }, out.status ?? 400);
+  });
 }
 
 // The catalog holds no secrets: clients read it to see what each connection needs and how to make one.
@@ -1421,6 +1434,22 @@ portal.post('/portal/projects/:id/onboarding/chat', requireBrowser, async c => {
     { userId: user.id, email: user.email, name: user.name, role: 'client', locale: user.locale },
     String(body.message ?? ''),
     { stepId: typeof body.stepId === 'string' ? body.stepId : undefined },
+  );
+  c.header('Cache-Control', 'no-store');
+  return out.ok ? reply(c, out) : reply(c, { ok: false, error: out.error }, out.status ?? 400);
+});
+portal.post('/portal/projects/:id/steer', requireBrowser, async c => {
+  const member = await memberSolutions(c);
+  if (!member) return reply(c, { error: 'not_found' }, 404);
+  const id = c.req.param('id') ?? '';
+  const body = (await readJson<{ command?: string }>(c)) ?? {};
+  const user = c.get('user');
+  const role = user.role === 'admin' ? 'owner' : await projectRoleFor(c.env, user.id, id);
+  const out = await steerProjectCaptain(
+    c.env,
+    id,
+    { userId: user.id, email: user.email, name: user.name, role: user.role === 'admin' ? 'admin' : 'client', projectRole: role, locale: user.locale },
+    String(body.command ?? ''),
   );
   c.header('Cache-Control', 'no-store');
   return out.ok ? reply(c, out) : reply(c, { ok: false, error: out.error }, out.status ?? 400);

@@ -435,3 +435,22 @@ test('sendWeeklyDigests: force overrides Friday but never marks an undelivered w
   assert.equal(failed[0].skipped, 'mail_failed');
   assert.equal(sql2.prepare(`SELECT last_digest_week FROM projects WHERE id = 'p1'`).get()!.last_digest_week, null);
 });
+
+test('cleanWatchmenConfig accepts dailyCap alias + runWhen, and runProjectWatchmen respects runWhen filter', async () => {
+  const cfg = cleanWatchmenConfig({ enabled: true, reliability: true, operations: true, dailyCap: 5, runWhen: '  only checkout outages  ' });
+  assert.ok(cfg);
+  assert.equal(cfg.dailyProposalCap, 5);
+  assert.equal(cfg.runWhen, 'only checkout outages');
+
+  const { sql, env } = fixture();
+  seedUser(sql);
+  seedProject(sql, {
+    watchmenConfig: { enabled: true, reliability: true, conversion: false, operations: true, dailyProposalCap: 5, runWhen: 'only checkout outages' },
+  });
+  // Seed 3 tickets so operations would normally complain "no house rules", which does not match "checkout outages".
+  sql.exec(`INSERT INTO tickets (user_id, project_id, title, status, created_at, updated_at) VALUES
+    ('u1','p1','t1','done',1,1), ('u1','p1','t2','done',1,1), ('u1','p1','t3','done',1,1)`);
+  const runs = await runProjectWatchmen(env, { projectId: 'p1', nowSec: MONDAY });
+  assert.equal(runs[0].created, 0);
+  assert.equal(runs[0].findings[0]?.reason, 'run_when_mismatch');
+});

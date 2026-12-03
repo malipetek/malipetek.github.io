@@ -36,4 +36,6 @@ test('onboarding operations map to the live guide & agent endpoints',()=>{
  assert.deepEqual(projectOperationRequest('onboarding.update',{projectId:'shipfit',currentStep:'pipelines',skipStep:'pipelines',dismissed:false}),{method:'PATCH',path:'/admin/projects/shipfit/onboarding',body:{currentStep:'pipelines',skipStep:'pipelines',dismissed:false}});
  assert.deepEqual(projectOperationRequest('onboarding.chat',{projectId:'shipfit',message:'Verify ASC',stepId:'integration:app-store-connect'}),{method:'POST',path:'/admin/projects/shipfit/onboarding/chat',body:{message:'Verify ASC',stepId:'integration:app-store-connect'}});
  assert.throws(()=>projectOperationRequest('onboarding.chat',{projectId:'shipfit',message:'   '}),/message_required/);
+ assert.deepEqual(projectOperationRequest('project.steer',{projectId:'shipfit',command:'  remember: keep dark mode crisp  '}),{method:'POST',path:'/admin/projects/shipfit/steer',body:{command:'remember: keep dark mode crisp'}});
+ assert.throws(()=>projectOperationRequest('project.steer',{projectId:'shipfit',command:'   '}),/command_required/);
 });

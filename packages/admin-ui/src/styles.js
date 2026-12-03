@@ -1258,7 +1258,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
   padding: 20px 22px;
   border: 1px solid var(--ui-border, var(--aw-hairline));
   border-radius: 12px;
-  background: var(--ui-bg-raised, var(--aw-surface-raised));
+  background: var(--ui-bg-raised, var(--aw-surface-sidebar));
 }
 .aw-project .aw-onb--bar { flex-direction: row; align-items: center; gap: 12px; padding: 10px 14px; }
 .aw-project .aw-onb--error { gap: 0; padding: 14px 18px; }
@@ -1880,6 +1880,67 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
 .aw-taskform .aw-field { margin-bottom: var(--aw-space-3); }
 .aw-taskform .aw-field:nth-last-child(-n + 2) { margin-bottom: 0; }
 .aw-taskform + .aw-field { margin-top: var(--aw-space-3); }
+
+/* Project Captain Digest ("Only what needs you" + 1-line steer) & Automation cadence */
+.aw-project .aw-captain {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 18px 20px;
+  border: 1px solid var(--ui-border, var(--aw-hairline));
+  border-radius: 12px;
+  background: var(--ui-bg-raised, var(--aw-surface-raised));
+}
+.aw-project .aw-captain h3,
+.aw-project .aw-captain p { margin: 0; max-width: none; }
+.aw-captain__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.aw-captain__title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.aw-captain__title .aw-tag,
+.aw-captain__meta .aw-tag { flex: none; white-space: nowrap; max-width: none; overflow: visible; text-overflow: clip; }
+.aw-captain__actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.aw-captain__rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border-top: 1px solid var(--ui-border, var(--aw-hairline)); }
+.aw-captain__row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--ui-border, var(--aw-hairline)); min-width: 0; flex-wrap: wrap; }
+.aw-captain__row:last-child { border-bottom: 0; padding-bottom: 2px; }
+.aw-captain__link { flex: 1 1 240px; min-width: 0; display: inline-flex; align-items: baseline; gap: 8px; border: 0; padding: 0; background: transparent; color: var(--ui-ink, var(--aw-ink)); font-size: var(--ui-fs-md, var(--aw-type-md)); font-weight: 500; text-align: left; cursor: pointer; }
+.aw-captain__link:hover { color: var(--ui-accent, var(--aw-accent)); }
+.aw-captain__rowtitle { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aw-captain__meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: none; }
+.aw-captain__age { font-size: var(--ui-fs-xs, var(--aw-type-xs)); white-space: nowrap; }
+.aw-captain__calm { font-size: var(--ui-fs-sm, var(--aw-type-sm)); color: var(--ui-ink-2, var(--aw-ink-2)); line-height: 1.5; }
+.aw-captain__steer { display: flex; align-items: center; gap: 8px; padding-top: 4px; }
+.aw-captain__steer input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--ui-border, var(--aw-hairline));
+  border-radius: 8px;
+  background: var(--ui-bg, var(--aw-surface));
+  color: var(--ui-ink, var(--aw-ink));
+  font-size: var(--ui-fs-sm, var(--aw-type-sm));
+}
+.aw-captain__steer input:focus { border-color: var(--ui-accent, var(--aw-accent)); outline: none; }
+.aw-captain__notice { font-size: var(--ui-fs-sm, var(--aw-type-sm)); color: var(--ui-ok, var(--aw-ok)); }
+.aw-captain__err { font-size: var(--ui-fs-sm, var(--aw-type-sm)); color: var(--ui-bad, var(--aw-bad)); }
+.aw-cadence { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.aw-cadence__pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  border: 1px solid var(--ui-border, var(--aw-hairline));
+  border-radius: 999px;
+  background: var(--ui-bg-subtle, var(--aw-surface-raised));
+  color: var(--ui-ink-2, var(--aw-ink-2));
+  font-size: var(--ui-fs-xs, var(--aw-type-xs));
+  line-height: 1.3;
+}
+.aw-cadence__pill.is-on {
+  border-color: color-mix(in srgb, var(--ui-ok, var(--aw-ok)) 45%, var(--ui-border, var(--aw-hairline)));
+  background: color-mix(in srgb, var(--ui-ok, var(--aw-ok)) 10%, var(--ui-bg, var(--aw-surface)));
+  color: var(--ui-ink, var(--aw-ink));
+}
 
 /* Compact stacked rows (aw-table--rows, with aw-table--stack): the title on
    its own line, then the other cells as label-value pairs that wrap. */

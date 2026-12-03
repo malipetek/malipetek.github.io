@@ -259,24 +259,20 @@ function Overview({ project, refresh, setTab }) {
   const needs = work
     .filter(ticket => ['new', 'review'].includes(ticket.status))
     .sort((a, b) => (a.status === 'review' ? 0 : 1) - (b.status === 'review' ? 0 : 1) || (b.updated_at ?? 0) - (a.updated_at ?? 0));
+  const moving = work.filter(ticket => ['approved', 'in_progress'].includes(ticket.status));
+  const rulesCount = Array.isArray(project.houseRules) ? project.houseRules.length : 0;
 
   return (
     <>
       <section className="aw-project__section" aria-label="Needs attention">
-        <div className="aw-row-h">
-          <h3>Needs attention</h3>
-          <span className="aw-toolbar__fill" />
-          <Button size="sm" kind="ghost" onClick={() => setTab('Work')}>All work →</Button>
-        </div>
-        {needs.length ? (
-          <WorkList tickets={needs.slice(0, 5)} />
-        ) : (
-          <Empty
-            title="Nothing needs you"
-            hint="Every open request is moving. New and review requests appear here."
-            action={<Button size="sm" onClick={() => setModal({ kind: 'task', projectId: project.id })}>Add work</Button>}
-          />
-        )}
+        <CaptainDigest
+          project={project}
+          needs={needs}
+          movingCount={moving.length}
+          rulesCount={rulesCount}
+          refresh={refresh}
+          setTab={setTab}
+        />
       </section>
       <section className="aw-project__section" aria-label="Project health">
         <div className="aw-row-h">
@@ -308,6 +304,110 @@ function Overview({ project, refresh, setTab }) {
       </section>
       <section className="aw-project__section"><Brief project={project} refresh={refresh} setTab={setTab} /></section>
     </>
+  );
+}
+
+/**
+ * Capy-inspired "Only what needs you" Captain Digest + 1-line steer:
+ * surfaces the exact decisions waiting on an operator, lets them steer in one
+ * line ("approve #12", "remember: ...", "run watchmen", or a new change), and
+ * keeps every tag unclipped inside its own bordered card.
+ */
+function CaptainDigest({ project, needs, movingCount, rulesCount, refresh, setTab }) {
+  const { api, openTicket, setModal } = useAdmin();
+  const [command, setCommand] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState(null);
+  const [err, setErr] = useState(null);
+
+  const runSteer = async text => {
+    const clean = text.trim();
+    if (!clean || busy) return;
+    setBusy(true);
+    setErr(null);
+    setNotice(null);
+    try {
+      const out = await api('POST', `${pathFor(project)}/steer`, { command: clean });
+      setCommand('');
+      setNotice(out?.summary || 'Done.');
+      void refresh();
+    } catch (error) {
+      setErr(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submit = event => {
+    event.preventDefault();
+    void runSteer(command);
+  };
+
+  return (
+    <div className="aw-captain">
+      <div className="aw-captain__head">
+        <div className="aw-captain__title">
+          <h3>Needs you</h3>
+          <Tag tone={needs.length ? 'warn' : 'ok'}>
+            {needs.length ? `${needs.length} waiting` : 'All clear'}
+          </Tag>
+          {movingCount ? <Tag tone="info">{movingCount} in progress</Tag> : null}
+          {rulesCount ? <Tag>{rulesCount} house rule{rulesCount === 1 ? '' : 's'}</Tag> : null}
+        </div>
+        <div className="aw-captain__actions">
+          <Button size="sm" onClick={() => setModal({ kind: 'task', projectId: project.id })}>Add work</Button>
+          <Button size="sm" kind="ghost" onClick={() => setTab('Work')}>All work →</Button>
+        </div>
+      </div>
+
+      {needs.length ? (
+        <ul className="aw-captain__rows">
+          {needs.slice(0, 5).map(ticket => (
+            <li key={ticket.id} className="aw-captain__row">
+              <button type="button" className="aw-captain__link" onClick={() => openTicket(ticket.id)}>
+                <span className="aw-mono aw-muted">#{ticket.id}</span>
+                <span className="aw-captain__rowtitle">{ticket.title}</span>
+              </button>
+              <div className="aw-captain__meta">
+                <StatusPill status={ticket.status} />
+                {ticket.proposed ? <Tag tone="warn">Proposed</Tag> : null}
+                {ticket.proposalSource ? <Tag>{ticket.proposalSource}</Tag> : null}
+                <span className="aw-muted aw-captain__age">{ago(ticket.updated_at ?? ticket.created_at)}</span>
+                {ticket.status === 'new' || ticket.proposed ? (
+                  <Button size="sm" disabled={busy} onClick={() => void runSteer(`approve #${ticket.id}`)}>
+                    Approve
+                  </Button>
+                ) : (
+                  <Button size="sm" kind="ghost" onClick={() => openTicket(ticket.id)}>
+                    Review
+                  </Button>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="aw-captain__calm">
+          Nothing waiting on a decision. Use the 1-line steer bar below to file work, save a permanent House Rule, or run Watchmen.
+        </p>
+      )}
+
+      <form className="aw-captain__steer" onSubmit={submit}>
+        <input
+          type="text"
+          aria-label="Steer project in one line"
+          placeholder="Steer in one line: approve #12 · remember: never touch pricing · run watchmen · or describe a fix"
+          value={command}
+          disabled={busy}
+          onChange={e => setCommand(e.target.value)}
+        />
+        <Button type="submit" kind="primary" size="sm" busy={busy} disabled={!command.trim()}>
+          Send
+        </Button>
+      </form>
+      {notice ? <p className="aw-captain__notice" role="status">{notice}</p> : null}
+      {err ? <p className="aw-captain__err" role="alert">{err}</p> : null}
+    </div>
   );
 }
 
@@ -537,7 +637,8 @@ function WatchmenDigest({ project, refresh }) {
   const [reliability, setReliability] = useState(config.reliability !== false);
   const [conversion, setConversion] = useState(config.conversion !== false);
   const [operations, setOperations] = useState(config.operations !== false);
-  const [cap, setCap] = useState(String(config.dailyCap ?? 3));
+  const [cap, setCap] = useState(String(config.dailyProposalCap ?? config.dailyCap ?? 3));
+  const [runWhen, setRunWhen] = useState(String(config.runWhen ?? ''));
   const [digestEnabled, setDigestEnabled] = useState(Boolean(project.digestEnabled));
   const [runNote, setRunNote] = useState(null);
   const [digest, setDigest] = useState(null);
@@ -547,7 +648,7 @@ function WatchmenDigest({ project, refresh }) {
     if (!capValid) return;
     void write(async () => {
       await api('PATCH', pathFor(project), {
-        watchmen: { enabled, reliability, conversion, operations, dailyCap: capNumber },
+        watchmen: { enabled, reliability, conversion, operations, dailyProposalCap: capNumber, runWhen: runWhen.trim() },
         digestEnabled,
       });
       void refresh();
@@ -575,9 +676,24 @@ function WatchmenDigest({ project, refresh }) {
     ? [digest.summary, digest.text, digest.markdown].find(value => typeof value === 'string' && value.trim()) ?? null
     : null;
   const digestLines = digest && Array.isArray(digest.highlights) ? digest.highlights.filter(line => typeof line === 'string') : [];
+  const activeAreas = [
+    reliability ? 'Reliability' : null,
+    conversion ? 'Conversion' : null,
+    operations ? 'Operations' : null,
+  ].filter(Boolean);
   return (
     <section className="aw-project__section" id="project-watchmen">
       <h3>Watchmen &amp; weekly digest</h3>
+      <div className="aw-cadence" aria-label="Automation cadence">
+        <span className={`aw-cadence__pill${enabled ? ' is-on' : ''}`}>
+          {enabled ? `Daily check · ${activeAreas.length ? activeAreas.join(', ') : 'No areas'} · Cap ${capValid ? capNumber : 3}/day` : 'Watchmen paused'}
+        </span>
+        {runWhen.trim() ? <span className="aw-cadence__pill">Only when: {runWhen.trim()}</span> : null}
+        {project.slackChannelId ? <span className="aw-cadence__pill">Slack 5m burst grouping on</span> : null}
+        <span className={`aw-cadence__pill${digestEnabled ? ' is-on' : ''}`}>
+          {digestEnabled ? 'Friday digest active' : 'Friday digest off'}
+        </span>
+      </div>
       <div className="aw-project__form">
         <Field label="Standing Watchmen" hint="Scheduled checks that spot broken links, drop-offs and errors, then propose small fixes for your approval.">
           <label className="aw-check">
@@ -598,6 +714,17 @@ function WatchmenDigest({ project, refresh }) {
             <input type="checkbox" checked={operations} onChange={e => setOperations(e.target.checked)} />
             <span>Operations — deploy and spend health</span>
           </label>
+        </Field>
+        <Field
+          label="Only act when… (optional)"
+          hint="Plain-English filter for Watchmen and bound Slack channels. Leave blank to review every finding."
+        >
+          <input
+            maxLength={300}
+            value={runWhen}
+            placeholder="e.g. only live outages, checkout bugs, or broken forms"
+            onChange={e => setRunWhen(e.target.value)}
+          />
         </Field>
         <Field
           label="Daily proposal cap"

@@ -14227,7 +14227,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
   padding: 20px 22px;
   border: 1px solid var(--ui-border, var(--aw-hairline));
   border-radius: 12px;
-  background: var(--ui-bg-raised, var(--aw-surface-raised));
+  background: var(--ui-bg-raised, var(--aw-surface-sidebar));
 }
 .aw-project .aw-onb--bar { flex-direction: row; align-items: center; gap: 12px; padding: 10px 14px; }
 .aw-project .aw-onb--error { gap: 0; padding: 14px 18px; }
@@ -14849,6 +14849,67 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
 .aw-taskform .aw-field { margin-bottom: var(--aw-space-3); }
 .aw-taskform .aw-field:nth-last-child(-n + 2) { margin-bottom: 0; }
 .aw-taskform + .aw-field { margin-top: var(--aw-space-3); }
+
+/* Project Captain Digest ("Only what needs you" + 1-line steer) & Automation cadence */
+.aw-project .aw-captain {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 18px 20px;
+  border: 1px solid var(--ui-border, var(--aw-hairline));
+  border-radius: 12px;
+  background: var(--ui-bg-raised, var(--aw-surface-raised));
+}
+.aw-project .aw-captain h3,
+.aw-project .aw-captain p { margin: 0; max-width: none; }
+.aw-captain__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.aw-captain__title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.aw-captain__title .aw-tag,
+.aw-captain__meta .aw-tag { flex: none; white-space: nowrap; max-width: none; overflow: visible; text-overflow: clip; }
+.aw-captain__actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.aw-captain__rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border-top: 1px solid var(--ui-border, var(--aw-hairline)); }
+.aw-captain__row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--ui-border, var(--aw-hairline)); min-width: 0; flex-wrap: wrap; }
+.aw-captain__row:last-child { border-bottom: 0; padding-bottom: 2px; }
+.aw-captain__link { flex: 1 1 240px; min-width: 0; display: inline-flex; align-items: baseline; gap: 8px; border: 0; padding: 0; background: transparent; color: var(--ui-ink, var(--aw-ink)); font-size: var(--ui-fs-md, var(--aw-type-md)); font-weight: 500; text-align: left; cursor: pointer; }
+.aw-captain__link:hover { color: var(--ui-accent, var(--aw-accent)); }
+.aw-captain__rowtitle { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aw-captain__meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: none; }
+.aw-captain__age { font-size: var(--ui-fs-xs, var(--aw-type-xs)); white-space: nowrap; }
+.aw-captain__calm { font-size: var(--ui-fs-sm, var(--aw-type-sm)); color: var(--ui-ink-2, var(--aw-ink-2)); line-height: 1.5; }
+.aw-captain__steer { display: flex; align-items: center; gap: 8px; padding-top: 4px; }
+.aw-captain__steer input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--ui-border, var(--aw-hairline));
+  border-radius: 8px;
+  background: var(--ui-bg, var(--aw-surface));
+  color: var(--ui-ink, var(--aw-ink));
+  font-size: var(--ui-fs-sm, var(--aw-type-sm));
+}
+.aw-captain__steer input:focus { border-color: var(--ui-accent, var(--aw-accent)); outline: none; }
+.aw-captain__notice { font-size: var(--ui-fs-sm, var(--aw-type-sm)); color: var(--ui-ok, var(--aw-ok)); }
+.aw-captain__err { font-size: var(--ui-fs-sm, var(--aw-type-sm)); color: var(--ui-bad, var(--aw-bad)); }
+.aw-cadence { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.aw-cadence__pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  border: 1px solid var(--ui-border, var(--aw-hairline));
+  border-radius: 999px;
+  background: var(--ui-bg-subtle, var(--aw-surface-raised));
+  color: var(--ui-ink-2, var(--aw-ink-2));
+  font-size: var(--ui-fs-xs, var(--aw-type-xs));
+  line-height: 1.3;
+}
+.aw-cadence__pill.is-on {
+  border-color: color-mix(in srgb, var(--ui-ok, var(--aw-ok)) 45%, var(--ui-border, var(--aw-hairline)));
+  background: color-mix(in srgb, var(--ui-ok, var(--aw-ok)) 10%, var(--ui-bg, var(--aw-surface)));
+  color: var(--ui-ink, var(--aw-ink));
+}
 
 /* Compact stacked rows (aw-table--rows, with aw-table--stack): the title on
    its own line, then the other cells as label-value pairs that wrap. */
@@ -19007,22 +19068,20 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
       } else if (action === "hosting") setTab("Setup", "project-hosting");
     }, [project, refresh, setModal2, setTab]);
     const needs = work.filter((ticket) => ["new", "review"].includes(ticket.status)).sort((a, b) => (a.status === "review" ? 0 : 1) - (b.status === "review" ? 0 : 1) || (b.updated_at ?? 0) - (a.updated_at ?? 0));
+    const moving = work.filter((ticket) => ["approved", "in_progress"].includes(ticket.status));
+    const rulesCount = Array.isArray(project.houseRules) ? project.houseRules.length : 0;
     return /* @__PURE__ */ jsxs(Fragment2, { children: [
-      /* @__PURE__ */ jsxs("section", { className: "aw-project__section", "aria-label": "Needs attention", children: [
-        /* @__PURE__ */ jsxs("div", { className: "aw-row-h", children: [
-          /* @__PURE__ */ jsx("h3", { children: "Needs attention" }),
-          /* @__PURE__ */ jsx("span", { className: "aw-toolbar__fill" }),
-          /* @__PURE__ */ jsx(Button, { size: "sm", kind: "ghost", onClick: () => setTab("Work"), children: "All work \u2192" })
-        ] }),
-        needs.length ? /* @__PURE__ */ jsx(WorkList, { tickets: needs.slice(0, 5) }) : /* @__PURE__ */ jsx(
-          Empty,
-          {
-            title: "Nothing needs you",
-            hint: "Every open request is moving. New and review requests appear here.",
-            action: /* @__PURE__ */ jsx(Button, { size: "sm", onClick: () => setModal2({ kind: "task", projectId: project.id }), children: "Add work" })
-          }
-        )
-      ] }),
+      /* @__PURE__ */ jsx("section", { className: "aw-project__section", "aria-label": "Needs attention", children: /* @__PURE__ */ jsx(
+        CaptainDigest,
+        {
+          project,
+          needs,
+          movingCount: moving.length,
+          rulesCount,
+          refresh,
+          setTab
+        }
+      ) }),
       /* @__PURE__ */ jsxs("section", { className: "aw-project__section", "aria-label": "Project health", children: [
         /* @__PURE__ */ jsxs("div", { className: "aw-row-h", children: [
           /* @__PURE__ */ jsx("p", { className: "aw-project__health", children: health }),
@@ -19052,6 +19111,87 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
         )
       ] }),
       /* @__PURE__ */ jsx("section", { className: "aw-project__section", children: /* @__PURE__ */ jsx(Brief, { project, refresh, setTab }) })
+    ] });
+  }
+  function CaptainDigest({ project, needs, movingCount, rulesCount, refresh, setTab }) {
+    const { api, openTicket, setModal: setModal2 } = useAdmin();
+    const [command, setCommand] = useState("");
+    const [busy, setBusy] = useState(false);
+    const [notice, setNotice] = useState(null);
+    const [err, setErr] = useState(null);
+    const runSteer = async (text) => {
+      const clean = text.trim();
+      if (!clean || busy) return;
+      setBusy(true);
+      setErr(null);
+      setNotice(null);
+      try {
+        const out = await api("POST", `${pathFor3(project)}/steer`, { command: clean });
+        setCommand("");
+        setNotice(out?.summary || "Done.");
+        void refresh();
+      } catch (error) {
+        setErr(errorText2(error));
+      } finally {
+        setBusy(false);
+      }
+    };
+    const submit = (event) => {
+      event.preventDefault();
+      void runSteer(command);
+    };
+    return /* @__PURE__ */ jsxs("div", { className: "aw-captain", children: [
+      /* @__PURE__ */ jsxs("div", { className: "aw-captain__head", children: [
+        /* @__PURE__ */ jsxs("div", { className: "aw-captain__title", children: [
+          /* @__PURE__ */ jsx("h3", { children: "Needs you" }),
+          /* @__PURE__ */ jsx(Tag, { tone: needs.length ? "warn" : "ok", children: needs.length ? `${needs.length} waiting` : "All clear" }),
+          movingCount ? /* @__PURE__ */ jsxs(Tag, { tone: "info", children: [
+            movingCount,
+            " in progress"
+          ] }) : null,
+          rulesCount ? /* @__PURE__ */ jsxs(Tag, { children: [
+            rulesCount,
+            " house rule",
+            rulesCount === 1 ? "" : "s"
+          ] }) : null
+        ] }),
+        /* @__PURE__ */ jsxs("div", { className: "aw-captain__actions", children: [
+          /* @__PURE__ */ jsx(Button, { size: "sm", onClick: () => setModal2({ kind: "task", projectId: project.id }), children: "Add work" }),
+          /* @__PURE__ */ jsx(Button, { size: "sm", kind: "ghost", onClick: () => setTab("Work"), children: "All work \u2192" })
+        ] })
+      ] }),
+      needs.length ? /* @__PURE__ */ jsx("ul", { className: "aw-captain__rows", children: needs.slice(0, 5).map((ticket) => /* @__PURE__ */ jsxs("li", { className: "aw-captain__row", children: [
+        /* @__PURE__ */ jsxs("button", { type: "button", className: "aw-captain__link", onClick: () => openTicket(ticket.id), children: [
+          /* @__PURE__ */ jsxs("span", { className: "aw-mono aw-muted", children: [
+            "#",
+            ticket.id
+          ] }),
+          /* @__PURE__ */ jsx("span", { className: "aw-captain__rowtitle", children: ticket.title })
+        ] }),
+        /* @__PURE__ */ jsxs("div", { className: "aw-captain__meta", children: [
+          /* @__PURE__ */ jsx(StatusPill, { status: ticket.status }),
+          ticket.proposed ? /* @__PURE__ */ jsx(Tag, { tone: "warn", children: "Proposed" }) : null,
+          ticket.proposalSource ? /* @__PURE__ */ jsx(Tag, { children: ticket.proposalSource }) : null,
+          /* @__PURE__ */ jsx("span", { className: "aw-muted aw-captain__age", children: ago(ticket.updated_at ?? ticket.created_at) }),
+          ticket.status === "new" || ticket.proposed ? /* @__PURE__ */ jsx(Button, { size: "sm", disabled: busy, onClick: () => void runSteer(`approve #${ticket.id}`), children: "Approve" }) : /* @__PURE__ */ jsx(Button, { size: "sm", kind: "ghost", onClick: () => openTicket(ticket.id), children: "Review" })
+        ] })
+      ] }, ticket.id)) }) : /* @__PURE__ */ jsx("p", { className: "aw-captain__calm", children: "Nothing waiting on a decision. Use the 1-line steer bar below to file work, save a permanent House Rule, or run Watchmen." }),
+      /* @__PURE__ */ jsxs("form", { className: "aw-captain__steer", onSubmit: submit, children: [
+        /* @__PURE__ */ jsx(
+          "input",
+          {
+            type: "text",
+            "aria-label": "Steer project in one line",
+            placeholder: "Steer in one line: approve #12 \xB7 remember: never touch pricing \xB7 run watchmen \xB7 or describe a fix",
+            value: command,
+            disabled: busy,
+            onChange: (e) => setCommand(e.target.value)
+          }
+        ),
+        /* @__PURE__ */ jsx(Button, { type: "submit", kind: "primary", size: "sm", busy, disabled: !command.trim(), children: "Send" })
+      ] }),
+      notice ? /* @__PURE__ */ jsx("p", { className: "aw-captain__notice", role: "status", children: notice }) : null,
+      err ? /* @__PURE__ */ jsx("p", { className: "aw-captain__err", role: "alert", children: err }) : null
     ] });
   }
   function Brief({ project, refresh, setTab }) {
@@ -19249,7 +19389,8 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     const [reliability, setReliability] = useState(config.reliability !== false);
     const [conversion, setConversion] = useState(config.conversion !== false);
     const [operations, setOperations] = useState(config.operations !== false);
-    const [cap, setCap] = useState(String(config.dailyCap ?? 3));
+    const [cap, setCap] = useState(String(config.dailyProposalCap ?? config.dailyCap ?? 3));
+    const [runWhen, setRunWhen] = useState(String(config.runWhen ?? ""));
     const [digestEnabled, setDigestEnabled] = useState(Boolean(project.digestEnabled));
     const [runNote, setRunNote] = useState(null);
     const [digest, setDigest] = useState(null);
@@ -19259,7 +19400,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
       if (!capValid) return;
       void write(async () => {
         await api("PATCH", pathFor3(project), {
-          watchmen: { enabled: enabled2, reliability, conversion, operations, dailyCap: capNumber },
+          watchmen: { enabled: enabled2, reliability, conversion, operations, dailyProposalCap: capNumber, runWhen: runWhen.trim() },
           digestEnabled
         });
         void refresh();
@@ -19285,8 +19426,22 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     });
     const digestText = digest ? [digest.summary, digest.text, digest.markdown].find((value) => typeof value === "string" && value.trim()) ?? null : null;
     const digestLines = digest && Array.isArray(digest.highlights) ? digest.highlights.filter((line) => typeof line === "string") : [];
+    const activeAreas = [
+      reliability ? "Reliability" : null,
+      conversion ? "Conversion" : null,
+      operations ? "Operations" : null
+    ].filter(Boolean);
     return /* @__PURE__ */ jsxs("section", { className: "aw-project__section", id: "project-watchmen", children: [
       /* @__PURE__ */ jsx("h3", { children: "Watchmen & weekly digest" }),
+      /* @__PURE__ */ jsxs("div", { className: "aw-cadence", "aria-label": "Automation cadence", children: [
+        /* @__PURE__ */ jsx("span", { className: `aw-cadence__pill${enabled2 ? " is-on" : ""}`, children: enabled2 ? `Daily check \xB7 ${activeAreas.length ? activeAreas.join(", ") : "No areas"} \xB7 Cap ${capValid ? capNumber : 3}/day` : "Watchmen paused" }),
+        runWhen.trim() ? /* @__PURE__ */ jsxs("span", { className: "aw-cadence__pill", children: [
+          "Only when: ",
+          runWhen.trim()
+        ] }) : null,
+        project.slackChannelId ? /* @__PURE__ */ jsx("span", { className: "aw-cadence__pill", children: "Slack 5m burst grouping on" }) : null,
+        /* @__PURE__ */ jsx("span", { className: `aw-cadence__pill${digestEnabled ? " is-on" : ""}`, children: digestEnabled ? "Friday digest active" : "Friday digest off" })
+      ] }),
       /* @__PURE__ */ jsxs("div", { className: "aw-project__form", children: [
         /* @__PURE__ */ jsx(Field, { label: "Standing Watchmen", hint: "Scheduled checks that spot broken links, drop-offs and errors, then propose small fixes for your approval.", children: /* @__PURE__ */ jsxs("label", { className: "aw-check", children: [
           /* @__PURE__ */ jsx("input", { type: "checkbox", checked: enabled2, onChange: (e) => setEnabled(e.target.checked) }),
@@ -19306,6 +19461,22 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
             /* @__PURE__ */ jsx("span", { children: "Operations \u2014 deploy and spend health" })
           ] })
         ] }),
+        /* @__PURE__ */ jsx(
+          Field,
+          {
+            label: "Only act when\u2026 (optional)",
+            hint: "Plain-English filter for Watchmen and bound Slack channels. Leave blank to review every finding.",
+            children: /* @__PURE__ */ jsx(
+              "input",
+              {
+                maxLength: 300,
+                value: runWhen,
+                placeholder: "e.g. only live outages, checkout bugs, or broken forms",
+                onChange: (e) => setRunWhen(e.target.value)
+              }
+            )
+          }
+        ),
         /* @__PURE__ */ jsx(
           Field,
           {

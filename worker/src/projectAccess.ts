@@ -86,7 +86,7 @@ export async function authorizeWorkbenchRoute(env: Env, user: Identity, method: 
     || method === 'PUT' && (action === '/repo' || action === '/solutions' || /^\/secrets\/[^/]+$/.test(action))
     || method === 'POST' && /^\/integrations\/[^/]+\/verify$/.test(action)
     || method === 'DELETE' && (action === '/site' || /^\/secrets\/[^/]+$/.test(action))
-    || method === 'POST' && (['/mentions','/git-token','/repo/create','/repo/github','/pipelines/xcode-cloud/workflow','/onboarding/chat','/site/retry','/site/publish','/site/rollback','/site/host','/site/domain','/site/rebuild','/site'].includes(action) || /^\/secrets\/[^/]+\/reveal$/.test(action));
+    || method === 'POST' && (['/mentions','/git-token','/repo/create','/repo/github','/pipelines/xcode-cloud/workflow','/onboarding/chat','/steer','/site/retry','/site/publish','/site/rollback','/site/host','/site/domain','/site/rebuild','/site'].includes(action) || /^\/secrets\/[^/]+\/reveal$/.test(action));
   return allowed && canWorkProject(env,user,projectId);
 }
 

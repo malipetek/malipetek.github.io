@@ -361,3 +361,29 @@ test('handleSlackMessage: creates a proposed ticket with a work packet and the c
     error: 'no_owner',
   });
 });
+
+test('handleSlackMessage groups 5-minute bursts into one open proposal and respects watchmen runWhen', async () => {
+  const { sql, env } = fixture();
+  seedUser(sql, 'u1', 'owner@example.com');
+  seedProject(sql, { id: 'p-burst', owner: 'u1', slackChannelId: 'C77777' });
+  sql.prepare(`UPDATE projects SET watchmen_config = ? WHERE id = 'p-burst'`).run(
+    JSON.stringify({ enabled: true, reliability: true, runWhen: 'only checkout bug or crash' }),
+  );
+
+  // Off-topic chatter is filtered out by runWhen.
+  const ignored = await handleSlackMessage(env, { channelId: 'C77777', userName: 'Ayse', text: 'Anyone up for lunch?' });
+  assert.deepEqual(ignored, { ok: false, error: 'filtered_by_run_when' });
+
+  // Matching burst folds into one proposal.
+  const first = await handleSlackMessage(env, { channelId: 'C77777', userName: 'Ayse', text: 'Checkout bug on Safari' });
+  assert.ok(first.ok);
+  assert.equal(first.grouped, undefined);
+  const second = await handleSlackMessage(env, { channelId: 'C77777', userName: 'Can', text: 'Same checkout crash on iOS' });
+  assert.ok(second.ok);
+  assert.equal(second.ticketId, first.ticketId);
+  assert.equal(second.grouped, true);
+
+  const msgs = sql.prepare('SELECT body FROM ticket_messages WHERE ticket_id = ? ORDER BY id').all(first.ticketId) as { body: string }[];
+  assert.equal(msgs.length, 2);
+  assert.match(msgs[1].body, /Can: Same checkout crash/);
+});

@@ -1,5 +1,5 @@
 /** Only project-scoped, current-session portal operations. Never use cat_ or global admin tokens. */
-const operations = ['project.read','project.update','recipients.list','mentions.send','work.list','work.draft','work.queue','transcript.extract','membership.role','watchmen.run','digest.read','digest.send','pipelines.read','pipelines.xcode_cloud_workflow','onboarding.read','onboarding.update','onboarding.chat'];
+const operations = ['project.read','project.update','project.steer','recipients.list','mentions.send','work.list','work.draft','work.queue','transcript.extract','membership.role','watchmen.run','digest.read','digest.send','pipelines.read','pipelines.xcode_cloud_workflow','onboarding.read','onboarding.update','onboarding.chat'];
 export const PROJECT_OPERATIONS = {
   description: 'Read or update a project, list its people or work, notify saved-message recipients, or create a draft/queued system task. Uses current signed-in portal authority. project.update can also change the project owner (ownerUserId: a person already attached to the project, by account id or email; null clears it) — the owner\'s own Cloudflare and GitHub connections then carry the project\'s deploys and repo access, so the person must be attached first. project.update also sets the factory guardrails: houseRules (plain-English rules every run obeys), protectedAreas (frozen corners: a path, optionally with a note), monthlyBudgetCents (the monthly AI spend cap in cents, null for no limit) and slackChannelId (the Slack channel proposals and run notices post to, null clears it). project.update also sets watchmen (standing checks config: enabled plus reliability/conversion/operations areas and the daily proposal cap) and digestEnabled (the Friday executive digest). watchmen.run runs the project\'s watchmen now; digest.read previews this week\'s digest; digest.send sends it now (force: false keeps the cadence). pipelines.read inspects automated build pipelines (Xcode Cloud, GitHub Actions, Expo EAS); pipelines.xcode_cloud_workflow creates an Xcode Cloud archive/TestFlight workflow via App Store Connect (productId, name, branch, scheme, containerFilePath, testFlight). onboarding.read loads the project\'s live onboarding guide & persisted chat; onboarding.update saves step progress (currentStep, dismissed, skipStep, unskipStep, skippedSteps, resetChat); onboarding.chat talks to the dedicated project onboarding agent (message, stepId). transcript.extract turns a pasted meeting/call transcript (title optional) into proposed client requests on the project. membership.role sets a trusted member\'s role (userId, role approver|reporter). work.queue creates a NEW approved task; it does not modify an existing ticket. Secrets, membership grants, global settings and raw runner execution require a super-admin decision and are unavailable here. To give a client (by email, account or not) access to a project, use admin_directory with action "invite".',
   parameters: {
@@ -17,7 +17,7 @@ export const PROJECT_OPERATIONS = {
       force:{type:'boolean'},
       productId:{type:'string'}, branch:{type:'string'}, scheme:{type:'string'}, containerFilePath:{type:'string'}, testFlight:{type:'boolean'},
       currentStep:{oneOf:[{type:'string'},{type:'null'}]}, dismissed:{type:'boolean'}, skipStep:{type:'string'}, unskipStep:{type:'string'}, skippedSteps:{type:'array',items:{type:'string'}}, resetChat:{type:'boolean'},
-      message:{type:'string'}, stepId:{type:'string'},
+      message:{type:'string'}, stepId:{type:'string'}, command:{type:'string'},
       transcript:{type:'string'},
       userId:{type:'string'}, role:{type:'string',enum:['approver','reporter']},
       title:{type:'string'}, priority:{type:'string'}, executor:{type:'string'}, requires:{type:'array',items:{type:'string'}},
@@ -33,6 +33,9 @@ export function projectOperationRequest(operation,args={}) {
   switch(operation) {
     case 'project.read': return {method:'GET',path:project};
     case 'project.update': return {method:'PATCH',path:project,body:pick(args,['name','kind','brief','ownerUserId','houseRules','protectedAreas','monthlyBudgetCents','slackChannelId','watchmen','digestEnabled'])};
+    case 'project.steer':
+      if(typeof args.command!=='string'||!args.command.trim()) throw new Error('command_required');
+      return {method:'POST',path:`${project}/steer`,body:{command:args.command.trim()}};
     case 'watchmen.run': return {method:'POST',path:`${project}/watchmen/run`};
     case 'digest.read': return {method:'GET',path:`${project}/digest`};
     case 'digest.send': return {method:'POST',path:`${project}/digest/send`,body:pick(args,['force'])};

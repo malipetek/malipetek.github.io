@@ -18,6 +18,7 @@ export interface WatchmenConfig {
   reliability: boolean;
   operations: boolean;
   dailyProposalCap: number;
+  runWhen?: string;
 }
 
 export const DEFAULT_WATCHMEN_CONFIG: WatchmenConfig = {
@@ -38,12 +39,97 @@ export function cleanWatchmenConfig(raw: unknown): WatchmenConfig | false {
     if (typeof value[key] !== 'boolean') return false;
     config[key] = value[key];
   }
-  if (value.dailyProposalCap !== undefined) {
-    const cap = value.dailyProposalCap;
-    if (typeof cap !== 'number' || !Number.isInteger(cap) || cap < 1 || cap > 10) return false;
-    config.dailyProposalCap = cap;
+  const rawCap = value.dailyProposalCap !== undefined ? value.dailyProposalCap : value.dailyCap;
+  if (rawCap !== undefined) {
+    if (typeof rawCap !== 'number' || !Number.isInteger(rawCap) || rawCap < 1 || rawCap > 10) return false;
+    config.dailyProposalCap = rawCap;
+  }
+  if (value.runWhen !== undefined) {
+    if (value.runWhen === null) {
+      delete config.runWhen;
+    } else if (typeof value.runWhen === 'string') {
+      const cleaned = value.runWhen.trim().slice(0, 300);
+      if (cleaned) config.runWhen = cleaned;
+      else delete config.runWhen;
+    } else {
+      return false;
+    }
   }
   return config;
+}
+
+const STOP_WORDS = new Set([
+  'only', 'when', 'act', 'run', 'if', 'the', 'and', 'for', 'with', 'that', 'this', 'from', 'are', 'about', 'there', 'have', 'been', 'into', 'over', 'your', 'our', 'any', 'real', 'issue', 'issues',
+]);
+
+/**
+ * Plain-English "Only act when…" filter (inspired by Capy automations):
+ * keeps noisy channels and watchmen focused on what the team cares about.
+ * Uses DeepSeek when configured; falls back to fast deterministic matching.
+ */
+export async function matchesRunWhen(
+  env: Env,
+  runWhen: string | undefined | null,
+  candidate: { area?: string; title: string; detail: string },
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ allow: boolean; reason?: string }> {
+  const rule = (runWhen ?? '').trim();
+  if (!rule) return { allow: true };
+  const haystack = `${candidate.area ?? ''} ${candidate.title} ${candidate.detail}`.toLowerCase();
+
+  if (env.DEEPSEEK_API_KEY) {
+    const base = (env.DEEPSEEK_API_BASE || 'https://api.deepseek.com').replace(/\/+$/, '');
+    try {
+      const res = await fetchImpl(`${base}/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${env.DEEPSEEK_API_KEY}` },
+        body: JSON.stringify({
+          model: env.DEEPSEEK_MODEL || 'deepseek-chat',
+          temperature: 0,
+          max_tokens: 120,
+          response_format: { type: 'json_object' },
+          messages: [
+            {
+              role: 'system',
+              content:
+                'Decide if an incoming finding/message matches the project owner\'s "Only act when…" filter. Reply JSON only: {"allow":boolean,"reason":"short phrase"}.',
+            },
+            {
+              role: 'user',
+              content: `Filter rule: ${rule}\nArea: ${candidate.area ?? 'general'}\nTitle: ${candidate.title}\nDetail: ${candidate.detail.slice(0, 1000)}`,
+            },
+          ],
+        }),
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+        const parsed = JSON.parse(data.choices?.[0]?.message?.content ?? '{}') as { allow?: unknown; reason?: unknown };
+        if (typeof parsed.allow === 'boolean') {
+          return {
+            allow: parsed.allow,
+            reason: typeof parsed.reason === 'string' ? parsed.reason.slice(0, 120) : undefined,
+          };
+        }
+      }
+    } catch {
+      /* fall through to deterministic matcher */
+    }
+  }
+
+  // Deterministic matcher: handle explicit exclusions ("not X", "ignore X", "no X") first, then require at least one keyword overlap.
+  const lowerRule = rule.toLowerCase();
+  const negMatch = /\b(?:not|ignore|skip|exclude|no)\s+([a-z0-9_-]{3,})/.exec(lowerRule);
+  if (negMatch && haystack.includes(negMatch[1])) {
+    return { allow: false, reason: `excluded_${negMatch[1]}` };
+  }
+  const tokens = lowerRule
+    .replace(/[^a-z0-9\s-]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !STOP_WORDS.has(w) && !(negMatch && w === negMatch[1]));
+  if (!tokens.length) return { allow: true };
+  const hit = tokens.some((tok) => haystack.includes(tok) || (tok.endsWith('s') && tok.length > 4 && haystack.includes(tok.slice(0, -1))));
+  return hit ? { allow: true } : { allow: false, reason: 'run_when_mismatch' };
 }
 
 /** Watchmen config off the database (a JSON string), tolerating anything. */
@@ -368,6 +454,13 @@ export async function runProjectWatchmen(
     let skippedCap = false;
     const perAreaCreated: Record<string, number> = {};
     for (const finding of findings) {
+      if (config.runWhen) {
+        const verdict = await matchesRunWhen(env, config.runWhen, finding, fetchImpl);
+        if (!verdict.allow) {
+          finding.reason = verdict.reason || 'run_when_filtered';
+          continue;
+        }
+      }
       if (created >= remaining) {
         skippedCap = true;
         finding.reason = 'daily_cap';

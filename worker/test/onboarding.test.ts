@@ -4,8 +4,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import {
   __resetOnboardingCacheForTests,
+  appendProjectHouseRule,
   buildProjectOnboarding,
   chatProjectOnboarding,
+  steerProjectCaptain,
   updateOnboardingState,
 } from '../src/onboarding.ts';
 import { sealProjectSecret } from '../src/projectAccess.ts';
@@ -290,5 +292,48 @@ test('buildProjectOnboarding, updateOnboardingState and chatProjectOnboarding ru
   if (chat.ok) {
     assert.equal(chat.onboarding.messages.length, 2);
     assert.equal(chat.onboarding.steps.find((s) => s.id === 'pipelines')?.state, 'skipped');
+  }
+
+  // Captain 1-line steer: remember rule, queue a task, approve it, dismiss it.
+  const remembered = await steerProjectCaptain(
+    env,
+    'p-leziz',
+    { userId: 'u-admin', email: 'malipetek@gmail.com', name: 'Ali', role: 'admin' },
+    'remember: Never touch Turkish pricing without asking',
+  );
+  assert.equal(remembered.ok, true);
+  if (remembered.ok) {
+    assert.equal(remembered.action, 'remembered');
+    assert.match(remembered.summary, /Saved to House Rules/);
+  }
+  const dup = await appendProjectHouseRule(env, 'p-leziz', 'never touch turkish pricing without asking');
+  assert.equal(dup.ok, true);
+  if (dup.ok) assert.equal(dup.alreadyPresent, true);
+
+  const created = await steerProjectCaptain(
+    env,
+    'p-leziz',
+    { userId: 'u-admin', email: 'malipetek@gmail.com', name: 'Ali', role: 'admin' },
+    'Fix mobile checkout spacing',
+  );
+  assert.equal(created.ok, true);
+  if (created.ok && created.ticketId) {
+    assert.equal(created.action, 'queued');
+    const approved = await steerProjectCaptain(
+      env,
+      'p-leziz',
+      { userId: 'u-admin', email: 'malipetek@gmail.com', name: 'Ali', role: 'admin' },
+      `approve #${created.ticketId}`,
+    );
+    assert.equal(approved.ok, true);
+    if (approved.ok) assert.equal(approved.action, 'approved');
+    const dismissed = await steerProjectCaptain(
+      env,
+      'p-leziz',
+      { userId: 'u-admin', email: 'malipetek@gmail.com', name: 'Ali', role: 'admin' },
+      `dismiss #${created.ticketId}`,
+    );
+    assert.equal(dismissed.ok, true);
+    if (dismissed.ok) assert.equal(dismissed.action, 'dismissed');
   }
 });
