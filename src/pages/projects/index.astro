@@ -1,0 +1,238 @@
+---
+import Base from '../../layouts/Base.astro';
+import { getCollection } from 'astro:content';
+
+// The editor's `order` first, then the year.
+const projects = (await getCollection('projects')).sort(
+  (a, b) => a.data.order - b.data.order || (a.data.year ?? 0) - (b.data.year ?? 0),
+);
+
+const KIND = {
+  'shopify-app': 'Shopify app',
+  'mobile-app': 'Mobile app',
+  game: 'Game',
+  tool: 'Tool',
+  experiment: 'Experiment',
+};
+const STATUS = {
+  live: 'Live',
+  beta: 'Beta',
+  archived: 'Archived',
+  wip: 'Work in progress',
+};
+---
+
+<Base
+  site="lab"
+  title="Products — M. Ali Petek"
+  description="Apps, games and tools built over the years: what they are, what state they are in, and where to use them."
+  current="/projects"
+>
+  <header class="sect-head">
+    <p class="sect-kicker">04 / Products</p>
+    <h1 class="sect-title page-title">Products</h1>
+    <p class="sect-note">Apps, games and tools I made and still run.</p>
+  </header>
+
+  {
+    projects.length > 0 ? (
+      <ol class="project-rows">
+        {projects.map((p) => (
+          <li class="project-row">
+            <div class="project-row-main">
+              <a class="project-row-title" href={`/projects/${p.id}`}>
+                {p.data.title}
+              </a>
+              {p.data.tagline && (
+                <p class="project-row-tagline">{p.data.tagline}</p>
+              )}
+            </div>
+            <p class="project-row-kind">{KIND[p.data.kind]}</p>
+            <p class="project-row-status" data-status={p.data.status}>
+              {STATUS[p.data.status]}
+            </p>
+            <p class="project-row-year">{p.data.year ?? ''}</p>
+            <p class="project-row-links">
+              {p.data.links.map((l) => (
+                <a href={l.url}>
+                  {l.label}
+                  <span aria-hidden="true"> ↗</span>
+                </a>
+              ))}
+            </p>
+          </li>
+        ))}
+      </ol>
+    ) : (
+      <p class="muted">Nothing here yet.</p>
+    )
+  }
+</Base>
+
+<style>
+  .page-title {
+    font-size: clamp(2.6rem, 7.2vw, 6.2rem);
+    line-height: 0.94;
+    letter-spacing: -0.028em;
+  }
+
+  .project-rows {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .project-row {
+    --row-pad: clamp(0.4rem, 1.2vw, 0.8rem);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 7.5rem 8rem 4.5rem 5.5rem;
+    align-items: baseline;
+    gap: 0.35rem clamp(0.9rem, 2.6vw, 2rem);
+    padding: 1.15rem var(--row-pad);
+    margin-inline: calc(-1 * var(--row-pad));
+    border-top: 1px solid var(--rule);
+    transition: background var(--dur) var(--ease);
+  }
+
+  /* The section head's rule is the list's top rule; a second one would double it. */
+  .project-rows > li:first-child .project-row {
+    border-top: 0;
+  }
+
+  .project-row-main {
+    display: grid;
+    gap: 0.25rem;
+    min-width: 0;
+  }
+
+  .project-row-title {
+    font-family: var(--font-body);
+    font-size: 20px;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+    text-decoration: none;
+  }
+
+  .project-row-title:hover {
+    text-decoration: underline;
+    text-decoration-color: var(--orange);
+    text-decoration-thickness: 2px;
+    text-underline-offset: 4px;
+  }
+
+  .project-row-tagline {
+    margin: 0;
+    font-family: var(--font-body);
+    font-size: 15px;
+    line-height: 1.5;
+    color: var(--ink-soft);
+    max-width: 68ch;
+  }
+
+  .project-row-kind,
+  .project-row-year,
+  .project-row-status,
+  .project-row-links {
+    margin: 0;
+    font-family: var(--font-mono);
+    line-height: 1.4;
+  }
+
+  .project-row-kind {
+    font-size: 12px;
+    letter-spacing: 0.02em;
+    color: var(--ink-soft);
+  }
+
+  .project-row-status {
+    font-size: 11px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--ink-soft);
+    white-space: nowrap;
+  }
+
+  .project-row-status[data-status='live'] {
+    color: var(--ink);
+  }
+
+  .project-row-status[data-status='live']::before {
+    content: '';
+    display: inline-block;
+    width: 5px;
+    height: 5px;
+    margin-right: 0.45rem;
+    vertical-align: 0.15em;
+    background: var(--orange);
+  }
+
+  .project-row-year {
+    font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-soft);
+    text-align: right;
+  }
+
+  .project-row-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.2rem 0.9rem;
+    justify-content: flex-end;
+    font-size: 11.5px;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+
+  .project-row-links a {
+    color: var(--ink);
+    text-decoration: none;
+    border-bottom: 1px solid var(--rule-strong);
+    padding-bottom: 1px;
+    transition: border-color var(--dur) var(--ease);
+  }
+
+  .project-row-links a:hover {
+    border-bottom-color: var(--orange);
+  }
+
+  .project-row:hover {
+    background: var(--paper);
+  }
+
+  /* Narrow: the metadata becomes one wrapped line under the title instead of
+     columns that cannot line up on a phone. */
+  @media (max-width: 760px) {
+    .project-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 0.35rem 0.9rem;
+    }
+
+    .project-row-main {
+      flex: 1 1 100%;
+    }
+
+    .project-row-year {
+      text-align: left;
+    }
+
+    .project-row-links {
+      margin-left: auto;
+    }
+
+    .project-row-title {
+      font-size: 19px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .project-row,
+    .project-row-links a {
+      transition: none;
+    }
+  }
+</style>

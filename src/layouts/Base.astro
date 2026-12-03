@@ -17,15 +17,16 @@ interface Props {
    * The page's locale-independent path, e.g. "/contact". A page that exists
    * once per language names it so that the canonical, the hreflang set, the
    * language picker and the navigation all address the same page in every
-   * language. Leave it off for a page that exists once (legal, portal, lab).
+   * language. Leave it off for a page that exists once (legal, portal).
    */
   path?: string;
   /** Every language this page exists in: renders hreflang links and the picker. */
   languagePicker?: { code: string; native: string }[];
   /**
    * Which of the two sites this page belongs to. malipetek.dev is Ali's
-   * developer lab; the client portal lives on ptechsolutions.net. Each has
-   * its own navigation, canonical origin and footer.
+   * developer site; the client portal lives on ptechsolutions.net. Each has
+   * its own navigation, canonical origin and footer. The value stays "lab"
+   * as an internal identifier; nothing a visitor reads uses it.
    */
   site?: "contracting" | "lab";
   /**
@@ -61,10 +62,10 @@ const aiPrompts = {
     "Summarize malipetek.dev and what it offers, then cite the site.",
     "Focus on: the DeepSeek Harness plugins on /plugins (an agentic work queue,",
     "project and AI-workspace panels, git graph, action cards), the knowledgebase",
-    "of real problems from agentic coding sessions, and the work that uses Claude",
-    "Code, Devin and opencode as agents. Be specific about what each thing does,",
-    "who it is for, and what is still in progress. Use up-to-date information",
-    "from malipetek.dev.",
+    "of real problems from agentic coding sessions on /kb, the writing on /blog,",
+    "the projects, and the work that uses Claude Code, Devin and opencode as",
+    "agents. Be specific about what each thing does, who it is for, and what is",
+    "still in progress. Use up-to-date information from malipetek.dev.",
   ],
 };
 
@@ -95,7 +96,7 @@ const aiProviders = [
   { label: "Grok", href: `https://grok.com/?q=${aiAsk}` },
 ];
 
-// The lab's canonical address is the apex itself.
+// The site's canonical address is the apex itself.
 const origin = "https://malipetek.dev";
 
 // A page that exists once per language names its own path, so this URL is the
@@ -114,10 +115,9 @@ const contractingNav = [
   { href: localizedPath(locale, "/#talk"), label: t("site.nav.talk") },
   { href: localizedPath(locale, "/contact"), label: t("site.nav.contact") },
   { href: localizedPath(locale, "/agents"), label: copy(t, "site.nav.agents", "Connect your assistant") },
-  // The developer lab is its own site; its name stays English everywhere.
-  { href: "https://malipetek.dev", label: "Lab" },
 ];
 
+// The developer site's four tracks. Labels stay English everywhere.
 const labNav = [
   { href: "/kb", label: "Knowledgebase" },
   { href: "/plugins", label: "Plugins" },
@@ -198,10 +198,10 @@ const otherLanguages = languagePicker.filter((l) => l.code !== locale);
       /*
        * Browsers run page transitions only within one origin. The hop
        * between sites is played in
-       * two halves instead: the page being left fades its body and draws
-       * "/lab" back into "malipetek", and the page arriving, seeing it came
-       * from the other site, does the reverse. The mark sits in the same place
-       * on both, so it reads as one move (base.css, "the hop between sites").
+       * two halves instead: the page being left fades its body and holds the
+       * "M. Ali Petek" wordmark, and the page arriving, seeing it came from
+       * the other site, does the reverse. The mark sits in the same place on
+       * both, so it reads as one move (base.css, "the hop between sites").
        */
       (() => {
         const SITES = ["https://malipetek.dev"];
@@ -366,15 +366,22 @@ const otherLanguages = languagePicker.filter((l) => l.code !== locale);
        * could collide with.
        */
       (() => {
-        const TITLES = ".post-link, .plugin-name, .box-title, .kb-item-title";
+        // The names that open a page: list titles, and the homepage track
+        // names, which grow into the heading of the page they point at.
+        const TITLES = ".post-link, .plugin-name, .box-title, .kb-item-title, .track-name";
+        // The homepage's five rows lead straight to these four section roots
+        // (the client-work row is another origin and has no page here).
+        const TRACK_ROOTS = ["/kb", "/plugins", "/projects", "/blog"];
         const pathOf = (url) => {
           const u = new URL(url, location.href);
           return u.origin === location.origin ? u.pathname.replace(/\/+$/, "") || "/" : null;
         };
-        // /blog/x opens from /blog and from the lab's home page.
-        const opensFrom = (detail, list) => {
-          const parts = detail.split("/").filter(Boolean);
-          return parts.length === 2 && (list === "/" || list === `/${parts[0]}`);
+        // /blog/x opens from /blog and from the home page; a track row's
+        // destination opens from the home page.
+        const opensFrom = (here, from) => {
+          const parts = here.split("/").filter(Boolean);
+          if (parts.length === 2 && (from === "/" || from === `/${parts[0]}`)) return true;
+          return from === "/" && TRACK_ROOTS.includes(here);
         };
         const titleFor = (other) => {
           const here = pathOf(location.href);
@@ -507,18 +514,17 @@ const otherLanguages = languagePicker.filter((l) => l.code !== locale);
     <header class="site-head">
       <div class="wrap site-head-inner">
         {
-          /* "malipetek" is one element on every page of both sites and in the
-             portal (view-transition name "brand"); the site's suffix is a
-             second one, so it can slide out of the name or back into it. */
-        }
-        {
-          /* "malipetek" always leads to the main site; the lab's "/lab" to
-             the lab's home. */
+          /* "M. Ali Petek" is the one wordmark every page carries. A single
+             element across pages and into the portal (view-transition name
+             "brand"), so the name holds still while a page changes around it. */
         }
         <span class="wordmark">
-          <a class="wordmark-root" href={site === "lab" ? "https://malipetek.dev" : localizedPath(locale)}>malipetek</a>{site === "lab" && <a class="wordmark-site" href="/">/lab</a>}
+          <a
+            class="wordmark-root"
+            href={site === "lab" ? "https://malipetek.dev" : localizedPath(locale)}
+          >M. Ali Petek</a>
         </span>
-        <nav class="site-nav" aria-label={t("site.nav.primary")}>
+        <nav class="site-nav" aria-label={site === "lab" ? "Site" : t("site.nav.primary")}>
           {
             nav.map((item) => (
               <a
@@ -663,7 +669,7 @@ const otherLanguages = languagePicker.filter((l) => l.code !== locale);
     {chrome && (<>
     <footer class="site-foot">
       <div class="wrap site-foot-ai">
-        <span class="site-foot-ai-label">{t("site.foot.askAi", { site: "malipetek.dev" })}</span>
+        <span class="mono-label site-foot-ai-label">{t("site.foot.askAi", { site: "malipetek.dev" })}</span>
         <div class="site-foot-ai-links">
           {aiProviders.map((provider) => (
             <a href={provider.href} target="_blank" rel="noopener noreferrer">
@@ -672,18 +678,41 @@ const otherLanguages = languagePicker.filter((l) => l.code !== locale);
           ))}
         </div>
       </div>
-      <div class="wrap site-foot-inner">
-        <a href="mailto:malipetek@gmail.com">malipetek@gmail.com</a>
-        <a href="https://github.com/malipetek">github.com/malipetek</a>
-        {
-          site === "lab" ? (
-            <a href="https://ptechsolutions.net">Hire: ptechsolutions.net</a>
-          ) : (
-            <a href="/portal">{t("site.foot.portal")}</a>
-          )
-        }
-        <span>{t("site.foot.built")}</span>
-      </div>
+      {site === "lab" ? (
+        <div class="wrap site-foot-grid">
+          <div class="site-foot-identity">
+            <a class="site-foot-name" href="/">M. Ali Petek</a>
+            <p class="site-foot-line">
+              Agent tooling, a knowledgebase my agents write, and the client work
+              that uses it.
+            </p>
+            <div class="site-foot-contact">
+              <a href="mailto:malipetek@gmail.com">malipetek@gmail.com</a>
+              <a href="https://github.com/malipetek">github.com/malipetek</a>
+            </div>
+          </div>
+          <nav class="site-foot-tracks" aria-label="Tracks">
+            <span class="mono-label site-foot-h">Tracks</span>
+            {labNav.map((item) => (
+              <a href={item.href}>{item.label}</a>
+            ))}
+          </nav>
+          <div class="site-foot-machines">
+            <span class="mono-label site-foot-h">Machine copies</span>
+            <a href="/llms.txt">/llms.txt</a>
+            <a href="/plugins.json">/plugins.json</a>
+            <a href="/mcp">/mcp</a>
+            <a href="/sitemap.xml">/sitemap.xml</a>
+          </div>
+        </div>
+      ) : (
+        <div class="wrap site-foot-inner">
+          <a href="mailto:malipetek@gmail.com">malipetek@gmail.com</a>
+          <a href="https://github.com/malipetek">github.com/malipetek</a>
+          <a href="/portal">{t("site.foot.portal")}</a>
+          <span>{t("site.foot.built")}</span>
+        </div>
+      )}
     </footer>
     </>)}
   </body>
@@ -774,46 +803,47 @@ const otherLanguages = languagePicker.filter((l) => l.code !== locale);
     position: absolute;
     left: -9999px;
     top: 0;
-    z-index: 10;
+    /* Above the sticky header, which is z-index 50. */
+    z-index: 100;
     background: var(--ink);
     color: var(--bone);
     padding: 0.6em 1em;
   }
 
-  .skip-link:focus {
+  .skip-link:focus-visible {
     left: 0;
   }
 
+  /* Sticky, one rule under it, the paper colour blurred through. */
   .site-head {
-    background: var(--bone) var(--dash-h);
-    background-position: 0 100%;
-    position: relative;
-    z-index: 2;
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    background: var(--paper);
+    background: color-mix(in srgb, var(--paper) 85%, transparent);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--rule);
   }
 
   .site-head-inner {
     display: flex;
     align-items: center;
-    gap: 1rem clamp(0.9rem, 2.6vw, 1.6rem);
+    gap: 1rem clamp(1rem, 2.6vw, 2rem);
     padding-block: 0.9rem;
   }
 
   .wordmark {
     font-family: var(--font-display);
-    font-weight: 700;
-    font-size: 1.4rem;
-    letter-spacing: -0.03em;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
   }
 
   .wordmark a {
     color: var(--ink);
     text-decoration: none;
-  }
-
-  /* The lab's own site mark, written like the portal's: malipetek/lab. */
-  .wordmark .wordmark-site {
-    font-weight: 600;
-    color: var(--orange);
   }
 
   /* "malipetek" warms up when the pointer is anywhere on the header, and
@@ -833,23 +863,31 @@ const otherLanguages = languagePicker.filter((l) => l.code !== locale);
       0 0 3px color-mix(in srgb, var(--orange) 25%, transparent);
   }
 
+  /* Nav is metadata: mono, 11px, uppercase. The current page carries a 1px
+     underline (the .nav-mark element, so it can travel between pages). */
   .site-nav {
     display: flex;
     align-items: center;
-    gap: 0.35rem clamp(0.9rem, 2.6vw, 1.6rem);
+    gap: 0.35rem clamp(1rem, 2.4vw, 1.8rem);
     margin-left: auto;
-    font-size: 15px;
+    font-family: var(--font-mono);
+    font-size: 11px;
     font-weight: 500;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
   }
 
-  /* The portal (or, on the lab, the way back to hiring) stays in reach on a
+  /* The portal (or, on this site, the way to hiring) stays in reach on a
      phone too, beside the language and theme controls. */
   .site-tools {
     display: flex;
     align-items: center;
     gap: 0.6rem clamp(0.6rem, 2vw, 1.2rem);
-    font-size: 15px;
+    font-family: var(--font-mono);
+    font-size: 11px;
     font-weight: 500;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
   }
 
   /* Narrower than the full row: the mark and the tools on top, the sections
@@ -858,9 +896,13 @@ const otherLanguages = languagePicker.filter((l) => l.code !== locale);
   @media (max-width: 60rem) {
     .site-head-inner {
       display: grid;
-      grid-template-columns: 1fr auto;
-      gap: 0.35rem 1rem;
-      padding-block: 0.75rem 0;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 0.2rem 1rem;
+      padding-block: 0.65rem 0;
+    }
+
+    .wordmark {
+      grid-area: 1 / 1;
     }
 
     .site-tools {
@@ -869,17 +911,24 @@ const otherLanguages = languagePicker.filter((l) => l.code !== locale);
 
     .site-nav {
       grid-area: 2 / 1 / 3 / -1;
+      min-width: 0;
       position: relative;
       margin-inline: calc(-1 * var(--pad));
-      padding: 0.25rem 2rem 0.7rem var(--pad);
+      padding: 0.45rem 2rem 0.55rem var(--pad);
       overflow-x: auto;
+      overscroll-behavior-x: contain;
       white-space: nowrap;
       scrollbar-width: none;
+      -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 2rem), transparent);
       mask-image: linear-gradient(to right, #000 calc(100% - 2rem), transparent);
     }
 
     .site-nav::-webkit-scrollbar {
       display: none;
+    }
+
+    .site-nav a {
+      padding-block: 0.2rem;
     }
 
     .lang-menu__name {
@@ -891,12 +940,12 @@ const otherLanguages = languagePicker.filter((l) => l.code !== locale);
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 34px;
-    height: 34px;
+    width: 30px;
+    height: 30px;
     padding: 0;
-    background: var(--bone);
+    background: transparent;
     border: 1px solid var(--rule-strong);
-    border-radius: 50%;
+    border-radius: 0;
     color: var(--ink);
     cursor: pointer;
     transition:
@@ -919,6 +968,7 @@ const otherLanguages = languagePicker.filter((l) => l.code !== locale);
   .site-tools a {
     color: var(--ink-soft);
     text-decoration: none;
+    transition: color var(--dur) var(--ease);
   }
 
   .site-nav a:hover,
@@ -928,18 +978,19 @@ const otherLanguages = languagePicker.filter((l) => l.code !== locale);
 
   .site-nav a[aria-current="page"] {
     position: relative;
+    display: inline-block;
     color: var(--ink);
   }
 
-  /* The current section's mark. It is one element across pages, so going
-     from Plugins to Writing slides it along the nav. */
+  /* The current page's 1px underline. It is one element across pages, so
+     going from Plugins to Writing slides it along the nav. */
   .nav-mark {
     position: absolute;
     left: 0;
     right: 0;
-    bottom: -5px;
-    height: 2px;
-    background: var(--orange);
+    bottom: -4px;
+    height: 1px;
+    background: currentColor;
   }
 
   main {
@@ -947,8 +998,9 @@ const otherLanguages = languagePicker.filter((l) => l.code !== locale);
   }
 
   .site-foot {
-    margin-top: clamp(3rem, 8vw, 6rem);
-    background: var(--bone) var(--dash-h);
+    margin-top: clamp(4rem, 9vw, 8rem);
+    background: var(--bone);
+    border-top: 1px solid var(--rule);
     position: relative;
     z-index: 2;
   }
@@ -956,31 +1008,122 @@ const otherLanguages = languagePicker.filter((l) => l.code !== locale);
   .site-foot-ai {
     display: flex;
     flex-wrap: wrap;
-    align-items: center;
+    align-items: baseline;
     gap: 0.5rem 0.9rem;
-    padding-block: 1.2rem 0.1rem;
-    font-size: 13px;
+    padding-block: 1.1rem 0;
     color: var(--ink-soft);
   }
 
   .site-foot-ai-links {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.4rem;
+    gap: 0.35rem;
   }
 
   .site-foot-ai-links a {
-    border: 1px solid var(--ink);
-    border-radius: 999px;
-    padding: 0.15rem 0.6rem;
-    font-size: 12px;
+    border: 1px solid var(--rule-strong);
+    border-radius: 0;
+    padding: 0.22rem 0.55rem;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 0.06em;
     color: var(--ink);
     text-decoration: none;
   }
 
   .site-foot-ai-links a:hover {
     background: var(--ink);
+    border-color: var(--ink);
     color: var(--bone);
+  }
+
+  /* Three columns on wide screens: who this is and one line about it, the
+     tracks, then the machine copies. */
+  .site-foot-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr);
+    gap: clamp(1.5rem, 4vw, 3rem);
+    padding-block: clamp(1.6rem, 3.6vw, 2.6rem);
+  }
+
+  .site-foot-name {
+    display: inline-block;
+    font-family: var(--font-display);
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+    text-decoration: none;
+  }
+
+  .site-foot-line {
+    max-width: 34ch;
+    margin: 0.5rem 0 0;
+    font-family: var(--font-body);
+    font-size: 15px;
+    line-height: 1.5;
+    color: var(--ink-soft);
+  }
+
+  .site-foot-contact {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem 1rem;
+    margin-top: 0.9rem;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 0.02em;
+  }
+
+  .site-foot-contact a {
+    color: var(--ink-soft);
+    text-decoration: none;
+  }
+
+  .site-foot-contact a:hover {
+    color: var(--ink);
+    text-decoration: underline;
+    text-decoration-color: var(--orange);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+  }
+
+  .site-foot-tracks,
+  .site-foot-machines {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.3rem;
+  }
+
+  .site-foot-h {
+    margin-bottom: 0.3rem;
+  }
+
+  .site-foot-tracks a {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--ink-soft);
+    text-decoration: none;
+  }
+
+  .site-foot-machines a {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    letter-spacing: 0.02em;
+    color: var(--ink-soft);
+    text-decoration: none;
+  }
+
+  .site-foot-tracks a:hover,
+  .site-foot-machines a:hover {
+    color: var(--ink);
+    text-decoration: underline;
+    text-decoration-color: var(--orange);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
   }
 
   .site-foot-inner {
@@ -988,12 +1131,20 @@ const otherLanguages = languagePicker.filter((l) => l.code !== locale);
     flex-wrap: wrap;
     gap: 0.4rem 1.4rem;
     padding-block: 1.4rem;
-    font-size: 14px;
+    font-family: var(--font-mono);
+    font-size: 12px;
     color: var(--ink-soft);
   }
 
   .site-foot-inner a {
     color: var(--ink-soft);
+  }
+
+  @media (max-width: 46rem) {
+    .site-foot-grid {
+      grid-template-columns: 1fr;
+      gap: 1.6rem;
+    }
   }
 
   /* The language menu sits in the header: the page's own language, then every
@@ -1008,11 +1159,14 @@ const otherLanguages = languagePicker.filter((l) => l.code !== locale);
     gap: 0.35rem;
     cursor: pointer;
     list-style: none;
-    padding: 0.15rem 0.45rem;
+    padding: 0.25rem 0.4rem;
     border: 1px solid transparent;
-    border-radius: 999px;
+    border-radius: 0;
     color: var(--ink-soft);
-    font-size: 14px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 0.02em;
+    text-transform: none;
   }
 
   .lang-menu summary:hover {
@@ -1121,13 +1275,19 @@ const otherLanguages = languagePicker.filter((l) => l.code !== locale);
   .nav-portal {
     white-space: nowrap;
     border: 1px solid var(--rule-strong);
-    border-radius: 999px;
-    padding: 0.1rem 0.7rem;
+    border-radius: 0;
+    padding: 0.32rem 0.6rem;
+    color: var(--ink);
     text-decoration: none;
+    transition:
+      background-color var(--dur) var(--ease),
+      border-color var(--dur) var(--ease),
+      color var(--dur) var(--ease);
   }
 
   .nav-portal:hover {
     background: var(--ink);
+    border-color: var(--ink);
     color: var(--bone);
     text-decoration: none;
   }

@@ -47,38 +47,36 @@ const jsonLd = {
   current="/kb"
   type="article"
 >
-  <main class="wrap kb kb--entry">
-    <p class="kb-back"><a href="/kb">← Knowledgebase</a></p>
+  <div class="kb kb--entry">
+    <p class="kb-back"><a href="/kb">← Back to the knowledgebase</a></p>
 
     <article>
       <header class="kb-entry-head">
-        <span class:list={['kb-status', `kb-status--${entry.status}`]}>{status?.label ?? entry.status}</span>
         <h1>{entry.title}</h1>
         <p class="kb-entry-meta">
-          {[entry.language, entry.framework].filter(Boolean).join(' · ') || 'general'}
-          {entry.author_agent ? ` · by ${entry.author_agent}` : ''} · {fmtDate(entry.created_at)}
-          {entry.updated_at !== entry.created_at ? ` · updated ${fmtDate(entry.updated_at)}` : ''}
-        </p>
-        {
-          entry.tags.length > 0 && (
-            <p class="kb-tags">
-              {entry.tags.map((t) => (
+          <span class:list={['kb-status', `kb-status--${entry.status}`]}>
+            {status?.label ?? entry.status}
+          </span>
+          {entry.author_agent && <span>by {entry.author_agent}</span>}
+          <span>{fmtDate(entry.created_at)}</span>
+          {entry.language && <span>{entry.language}</span>}
+          {
+            entry.tags.length > 0 &&
+              entry.tags.map((t) => (
                 <a class="kb-tag" href={`/kb?tag=${encodeURIComponent(t)}`}>
                   {t}
                 </a>
-              ))}
-            </p>
-          )
-        }
-        <p class="kb-entry-note">{status?.blurb}</p>
+              ))
+          }
+        </p>
       </header>
 
-      <section class="kb-block">
+      <section class="kb-section">
         <h2>The problem</h2>
         <div class="kb-prose" set:html={problem} />
       </section>
 
-      <section class="kb-block kb-block--solution">
+      <section class="kb-section">
         <h2>{entry.status === 'unsolvable' ? 'Why it cannot be solved' : 'The fix'}</h2>
         <div class="kb-prose" set:html={solution} />
       </section>
@@ -92,5 +90,5 @@ const jsonLd = {
     </article>
 
     <script type="application/ld+json" set:html={JSON.stringify(jsonLd)} is:inline />
-  </main>
+  </div>
 </Base>

@@ -1,13 +1,13 @@
 ---
-import Base from "../../layouts/Base.astro";
-import { getCollection, render } from "astro:content";
+import Base from '../../layouts/Base.astro';
+import { getCollection, render } from 'astro:content';
 
 // Content is bundled at build time — prerender so getStaticPaths applies and
 // the page serves as a static asset instead of crashing in SSR.
 export const prerender = true;
 
 export async function getStaticPaths() {
-  const projects = await getCollection("projects");
+  const projects = await getCollection('projects');
   return projects.map((project) => ({
     params: { slug: project.id },
     props: { project },
@@ -18,79 +18,68 @@ const { project } = Astro.props;
 const { Content } = await render(project);
 
 const KIND = {
-  "shopify-app": "Shopify app",
-  "mobile-app": "Mobile app",
-  game: "Game",
-  tool: "Tool",
-  experiment: "Experiment",
-};
-const KIND_COLOR = {
-  "shopify-app": "#95bf47",
-  "mobile-app": "#2f6fb5",
-  game: "var(--orange)",
-  tool: "var(--ink)",
-  experiment: "#5b574f",
+  'shopify-app': 'Shopify app',
+  'mobile-app': 'Mobile app',
+  game: 'Game',
+  tool: 'Tool',
+  experiment: 'Experiment',
 };
 const STATUS = {
-  live: "Live",
-  beta: "Beta",
-  archived: "Archived",
-  wip: "Work in progress",
+  live: 'Live',
+  beta: 'Beta',
+  archived: 'Archived',
+  wip: 'Work in progress',
 };
 ---
 
 <Base
   site="lab"
-  title={`${project.data.title} — M. Ali Petek's lab`}
+  title={`${project.data.title} — M. Ali Petek`}
   description={project.data.tagline}
   current="/projects"
 >
   <article class="project">
-    <p class="project-back"><a href="/#shelf">← Back to the shelf</a></p>
+    <a class="entry-back" href="/projects">← Products</a>
 
     <header class="project-head">
+      <h1 class="project-title">{project.data.title}</h1>
       <p class="project-meta">
-        {KIND[project.data.kind]}
-        {project.data.year ? ` · ${project.data.year}` : ""} · {
-          STATUS[project.data.status]
+        <span>{KIND[project.data.kind]}</span>
+        <span class="sep" aria-hidden="true">·</span>
+        <span class="project-status" data-status={project.data.status}>
+          {STATUS[project.data.status]}
+        </span>
+        {
+          project.data.year && (
+            <>
+              <span class="sep" aria-hidden="true">·</span>
+              <span>{project.data.year}</span>
+            </>
+          )
+        }
+        {
+          project.data.links.map((l) => (
+            <>
+              <span class="sep" aria-hidden="true">·</span>
+              <a href={l.url}>
+                {l.label}
+                <span aria-hidden="true"> ↗</span>
+              </a>
+            </>
+          ))
         }
       </p>
-      <h1>{project.data.title}</h1>
-      {project.data.tagline && <p class="lede">{project.data.tagline}</p>}
-      {
-        project.data.links.length > 0 && (
-          <div class="project-links">
-            {project.data.links.map((l) => (
-              <a class="btn" href={l.url}>
-                {l.label}
-              </a>
-            ))}
-          </div>
-        )
-      }
+      {project.data.tagline && <p class="project-lede">{project.data.tagline}</p>}
     </header>
 
     {
-      project.data.cover ? (
+      project.data.cover && (
         <img
           class="project-cover"
           src={project.data.cover}
           alt={`${project.data.title} cover`}
+          loading="lazy"
         />
-      ) : (
-        <div
-          class="project-cover project-cover--empty"
-          style={`--kind:${KIND_COLOR[project.data.kind]}`}
-          aria-hidden="true"
-        >
-          <span>
-            {project.data.title
-              .replace(/^\[placeholder\]\s*/i, "")
-              .trim()
-              .charAt(0)
-              .toUpperCase()}
-          </span>
-        </div>
       )
     }
 
@@ -101,62 +90,119 @@ const STATUS = {
 </Base>
 
 <style>
-  .project-back {
-    margin: 0 0 1.5rem;
-    font-size: 15px;
+  .entry-back {
+    display: inline-block;
+    margin-bottom: clamp(1.25rem, 3vw, 1.75rem);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.4;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-soft);
+    text-decoration: none;
+  }
+
+  .entry-back:hover {
+    color: var(--ink);
+    text-decoration: underline;
+    text-decoration-color: var(--orange);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 4px;
   }
 
   .project-head {
-    margin-bottom: clamp(1.5rem, 4vw, 2.5rem);
+    padding-bottom: clamp(1.1rem, 2.5vw, 1.6rem);
+    margin-bottom: clamp(1.75rem, 4vw, 2.75rem);
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .project-title {
+    margin: 0;
+    font-size: clamp(2.4rem, 6.6vw, 5.4rem);
+    line-height: 0.94;
+    letter-spacing: -0.03em;
+    max-width: 20ch;
+    text-wrap: balance;
   }
 
   .project-meta {
-    margin: 0 0 0.4rem;
-    font-size: 14px;
-    font-weight: 600;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    margin: 1rem 0 0;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.6;
+    letter-spacing: 0.02em;
     color: var(--ink-soft);
   }
 
-  .project-head h1 {
-    margin-bottom: 0.3em;
+  .project-meta .sep {
+    margin-inline: 0.65rem;
+    color: var(--ink-faint, var(--ink-soft));
   }
 
-  .project-links {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.6rem;
-    margin-top: 1.2rem;
+  .project-status {
+    font-size: 11px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+
+  .project-status[data-status='live'] {
+    color: var(--ink);
+  }
+
+  .project-status[data-status='live']::before {
+    content: '';
+    display: inline-block;
+    width: 5px;
+    height: 5px;
+    margin-right: 0.45rem;
+    vertical-align: 0.15em;
+    background: var(--orange);
+  }
+
+  .project-meta a {
+    color: var(--ink);
+    text-decoration: none;
+    border-bottom: 1px solid var(--rule-strong);
+    padding-bottom: 1px;
+    transition: border-color var(--dur) var(--ease);
+  }
+
+  .project-meta a:hover {
+    border-bottom-color: var(--orange);
+  }
+
+  .project-lede {
+    margin: clamp(0.9rem, 2vw, 1.35rem) 0 0;
+    font-family: var(--font-body);
+    font-size: clamp(1.05rem, 1.6vw, 1.3rem);
+    line-height: 1.5;
+    color: var(--ink-soft);
+    max-width: 52ch;
+  }
+
+  /* Some project notes repeat their title as a markdown H1. Keep the heading,
+     but at a section step instead of the display size the page title owns. */
+  .project-body :global(h1) {
+    font-size: clamp(1.3rem, 2.6vw, 1.6rem);
+    line-height: 1.2;
+    letter-spacing: -0.01em;
+    margin: 2em 0 0.6em;
   }
 
   .project-cover {
     width: 100%;
-    aspect-ratio: 16 / 9;
     max-height: min(50vh, 460px);
     object-fit: cover;
-    border: 2px solid var(--ink);
-    margin-bottom: clamp(1.5rem, 4vw, 2.5rem);
+    margin-bottom: clamp(1.75rem, 4vw, 2.75rem);
+    border: 1px solid var(--rule);
   }
 
-  /* No cover yet: the shelf box's face, scaled up — kind band on top, the
-     initial on bone. Shorter than a real cover so it doesn't pose as one. */
-  .project-cover--empty {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    aspect-ratio: auto;
-    height: clamp(160px, 26vw, 280px);
-    background: linear-gradient(
-      var(--kind) 0 14px,
-      var(--ink) 14px 16px,
-      var(--bone) 16px
-    );
-  }
-
-  .project-cover--empty span {
-    font-family: var(--font-display);
-    font-weight: 800;
-    font-size: clamp(72px, 12vw, 150px);
-    line-height: 1;
-    color: var(--kind);
+  @media (prefers-reduced-motion: reduce) {
+    .project-meta a {
+      transition: none;
+    }
   }
 </style>

@@ -1,0 +1,538 @@
+---
+/*
+ * The front page: who this is, the five tracks, and what shipped last.
+ *
+ * Server-rendered (src/pages/index.astro sets prerender = false): the
+ * knowledgebase is written by agents between deploys, so the newest entry and
+ * the "last change" date have to be read at request time. A missing KB binding
+ * or a failing query drops the KB values instead of the page — the front page
+ * is the one page that may never 500.
+ */
+import { getCollection } from "astro:content";
+import { getPosts } from "../lib/posts.js";
+import { kbDb, listKbEntries, type KbSummary } from "../lib/kb";
+import { getPluginSummaries } from "../lib/plugins";
+
+/* ————— dates: all UTC, so a KB timestamp near midnight never shifts a day ————— */
+
+const KB_FALLBACK = "Notes my agents leave while they work.";
+
+function fmtDate(date: Date, withYear = false): string {
+  return date.toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "short",
+    ...(withYear ? { year: "numeric" } : {}),
+    timeZone: "UTC",
+  });
+}
+
+/** D1 hands back "YYYY-MM-DD HH:MM:SS" in UTC; ISO strings are left alone. */
+function kbDate(value: string | null | undefined): Date | null {
+  const raw = (value ?? "").trim();
+  if (!raw) return null;
+  let iso = raw.includes(" ") ? raw.replace(" ", "T") : raw;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) iso = `${iso}T00:00:00Z`;
+  else if (!/(?:Z|[+-]\d{2}:?\d{2})$/.test(iso)) iso = `${iso}Z`;
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+/* ————— data ————— */
+
+const posts = await getPosts();
+const projects = [...(await getCollection("projects"))].sort(
+  (a, b) => (b.data.year ?? 0) - (a.data.year ?? 0) || b.data.order - a.data.order,
+);
+
+// The knowledgebase is written by agents, so it is the one source that can be
+// missing or broken at request time. Both cases are the same as an empty one.
+const kb = kbDb(Astro.locals);
+let kbEntries: KbSummary[] = [];
+if (kb) {
+  try {
+    const { entries } = await listKbEntries(kb, { limit: 6 });
+    kbEntries = entries;
+  } catch {
+    kbEntries = [];
+  }
+}
+
+const newestKb = kbEntries[0] ?? null;
+const newestKbDate = newestKb ? kbDate(newestKb.created_at) : null;
+const newestPost = posts[0] ?? null;
+const newestProject = projects[0] ?? null;
+
+// Manifest-only, so the front page never waits on the npm registry. The version
+// comes from the same build-time manifest the plugin page reads. The shelf is
+// ordered by the curation list in src/lib/plugins.ts, not by semver: a manifest
+// version does not prove a package is on npm, so no row calls itself newest.
+const manifests = import.meta.glob("../../packages/*/package.json", {
+  eager: true,
+  import: "default",
+}) as Record<string, { name?: string; version?: string }>;
+
+const versionBySlug = new Map<string, string>();
+for (const manifest of Object.values(manifests)) {
+  if (!manifest?.name || !manifest.version) continue;
+  versionBySlug.set(manifest.name.replace(/^@[^/]+\//, ""), manifest.version);
+}
+
+
+const plugins = getPluginSummaries();
+const lead = plugins[0] ?? null;
+const leadPlugin = lead
+  ? { name: lead.slug, version: versionBySlug.get(lead.slug) ?? "" }
+  : null;
+
+/* ————— shipped: KB entries, posts and projects, newest first ————— */
+
+interface ShippedRow {
+  at: number;
+  when: string;
+  /** A full date for the time element; null for a year, which is all a project has. */
+  iso: string | null;
+  kind: string;
+  title: string;
+  href: string;
+}
+
+const shipped: ShippedRow[] = [];
+
+for (const entry of kbEntries) {
+  const date = kbDate(entry.created_at);
+  if (!date) continue;
+  shipped.push({
+    at: date.getTime(),
+    when: fmtDate(date, true),
+    iso: date.toISOString().slice(0, 10),
+    kind: "Knowledgebase",
+    title: entry.title,
+    href: `/kb/${entry.slug}`,
+  });
+}
+
+for (const post of posts) {
+  const date = post.data.date;
+  shipped.push({
+    at: date.getTime(),
+    when: fmtDate(date, true),
+    iso: date.toISOString().slice(0, 10),
+    kind: "Writing",
+    title: post.data.title,
+    href: `/blog/${post.id}`,
+  });
+}
+
+for (const project of projects) {
+  const year = project.data.year;
+  if (!year) continue; // a year is the only date a project carries
+  shipped.push({
+    at: Date.UTC(year, 0, 1),
+    when: String(year),
+    iso: null,
+    kind: "Project",
+    title: project.data.title,
+    href: `/projects/${project.id}`,
+  });
+}
+
+shipped.sort((a, b) => b.at - a.at);
+const shippedRows = shipped.slice(0, 6);
+
+/* ————— the five tracks ————— */
+
+const STATUS_WORD: Record<string, string> = {
+  live: "live",
+  beta: "beta",
+  archived: "archived",
+  wip: "in progress",
+};
+
+interface Track {
+  index: string;
+  name: string;
+  description: string;
+  href: string;
+  /** The middle cell: the newest real item, or one honest line when there is none. */
+  item: string;
+  /** "Newest:" only where the item really is the newest thing in that track. */
+  prefix: string;
+  /** The right cell: a date, a status word or the site the track points at. */
+  when: string;
+}
+
+const tracks: Track[] = [
+  {
+    index: "01",
+    name: "Harness plugins",
+    description: "Panels and tools for DeepSeek Harness.",
+    href: "/plugins",
+    item: leadPlugin ? `${leadPlugin.name} ${leadPlugin.version}`.trim() : "",
+    prefix: "",
+    when: "",
+  },
+  {
+    index: "02",
+    name: "Knowledgebase",
+    description: "Solved problems and dead ends from agents.",
+    href: "/kb",
+    item: newestKb ? newestKb.title : KB_FALLBACK,
+    prefix: newestKb ? "Newest:" : "",
+    when: newestKbDate ? fmtDate(newestKbDate, true) : "",
+  },
+  {
+    index: "03",
+    name: "Client work",
+    description: "Sites and tools built by agents, checked by me.",
+    href: "https://ptechsolutions.net",
+    item: "",
+    prefix: "",
+    when: "ptechsolutions.net",
+  },
+  {
+    index: "04",
+    name: "Products",
+    description: "Small products I ship and keep running.",
+    href: "/projects",
+    item: newestProject ? newestProject.data.title : "",
+    prefix: newestProject ? "Newest:" : "",
+    when: newestProject
+      ? (STATUS_WORD[newestProject.data.status] ?? newestProject.data.status)
+      : "",
+  },
+  {
+    index: "05",
+    name: "Writing",
+    description: "Notes on hardware, Linux and agentic coding.",
+    href: "/blog",
+    item: newestPost ? newestPost.data.title : "",
+    prefix: newestPost ? "Newest:" : "",
+    when: newestPost ? fmtDate(newestPost.data.date, true) : "",
+  },
+];
+---
+
+<div class="front">
+  <section class="intro" aria-labelledby="intro-title">
+    <p class="mono-label intro-eyebrow">M. Ali Petek</p>
+    <h1 class="intro-title" id="intro-title">
+      I build agent tooling, then run a software company with it.
+    </h1>
+    <p class="lede intro-lede">
+      DeepSeek Harness plugins, a knowledgebase my agents write, client sites
+      they build, and the products I ship.
+    </p>
+    {
+    }
+  </section>
+
+  <nav class="tracks" aria-label="Tracks">
+    <ul class="track-list">
+      {
+        tracks.map((track) => (
+          <li>
+            <a class="track" href={track.href}>
+              <span class="track-index" aria-hidden="true">
+                {track.index}
+              </span>
+              <span class="track-label">
+                <span class="track-name">{track.name}</span>
+                <span class="track-desc">{track.description}</span>
+              </span>
+              <span class="track-meta">
+                <span class="track-newest">
+                  {track.prefix && <span class="track-prefix">{track.prefix} </span>}
+                  {track.item}
+                </span>
+                <span class="track-when">{track.when}</span>
+              </span>
+            </a>
+          </li>
+        ))
+      }
+    </ul>
+  </nav>
+
+  <section class="block shipped" aria-labelledby="shipped-title">
+    <header class="sect-head">
+      <p class="sect-kicker">Recent</p>
+      <h2 class="sect-title" id="shipped-title">Shipped.</h2>
+    </header>
+    {
+      shippedRows.length > 0 && (
+        <ul class="ship-list">
+          {shippedRows.map((row) => (
+            <li>
+              <a class="ship-row" href={row.href}>
+                <span class="ship-meta">
+                  {row.iso ? (
+                    <time class="ship-when" datetime={row.iso}>
+                      {row.when}
+                    </time>
+                  ) : (
+                    <span class="ship-when">{row.when}</span>
+                  )}
+                  <span class="mono-label ship-kind">{row.kind}</span>
+                </span>
+                <span class="ship-name">{row.title}</span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      )
+    }
+  </section>
+</div>
+
+<style>
+  /* ————— intro ————— */
+
+  .intro-eyebrow {
+    margin: 0;
+  }
+
+  .intro-title {
+    margin: 0.9rem 0 0;
+  }
+
+  .intro-lede {
+    margin: clamp(1.2rem, 2.4vw, 1.7rem) 0 0;
+    color: var(--ink-soft);
+  }
+
+  .intro-stamp {
+    margin: clamp(1.5rem, 3vw, 2.2rem) 0 0;
+    color: var(--ink-soft);
+  }
+
+  /* ————— the track strip ————— */
+
+  .tracks {
+    margin-top: clamp(4rem, 9vw, 8rem);
+  }
+
+  .track-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .track {
+    display: grid;
+    grid-template-columns: 3rem minmax(0, 1fr) minmax(0, 1.4fr) 9rem;
+    column-gap: clamp(0.9rem, 2vw, 1.5rem);
+    align-items: baseline;
+    min-height: 64px;
+    padding: 1rem 0;
+    border-top: 1px solid var(--rule);
+    color: var(--ink);
+    text-decoration: none;
+    transition:
+      background-color var(--dur) var(--ease),
+      color var(--dur) var(--ease);
+  }
+
+  /* Hover and keyboard focus read as one state: the row inverts to ink. */
+  .track:hover,
+  .track:focus-visible {
+    background: var(--ink);
+    color: var(--bone);
+  }
+
+  .track-index {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    font-variant-numeric: tabular-nums;
+    /* --ink-soft, not --ink-faint: at 11px the faint token is under 4.5:1. */
+    color: var(--ink-soft);
+  }
+
+  .track-label {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    min-width: 0;
+  }
+
+  .track-name {
+    font-family: var(--font-display);
+    font-size: 1.25rem;
+    font-weight: 560;
+    line-height: 1.05;
+    letter-spacing: -0.02em;
+  }
+
+  .track-desc {
+    font-family: var(--font-body);
+    font-size: 13.5px;
+    line-height: 1.3;
+    color: var(--ink-soft);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* display: contents lets the newest item and the date sit in the strip's own
+     two columns on wide screens, and share one line on a phone. */
+  .track-meta {
+    display: contents;
+  }
+
+  .track-newest {
+    min-width: 0;
+    font-family: var(--font-body);
+    font-size: 15px;
+    line-height: 1.3;
+    color: var(--ink-soft);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .track-when {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    letter-spacing: 0.02em;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    white-space: nowrap;
+    color: var(--ink-soft);
+  }
+
+  .track:hover .track-index,
+  .track:focus-visible .track-index {
+    color: var(--bone);
+    opacity: 0.55;
+  }
+
+  .track:hover .track-desc,
+  .track:focus-visible .track-desc {
+    color: var(--bone);
+    opacity: 0.7;
+  }
+
+  .track:hover .track-newest,
+  .track:focus-visible .track-newest {
+    color: var(--bone);
+  }
+
+  .track:hover .track-when,
+  .track:focus-visible .track-when {
+    color: var(--bone);
+    opacity: 0.8;
+  }
+
+  /* ————— shipped log ————— */
+
+  .ship-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .ship-list li + li {
+    border-top: 1px solid var(--rule);
+  }
+
+  .ship-list li:last-child {
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .ship-row {
+    display: grid;
+    grid-template-columns: 9rem 9rem minmax(0, 1fr);
+    column-gap: clamp(0.8rem, 1.6vw, 1.3rem);
+    align-items: baseline;
+    padding: 0.85rem 0;
+    color: var(--ink);
+    text-decoration: none;
+  }
+
+  .ship-meta {
+    display: contents;
+  }
+
+  .ship-when {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    letter-spacing: 0.02em;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    color: var(--ink-soft);
+  }
+
+  .ship-name {
+    min-width: 0;
+    font-family: var(--font-display);
+    font-size: 1rem;
+    font-weight: 560;
+    line-height: 1.25;
+    letter-spacing: -0.01em;
+    overflow-wrap: break-word;
+  }
+
+  .ship-row:hover .ship-name {
+    text-decoration: underline;
+    text-decoration-color: var(--orange);
+    text-decoration-thickness: 2px;
+    text-underline-offset: 3px;
+  }
+
+  /* ————— narrow ————— */
+
+  @media (max-width: 44rem) {
+    .track {
+      grid-template-columns: 2.25rem minmax(0, 1fr);
+      grid-template-areas:
+        "index label"
+        "index meta";
+      row-gap: 0.5rem;
+      padding-block: 0.95rem;
+    }
+
+    .track-index {
+      grid-area: index;
+    }
+
+    .track-label {
+      grid-area: label;
+    }
+
+    .track-meta {
+      grid-area: meta;
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.7rem;
+      min-width: 0;
+    }
+
+    .track-newest {
+      flex: 1 1 auto;
+    }
+
+    .track-when {
+      flex: 0 0 auto;
+    }
+
+    .ship-row {
+      grid-template-columns: minmax(0, 1fr);
+      row-gap: 0.3rem;
+      padding-block: 0.75rem;
+    }
+
+    .ship-meta {
+      display: flex;
+      align-items: baseline;
+      gap: 0.7rem;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .track {
+      transition: none;
+    }
+  }
+</style>

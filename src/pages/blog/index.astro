@@ -3,74 +3,193 @@ import Base from '../../layouts/Base.astro';
 import { getPosts, fmtDate, readMinutes } from '../../lib/posts.js';
 
 const posts = await getPosts();
-
-// Posts arrive newest-first, so walking them once yields year groups in order.
-const groups = [];
-for (const post of posts) {
-  const year = post.data.date.getFullYear();
-  let group = groups.at(-1);
-  if (!group || group.year !== year) {
-    group = { year, posts: [] };
-    groups.push(group);
-  }
-  group.posts.push(post);
-}
 ---
 
 <Base
   site="lab"
-  title="Writing — M. Ali Petek's lab"
-  description="Real fixes and technical writing from the desk of malipetek."
+  title="Writing — M. Ali Petek"
+  description="Fixes and notes from real work: what broke, what I tried, and what actually fixed it."
   current="/blog"
 >
-  <header class="page-head">
-    <h1>Writing</h1>
-    <p class="lede">{posts.length} entries, mostly fixes for problems I hit myself.</p>
+  <header class="sect-head">
+    <p class="sect-kicker">05 / Writing</p>
+    <h1 class="sect-title page-title">Writing</h1>
+    <p class="sect-note">Problems I hit myself, newest first.</p>
   </header>
 
-  <div class="years">
-    {groups.map((group) => (
-      <section class="year-group">
-        <h2 class="year">
-          {group.year}
-          <span class="year-count" aria-hidden="true">{group.posts.length}</span>
-        </h2>
-        <ul class="post-list">
-          {group.posts.map((p) => (
-            <li>
-              <a class="post-link" href={`/blog/${p.id}`}>{p.data.title}</a>
-              {p.data.summary && <span class="post-summary">{p.data.summary}</span>}
-              <span class="post-meta">{fmtDate(p.data.date)} · {p.data.category} · {readMinutes(p.body)} min</span>
-            </li>
-          ))}
-        </ul>
-      </section>
-    ))}
-  </div>
+  {
+    posts.length > 0 ? (
+      <ol class="post-rows">
+        {posts.map((p) => (
+          <li>
+            <a class="post-row" href={`/blog/${p.id}`}>
+              <time class="post-row-date" datetime={p.data.date.toISOString()}>
+                {fmtDate(p.data.date)}
+              </time>
+              <span class="post-row-main">
+                <span class="post-row-title">{p.data.title}</span>
+                {p.data.summary && (
+                  <span class="post-row-summary">{p.data.summary}</span>
+                )}
+              </span>
+              <span class="post-row-meta">
+                <span>{p.data.category}</span>
+                <span>{readMinutes(p.body)} min</span>
+              </span>
+            </a>
+          </li>
+        ))}
+      </ol>
+    ) : (
+      <p class="muted">Nothing published yet.</p>
+    )
+  }
 </Base>
 
 <style>
-  .year-group + .year-group {
-    margin-top: clamp(2rem, 5vw, 3.25rem);
+  /* Page titles carry the display scale; the section-head title is smaller. */
+  .page-title {
+    font-size: clamp(2.6rem, 7.2vw, 6.2rem);
+    line-height: 0.94;
+    letter-spacing: -0.028em;
   }
 
-  .year {
-    display: flex;
+  .post-rows {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .post-row {
+    --row-pad: clamp(0.4rem, 1.2vw, 0.8rem);
+    display: grid;
+    grid-template-columns: minmax(7.5rem, 9rem) minmax(0, 1fr) auto;
     align-items: baseline;
-    gap: 0.6rem;
-    margin: 0 0 0.4rem;
-    font-size: clamp(1.5rem, 3vw, 2rem);
-    line-height: 1;
-    letter-spacing: -0.03em;
+    gap: 0.35rem clamp(1rem, 3vw, 2.5rem);
+    padding: 1.15rem var(--row-pad);
+    margin-inline: calc(-1 * var(--row-pad));
+    border-top: 1px solid var(--rule);
+    color: var(--ink);
+    text-decoration: none;
+    transition: background var(--dur) var(--ease);
   }
 
-  .year-count {
-    font-size: 0.75rem;
-    font-weight: 500;
+  .post-row-date,
+  .post-row-meta {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.4;
+    letter-spacing: 0.02em;
+    font-variant-numeric: tabular-nums;
     color: var(--ink-soft);
+    transition: color var(--dur) var(--ease);
   }
 
-  .post-list li:first-child {
-    border-top: 2px solid var(--ink);
+  .post-row-date {
+    white-space: nowrap;
+  }
+
+  .post-row-main {
+    display: grid;
+    gap: 0.3rem;
+    min-width: 0;
+  }
+
+  .post-row-title {
+    font-family: var(--font-body);
+    font-size: 20px;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+    text-wrap: balance;
+    transition: color var(--dur) var(--ease);
+  }
+
+  .post-row-summary {
+    font-family: var(--font-body);
+    font-size: 15px;
+    line-height: 1.5;
+    color: var(--ink-soft);
+    max-width: 68ch;
+    transition: color var(--dur) var(--ease);
+  }
+
+  .post-row-meta {
+    display: grid;
+    gap: 0.15rem;
+    justify-items: end;
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  /* The row is the link: inverting it is the same gesture as the track strip. */
+  /* The section head's rule is the list's top rule; a second one would double it. */
+  .post-rows > li:first-child .post-row {
+    border-top: 0;
+  }
+
+  .post-row:hover,
+  .post-row:focus-visible {
+    background: var(--ink);
+    color: var(--bone);
+  }
+
+  .post-row:hover .post-row-title,
+  .post-row:focus-visible .post-row-title {
+    color: var(--bone);
+  }
+
+  .post-row:hover .post-row-summary,
+  .post-row:hover .post-row-date,
+  .post-row:hover .post-row-meta,
+  .post-row:focus-visible .post-row-summary,
+  .post-row:focus-visible .post-row-date,
+  .post-row:focus-visible .post-row-meta {
+    color: var(--bone);
+    opacity: 0.72;
+  }
+
+  .post-row:focus-visible {
+    outline-offset: -2px;
+  }
+
+  @media (max-width: 720px) {
+    .post-row {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    .post-row-date {
+      grid-column: 1;
+      grid-row: 2;
+    }
+
+    .post-row-main {
+      grid-column: 1 / -1;
+      grid-row: 1;
+    }
+
+    .post-row-meta {
+      grid-column: 2;
+      grid-row: 2;
+      grid-auto-flow: column;
+      gap: 0.6rem;
+      justify-content: end;
+    }
+
+    .post-row-title {
+      font-size: 19px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .post-row,
+    .post-row-date,
+    .post-row-meta,
+    .post-row-title,
+    .post-row-summary {
+      transition: none;
+    }
   }
 </style>

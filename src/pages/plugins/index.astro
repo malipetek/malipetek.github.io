@@ -1,116 +1,82 @@
 ---
 import Base from '../../layouts/Base.astro';
-import { getPlugins, fmtCount, fmtDay } from '../../lib/plugins';
+import { getPlugins } from '../../lib/plugins';
 
 // Prerender is off: the npm numbers are fetched per request and cached at the
 // edge, so a release shows up here without a redeploy.
 export const prerender = false;
 
 const plugins = await getPlugins();
-const published = plugins.filter((p) => p.npm.published).length;
 
-function versionCell(p: (typeof plugins)[number]) {
-  if (p.npm.published) return p.npm.version ?? '—';
-  return p.npm.checked ? 'unpublished' : 'unavailable';
+/** The registry's verdict, with the existing published/checked logic intact. */
+function stateWord(p: (typeof plugins)[number]) {
+  if (p.npm.published) return 'published';
+  return p.npm.checked ? 'unpublished' : 'registry unreachable';
+}
+
+function stateTone(p: (typeof plugins)[number]) {
+  if (p.npm.published) return 'on';
+  return p.npm.checked ? 'off' : 'unknown';
 }
 ---
 
 <Base
   site="lab"
-  title="DeepSeek plugins — M. Ali Petek's lab"
+  title="DeepSeek plugins — M. Ali Petek"
   description="Plugins for DeepSeek Harness: a projects panel, momentum tracking, managed dev processes, and action cards."
   current="/plugins"
 >
-  <header class="page-head">
-    <h1>DeepSeek plugins</h1>
-    <p class="lede">
-      Tools I built for my own harness and kept. Each one is a package on npm —
-      install it by name and the harness wires up both halves.
+  <header class="sect-head plugin-pagehead">
+    <p class="sect-kicker">01 / Harness plugins</p>
+    <h1 class="sect-title">DeepSeek plugins</h1>
+    <p class="sect-note">
+      Packages I built for my own DeepSeek Harness and kept: install one by name and the harness
+      wires up both halves.
     </p>
   </header>
 
-  <section class="block intro">
-    <div class="block-head">
-      <h2>Install</h2>
-      <span class="label">
-        {plugins.length} plugin{plugins.length === 1 ? '' : 's'}
-        {published > 0 ? ` · ${published} on npm` : ' · none published yet'}
-      </span>
-    </div>
-    <p class="intro-note">
-      In DeepSeek Harness, open the plugin manager and use <strong>Add plugin</strong>,
-      or run the command directly:
-    </p>
-    <pre><code>dsh plugin add @malipetek/dsh-action-cards</code></pre>
-    <p class="intro-note muted">
-      Installed plugins do not update themselves — upgrading means removing the
-      old version and adding the new one.
-    </p>
-  </section>
+  <ol class="plugin-rows">
+    {
+      plugins.map((p) => (
+        <li class="plugin-row">
+          <div class="plugin-row-main">
+            <h2 class="plugin-row-name">
+              <a class="plugin-name" href={`/plugins/${p.slug}`}>
+                {p.name}
+              </a>
+            </h2>
+            {p.blurb && <p class="plugin-blurb">{p.blurb}</p>}
+            <p class="plugin-install">
+              <span class="plugin-label">Install</span>
+              <code>{p.install}</code>
+            </p>
+          </div>
+          <div class="plugin-row-meta">
+            <p class="plugin-version">{p.npm.published ? (p.npm.version ?? '—') : '—'}</p>
+            <p class:list={['plugin-state', `plugin-state--${stateTone(p)}`]}>
+              {stateWord(p)}
+            </p>
+            <button
+              class="plugin-copy"
+              type="button"
+              data-copy-agent={p.agentInstructions}
+              data-label="Copy agent instructions"
+              title="A prompt you can hand an agent to install and configure this plugin"
+              aria-label={`Copy agent instructions for ${p.name}`}
+            >
+              <span aria-hidden="true">copy</span>
+            </button>
+          </div>
+        </li>
+      ))
+    }
+  </ol>
 
-  <section class="block">
-    <div class="block-head">
-      <h2>The set</h2>
-    </div>
-
-    <ul class="plugin-list">
-      {
-        plugins.map((p) => (
-          <li>
-            <div class="plugin-main">
-              <div class="plugin-head">
-                <a class="plugin-name" href={`/plugins/${p.slug}`}>
-                  {p.title}
-                </a>
-                {!p.npm.published && (
-                  <span class="pill pill--soon" title="Not on npm yet">
-                    {p.npm.checked ? 'unpublished' : 'registry unreachable'}
-                  </span>
-                )}
-              </div>
-              <code class="plugin-pkg">{p.name}</code>
-              <p class="plugin-blurb">{p.blurb}</p>
-              <button
-                class="btn btn--solid btn--copy"
-                type="button"
-                data-copy-agent={p.agentInstructions}
-                data-label="Copy agent instructions"
-                title="A prompt you can hand an agent to install and configure this plugin"
-              >
-                Copy agent instructions
-              </button>
-            </div>
-
-            <dl class="plugin-meta">
-              <div>
-                <dt>Version</dt>
-                <dd>{versionCell(p)}</dd>
-              </div>
-              <div>
-                <dt>Installs / mo</dt>
-                <dd>{fmtCount(p.npm.downloads) ?? '—'}</dd>
-              </div>
-              <div>
-                <dt>Published</dt>
-                <dd>{fmtDay(p.npm.modified) ?? '—'}</dd>
-              </div>
-              <div>
-                <dt>Surface</dt>
-                <dd>{p.hasClient ? 'host + client' : 'host'}</dd>
-              </div>
-            </dl>
-          </li>
-        ))
-      }
-    </ul>
-
-    <p class="section-foot">
-      Each package keeps its README on npm, its source at
-      <a href="https://github.com/malipetek/malipetek.github.io/tree/master/packages"
-        >github.com/malipetek</a
-      >, and its long-form docs on its own page here.
-    </p>
-  </section>
+  <p class="plugin-foot">
+    Each package keeps its README on npm, its source at
+    <a href="https://github.com/malipetek/malipetek.github.io/tree/master/packages">github.com/malipetek</a>,
+    and its long-form docs on its own page here.
+  </p>
 </Base>
 
 <script>
@@ -119,149 +85,235 @@ function versionCell(p: (typeof plugins)[number]) {
 </script>
 
 <style>
-  .intro-note {
-    max-width: 62ch;
-    font-size: 16px;
-    color: var(--ink-soft);
-  }
-
-  .intro pre {
-    font-family: var(--font-mono);
-    font-size: 14px;
-    line-height: 1.6;
-    background: var(--astro-code-background);
-    color: var(--astro-code-foreground);
-    border: 2px solid var(--ink);
-    padding: 1em 1.1em;
-    margin: 1.1rem 0;
-    overflow-x: auto;
-    max-width: 100%;
-    width: fit-content;
-  }
-
-  .btn--copy {
-    font: inherit;
-    cursor: pointer;
-    margin-top: 0.6rem;
-  }
-
-  .btn--copy[data-copied='true'] {
-    border-color: var(--ink);
-  }
-
-  .section-foot {
-    margin-top: 1.5rem;
-    font-size: 15px;
-    color: var(--ink-soft);
-    max-width: 72ch;
-  }
-
-  /* Rows, not a <table>: the metadata column collapses under the copy on
-     narrow screens instead of forcing a horizontal scroll. */
-  .plugin-list {
-    list-style: none;
+  .sect-head.plugin-pagehead {
+    display: block;
     margin: 0;
-    padding: 0;
-  }
-
-  .plugin-list li {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 17rem);
-    gap: clamp(1rem, 3vw, 3rem);
-    padding: 1.4rem 0;
-    border-top: 1px solid var(--rule);
-  }
-
-  .plugin-list li:first-child {
-    border-top: 2px solid var(--ink);
-  }
-
-  .plugin-list li:last-child {
+    padding-bottom: clamp(1.4rem, 3vw, 2rem);
     border-bottom: 1px solid var(--rule);
   }
 
-  .plugin-head {
-    display: flex;
-    align-items: center;
-    gap: 0.6rem;
-    flex-wrap: wrap;
+  .sect-head.plugin-pagehead .sect-kicker {
+    grid-area: auto;
+    margin: 0 0 0.9rem;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--ink-soft);
+  }
+
+  .sect-head.plugin-pagehead .sect-title {
+    grid-area: auto;
+    max-width: 20ch;
+    margin: 0 0 1rem;
+    font-family: var(--font-display);
+    font-weight: 600;
+    font-size: clamp(2.6rem, 7.2vw, 6.2rem);
+    line-height: 0.94;
+    letter-spacing: -0.028em;
+  }
+
+  .sect-head.plugin-pagehead .sect-note {
+    grid-area: auto;
+    justify-self: start;
+    margin: 0;
+    max-width: 56ch;
+    font-family: var(--font-body);
+    font-size: clamp(1.05rem, 1.55vw, 1.25rem);
+    line-height: 1.5;
+    letter-spacing: 0;
+    color: var(--ink-soft);
+  }
+
+  /* Rows, not cards: package name, blurb and install on the left; the
+     registry's verdict on the right. */
+  .plugin-rows {
+    list-style: none;
+    margin: clamp(2rem, 4vw, 3rem) 0 0;
+    padding: 0;
+    border-top: 1px solid var(--rule-strong);
+  }
+
+  .plugin-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.5rem clamp(1.5rem, 4vw, 4rem);
+    padding: 1.25rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .plugin-row-main {
+    min-width: 0;
+  }
+
+  .plugin-row-name {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 1.4;
+    letter-spacing: 0.02em;
   }
 
   .plugin-name {
-    font-family: var(--font-display);
-    font-weight: 700;
-    font-size: 22px;
-    line-height: 1.2;
-    letter-spacing: -0.01em;
     color: var(--ink);
     text-decoration: none;
+    border-bottom: 1px solid var(--rule-strong);
+    padding-bottom: 0.1rem;
   }
 
   .plugin-name:hover {
-    text-decoration: underline;
-    text-decoration-color: var(--orange);
-    text-decoration-thickness: 3px;
-  }
-
-  .pill {
-    font-family: var(--font-mono);
-    font-size: 11px;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    padding: 0.15em 0.5em;
-    border: 1px solid var(--rule);
-    color: var(--ink-soft);
-  }
-
-  .plugin-pkg {
-    display: block;
-    margin-top: 0.35rem;
-    font-family: var(--font-mono);
-    font-size: 13px;
-    color: var(--ink-soft);
-    overflow-wrap: anywhere;
+    border-bottom-color: var(--ink);
   }
 
   .plugin-blurb {
-    margin: 0.6rem 0 0;
-    max-width: 62ch;
+    margin: 0.45rem 0 0;
+    max-width: 66ch;
     font-family: var(--font-body);
     font-size: 16.5px;
     line-height: 1.5;
+    color: var(--ink-soft);
   }
 
-  .plugin-meta {
-    margin: 0;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.5rem 1rem;
-    align-content: start;
-  }
-
-  .plugin-meta dt {
+  .plugin-install {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.4rem 0.6rem;
+    margin: 0.6rem 0 0;
     font-family: var(--font-mono);
+    font-size: 12.5px;
+    letter-spacing: 0.02em;
+    color: var(--ink-soft);
+  }
+
+  .plugin-label {
     font-size: 11px;
-    letter-spacing: 0.06em;
+    font-weight: 500;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+  }
+
+  .plugin-install code {
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+
+  .plugin-row-meta {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0.3rem;
+    text-align: right;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    letter-spacing: 0.02em;
+  }
+
+  .plugin-version,
+  .plugin-state {
+    margin: 0;
+  }
+
+  .plugin-state {
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.14em;
     text-transform: uppercase;
     color: var(--ink-soft);
   }
 
-  .plugin-meta dd {
-    margin: 0.1rem 0 0;
-    font-family: var(--font-mono);
-    font-size: 13px;
+  .plugin-state--on {
     color: var(--ink);
   }
 
-  @media (max-width: 62rem) {
-    .plugin-list li {
+  .plugin-state--unknown {
+    color: var(--ink-soft);
+  }
+
+  .plugin-state::before {
+    content: '';
+    display: inline-block;
+    width: 5px;
+    height: 5px;
+    margin-right: 0.4rem;
+    vertical-align: 0.1em;
+    background: currentColor;
+  }
+
+  .plugin-state--unknown::before {
+    background: var(--orange);
+  }
+
+  .plugin-copy {
+    margin-top: 0.55rem;
+    opacity: 0;
+    transition: opacity var(--dur) var(--ease);
+    padding: 0 0 0.1rem;
+    border: 0;
+    border-bottom: 1px solid var(--rule-strong);
+    background: none;
+    color: var(--ink-soft);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    cursor: pointer;
+  }
+
+  /* Quiet by default: ten identical calls to action outshout the data.
+     Reachable by keyboard, shown on row hover, always visible on touch. */
+  .plugin-row:hover .plugin-copy,
+  .plugin-copy:focus-visible,
+  .plugin-copy[data-copied='true'] {
+    opacity: 1;
+  }
+
+  @media (hover: none) {
+    .plugin-copy {
+      opacity: 1;
+    }
+  }
+
+  .plugin-copy:hover,
+  .plugin-copy[data-copied='true'] {
+    color: var(--ink);
+    border-bottom-color: var(--ink);
+  }
+
+  .plugin-name:focus-visible,
+  .plugin-copy:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 3px;
+  }
+
+  .plugin-foot {
+    margin: clamp(1.5rem, 3vw, 2rem) 0 0;
+    max-width: 68ch;
+    font-family: var(--font-body);
+    font-size: 15px;
+    line-height: 1.6;
+    color: var(--ink-soft);
+  }
+
+  @media (max-width: 46rem) {
+    .plugin-row {
       grid-template-columns: minmax(0, 1fr);
+      gap: 0.9rem;
     }
 
-    .plugin-meta {
-      grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
-      padding-top: 0.4rem;
-      border-top: 1px solid var(--rule);
+    .plugin-row-meta {
+      flex-direction: row;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: flex-start;
+      gap: 0.4rem 1rem;
+      text-align: left;
+    }
+
+    .plugin-copy {
+      margin-top: 0;
     }
   }
 </style>
