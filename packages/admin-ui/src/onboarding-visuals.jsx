@@ -5,7 +5,7 @@
  * token-driven and works on both surfaces, in light and dark.
  *
  * Geometry contract — viewBox 0 0 600 280, identical for all 11 diagrams:
- *   frame     x 10‥590 · y 10‥270 · r 12 · 36px title bar, content starts 58
+ *   frame     x 10‥590 · y 10‥270 · r 10 · 36px title bar, content starts 58
  *   content   x 26‥574 · bottom edge 258 — cards never leave this band
  *   cards     r 10 · 16px inner padding · 6px inner controls
  *   type      14 diagram title · 13 card title · 12 body · 11 caption (never < 11)
@@ -13,9 +13,10 @@
  *             3-up rows, on the top-right corner otherwise, so no line of text
  *             ever has to stop short of one except the card title, which is
  *             indented below the corner disc.
- *   hierarchy  titles use --ui-ink; secondary copy uses --ui-ink-2 at 0.72.
- *             The portal has no --ui-ink-2, so the opacity (not a lighter
- *             colour) is what makes the fallback ink recede there.
+ *   hierarchy  titles use --ui-ink; secondary copy is that same ink at 0.72.
+ *             The portal has no --ui-ink-2, and ink-2 faded to 0.72 measures
+ *             3.4:1 on bone, so the opacity alone does the receding (6.9:1 on
+ *             bone, ~8:1 on the dark surface).
  *   greens    OK strokes/fills for shapes, OK_INK for text: --ui-ok alone is
  *             ~3:1 on light surfaces and unreadable at 11px. Text on a filled
  *             green/orange control uses ON_ACCENT over a darkened mix, which
@@ -27,7 +28,7 @@
 const ACCENT = 'var(--ui-accent, var(--orange))';
 /* Filled controls: mixed toward ink, so ON_ACCENT (the surface token) keeps
    contrast in both themes instead of white-on-orange at 2.9:1. */
-const ACCENT_FILL = 'color-mix(in srgb, var(--ui-accent, var(--orange)) 82%, var(--ui-ink, var(--ink)))';
+const ACCENT_FILL = 'color-mix(in srgb, var(--ui-accent, var(--orange)) 78%, var(--ui-ink, var(--ink)))';
 const ON_ACCENT = 'var(--ui-bg, var(--bone))';
 const OK = 'var(--ui-ok, var(--cp-ok))';
 const OK_FILL = 'color-mix(in srgb, var(--ui-ok, var(--cp-ok)) 78%, var(--ui-ink, var(--ink)))';
@@ -38,7 +39,7 @@ const SURFACE = 'var(--ui-bg, var(--cp-card-solid))';
 const PANEL = 'var(--ui-bg-subtle, var(--cp-hover))';
 const BORDER = 'var(--ui-border-strong, var(--rule-strong))';
 const INK = 'var(--ui-ink, var(--ink))';
-const MUTED = 'var(--ui-ink-2, var(--ink))';
+const MUTED = 'var(--ui-ink, var(--ink))';
 const SANS = 'system-ui, sans-serif';
 const MONO = 'ui-monospace, SFMono-Regular, monospace';
 
@@ -173,8 +174,9 @@ function Chevron({ x, y, tone = ACCENT }) {
 function BrowserFrame({ url, children }) {
   return (
     <g>
-      <rect x="10" y="10" width="580" height="260" rx="12" fill={SURFACE} stroke={BORDER} strokeWidth="1.2" />
-      <path d="M 10 22 A 12 12 0 0 1 22 10 H 578 A 12 12 0 0 1 590 22 V 46 H 10 Z" fill={PANEL} />
+      <rect x="13" y="14" width="580" height="260" rx="10" fill={BORDER} opacity="0.3" />
+      <rect x="10" y="10" width="580" height="260" rx="10" fill={SURFACE} stroke={BORDER} strokeWidth="1.2" />
+      <path d="M 10 20 A 10 10 0 0 1 20 10 H 580 A 10 10 0 0 1 590 20 V 46 H 10 Z" fill={PANEL} />
       <line x1="10" y1="46" x2="590" y2="46" stroke={BORDER} strokeWidth="1" />
       <circle cx="30" cy="28" r="4.5" fill={BAD} opacity="0.7" />
       <circle cx="46" cy="28" r="4.5" fill={WARN} opacity="0.7" />
@@ -209,12 +211,12 @@ export function OnboardingVisual({ visual, projectName = 'Your project' }) {
 
           <Card x={26} y={92} w={284} h={146} tone={ACCENT} stroke={1.5} badge="1">
             <T x={42} y={116} size={14} weight={700}>Generate API Key</T>
-            <rect x="42" y="124" width="88" height="28" rx="5" fill={SURFACE} stroke={BORDER} strokeWidth="1" />
+            <rect x="42" y="124" width="88" height="28" rx="6" fill={SURFACE} stroke={BORDER} strokeWidth="1" />
             <T x={86} y={143} size={12} anchor="middle" muted>Team Keys</T>
-            <rect x="130" y="124" width="164" height="28" rx="5" fill={ACCENT} fillOpacity="0.14" stroke={ACCENT} strokeWidth="1.4" />
+            <rect x="130" y="124" width="164" height="28" rx="6" fill={ACCENT} fillOpacity="0.14" stroke={ACCENT} strokeWidth="1.4" />
             <T x={212} y={143} size={12} weight={700} anchor="middle">Individual Keys (1 app)</T>
             <T x={42} y={172} muted>{`Scoped to ${fit(name, 118, 11)} · App Manager`}</T>
-            <rect x="42" y="180" width="252" height="26" rx="5" fill={SURFACE} stroke={BORDER} strokeWidth="1" />
+            <rect x="42" y="180" width="252" height="26" rx="6" fill={SURFACE} stroke={BORDER} strokeWidth="1" />
             <T x={52} y={198} mono>AuthKey_WL2X.p8</T>
             <T x={42} y={226} muted>Download once — keep it safe</T>
           </Card>
@@ -225,7 +227,7 @@ export function OnboardingVisual({ visual, projectName = 'Your project' }) {
           <Card x={336} y={92} w={238} h={146} tone={OK} stroke={1.5} dash badge="2">
             <T x={455} y={120} size={14} weight={700} anchor="middle">Drop .p8 here</T>
             <T x={455} y={142} muted anchor="middle">Auto-verified on drop</T>
-            <rect x="352" y="152" width="206" height="26" rx="5" fill={SURFACE} stroke={BORDER} strokeWidth="1" />
+            <rect x="352" y="152" width="206" height="26" rx="6" fill={SURFACE} stroke={BORDER} strokeWidth="1" />
             <T x={455} y={170} mono anchor="middle">AuthKey_WL2X.p8</T>
             <T x={455} y={208} size={12} weight={700} fill={OK_INK} anchor="middle">Key ID: WL2X ✓</T>
           </Card>
@@ -280,14 +282,14 @@ export function OnboardingVisual({ visual, projectName = 'Your project' }) {
             <circle cx="60" cy="214" r="5.5" fill={ACCENT} />
             <circle cx="60" cy="214" r="2" fill={SURFACE} />
             <T x={78} y={208} size={12} weight={700}>Only select repositories</T>
-            <rect x="78" y="216" width="238" height="20" rx="4" fill={SURFACE} stroke={BORDER} strokeWidth="1" />
+            <rect x="78" y="216" width="238" height="20" rx="6" fill={SURFACE} stroke={BORDER} strokeWidth="1" />
             <T x={88} y={230} mono fill={OK_INK}>{`${fit(name, 186, 11, true)} ✓`}</T>
           </Card>
 
           <Card x={380} y={112} w={194} h={136} badge="2">
             <T x={396} y={144} size={13} weight={700}>Approve access</T>
             <T x={396} y={166} muted>Scoped to this repo</T>
-            <rect x="396" y="176" width="162" height="38" rx="8" fill={OK_FILL} />
+            <rect x="396" y="176" width="162" height="38" rx="6" fill={OK_FILL} />
             <T x={477} y={201} size={12} weight={700} fill={ON_ACCENT} anchor="middle">Install &amp; Authorize</T>
             <T x={396} y={234} muted>You stay in control</T>
           </Card>
@@ -300,7 +302,7 @@ export function OnboardingVisual({ visual, projectName = 'Your project' }) {
       content = (
         <BrowserFrame url="dash.cloudflare.com/oauth2/auth · Ptech Solutions">
           <Card x={26} y={84} w={268} h={164} tone={ACCENT} stroke={1.5} badge="1">
-            <T x={42} y={116} size={14} weight={700}>Ptech Solutions OAuth</T>
+            <T x={42} y={116} size={13} weight={700}>Ptech Solutions OAuth</T>
             <T x={42} y={138} muted>Adopts your existing Pages &amp;</T>
             <T x={42} y={156} muted>Workers project automatically.</T>
             <rect x="42" y="174" width="236" height="38" rx="6" fill={ACCENT_FILL} />
@@ -311,9 +313,9 @@ export function OnboardingVisual({ visual, projectName = 'Your project' }) {
 
           <Card x={322} y={84} w={252} h={164} tone={OK} stroke={1.4} badge="2">
             <T x={338} y={116} size={13} weight={700} fill={OK_INK}>Safe preview workflow ✓</T>
-            <rect x="338" y="130" width="220" height="32" rx="5" fill={SURFACE} stroke={BORDER} strokeWidth="1" />
+            <rect x="338" y="130" width="220" height="32" rx="6" fill={SURFACE} stroke={BORDER} strokeWidth="1" />
             <T x={352} y={151} mono>preview branch → review</T>
-            <rect x="338" y="170" width="220" height="32" rx="5" fill={SURFACE} stroke={BORDER} strokeWidth="1" />
+            <rect x="338" y="170" width="220" height="32" rx="6" fill={SURFACE} stroke={BORDER} strokeWidth="1" />
             <T x={352} y={191} mono fill={OK_INK}>you approve → live site</T>
             <T x={338} y={226} muted>Live site stays untouched first.</T>
           </Card>
@@ -356,7 +358,7 @@ export function OnboardingVisual({ visual, projectName = 'Your project' }) {
             <T x={42} y={132} size={13} weight={700}>Google Cloud</T>
             <T x={42} y={156} muted>Create a service</T>
             <T x={42} y={174} muted>account &amp; key</T>
-            <rect x="42" y="186" width="144" height="30" rx="5" fill={SURFACE} stroke={BORDER} strokeWidth="1" />
+            <rect x="42" y="186" width="144" height="30" rx="6" fill={SURFACE} stroke={BORDER} strokeWidth="1" />
             <circle cx="56" cy="201" r="3" fill={ACCENT} />
             <T x={66} y={205} mono>key.json</T>
           </Card>
@@ -365,7 +367,7 @@ export function OnboardingVisual({ visual, projectName = 'Your project' }) {
             <T x={228} y={132} size={13} weight={700}>Play Console</T>
             <T x={228} y={156} muted>Invite the service</T>
             <T x={228} y={174} muted>{`email to ${fit(name, 74, 11)}`}</T>
-            <rect x="228" y="186" width="144" height="30" rx="5" fill={SURFACE} stroke={BORDER} strokeWidth="1" />
+            <rect x="228" y="186" width="144" height="30" rx="6" fill={SURFACE} stroke={BORDER} strokeWidth="1" />
             <circle cx="242" cy="201" r="3" fill={ACCENT} />
             <T x={252} y={205} mono>service account</T>
           </Card>
@@ -374,7 +376,7 @@ export function OnboardingVisual({ visual, projectName = 'Your project' }) {
             <T x={414} y={132} size={13} weight={700} fill={OK_INK}>Drop .json</T>
             <T x={414} y={156} muted>Encrypted at rest</T>
             <T x={414} y={174} muted>verified instantly ✓</T>
-            <rect x="414" y="186" width="144" height="30" rx="5" fill={OK} fillOpacity="0.1" stroke={OK} strokeWidth="1.2" strokeDasharray="5 3" />
+            <rect x="414" y="186" width="144" height="30" rx="6" fill={OK} fillOpacity="0.1" stroke={OK} strokeWidth="1.2" strokeDasharray="5 3" />
             <T x={486} y={205} size={11} weight={600} fill={OK_INK} anchor="middle">Browse files</T>
           </Card>
         </BrowserFrame>
@@ -396,7 +398,7 @@ export function OnboardingVisual({ visual, projectName = 'Your project' }) {
 
           <Card x={310} y={84} w={264} h={156} tone={OK} stroke={1.4} badge="2">
             <T x={326} y={118} size={13} weight={700}>Install &amp; paste token</T>
-            <rect x="326" y="134" width="232" height="34" rx="5" fill={SURFACE} stroke={BORDER} strokeWidth="1" />
+            <rect x="326" y="134" width="232" height="34" rx="6" fill={SURFACE} stroke={BORDER} strokeWidth="1" />
             <T x={340} y={156} mono>shpat_••••••••••••••</T>
             <T x={326} y={200} size={12} weight={700} fill={OK_INK}>Verified against store ✓</T>
             <T x={326} y={226} muted>Used for publish previews</T>

@@ -15710,7 +15710,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
 
   // packages/admin-ui/src/onboarding-visuals.jsx
   var ACCENT2 = "var(--ui-accent, var(--orange))";
-  var ACCENT_FILL = "color-mix(in srgb, var(--ui-accent, var(--orange)) 82%, var(--ui-ink, var(--ink)))";
+  var ACCENT_FILL = "color-mix(in srgb, var(--ui-accent, var(--orange)) 78%, var(--ui-ink, var(--ink)))";
   var ON_ACCENT = "var(--ui-bg, var(--bone))";
   var OK = "var(--ui-ok, var(--cp-ok))";
   var OK_FILL = "color-mix(in srgb, var(--ui-ok, var(--cp-ok)) 78%, var(--ui-ink, var(--ink)))";
@@ -15721,7 +15721,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
   var PANEL = "var(--ui-bg-subtle, var(--cp-hover))";
   var BORDER = "var(--ui-border-strong, var(--rule-strong))";
   var INK = "var(--ui-ink, var(--ink))";
-  var MUTED = "var(--ui-ink-2, var(--ink))";
+  var MUTED = "var(--ui-ink, var(--ink))";
   var SANS = "system-ui, sans-serif";
   var MONO = "ui-monospace, SFMono-Regular, monospace";
   var ADVANCE = { space: 0.205, narrow: 0.26, lower: 0.52, upper: 0.66, digit: 0.6, other: 0.75 };
@@ -15820,8 +15820,9 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
   }
   function BrowserFrame({ url, children }) {
     return /* @__PURE__ */ jsxs("g", { children: [
-      /* @__PURE__ */ jsx("rect", { x: "10", y: "10", width: "580", height: "260", rx: "12", fill: SURFACE, stroke: BORDER, strokeWidth: "1.2" }),
-      /* @__PURE__ */ jsx("path", { d: "M 10 22 A 12 12 0 0 1 22 10 H 578 A 12 12 0 0 1 590 22 V 46 H 10 Z", fill: PANEL }),
+      /* @__PURE__ */ jsx("rect", { x: "13", y: "14", width: "580", height: "260", rx: "10", fill: BORDER, opacity: "0.3" }),
+      /* @__PURE__ */ jsx("rect", { x: "10", y: "10", width: "580", height: "260", rx: "10", fill: SURFACE, stroke: BORDER, strokeWidth: "1.2" }),
+      /* @__PURE__ */ jsx("path", { d: "M 10 20 A 10 10 0 0 1 20 10 H 580 A 10 10 0 0 1 590 20 V 46 H 10 Z", fill: PANEL }),
       /* @__PURE__ */ jsx("line", { x1: "10", y1: "46", x2: "590", y2: "46", stroke: BORDER, strokeWidth: "1" }),
       /* @__PURE__ */ jsx("circle", { cx: "30", cy: "28", r: "4.5", fill: BAD, opacity: "0.7" }),
       /* @__PURE__ */ jsx("circle", { cx: "46", cy: "28", r: "4.5", fill: WARN, opacity: "0.7" }),
@@ -15851,12 +15852,12 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
           /* @__PURE__ */ jsx(T, { x: 26, y: 70, muted: true, children: "Users and Access \u203A Integrations \u203A App Store Connect API" }),
           /* @__PURE__ */ jsxs(Card, { x: 26, y: 92, w: 284, h: 146, tone: ACCENT2, stroke: 1.5, badge: "1", children: [
             /* @__PURE__ */ jsx(T, { x: 42, y: 116, size: 14, weight: 700, children: "Generate API Key" }),
-            /* @__PURE__ */ jsx("rect", { x: "42", y: "124", width: "88", height: "28", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx("rect", { x: "42", y: "124", width: "88", height: "28", rx: "6", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
             /* @__PURE__ */ jsx(T, { x: 86, y: 143, size: 12, anchor: "middle", muted: true, children: "Team Keys" }),
-            /* @__PURE__ */ jsx("rect", { x: "130", y: "124", width: "164", height: "28", rx: "5", fill: ACCENT2, fillOpacity: "0.14", stroke: ACCENT2, strokeWidth: "1.4" }),
+            /* @__PURE__ */ jsx("rect", { x: "130", y: "124", width: "164", height: "28", rx: "6", fill: ACCENT2, fillOpacity: "0.14", stroke: ACCENT2, strokeWidth: "1.4" }),
             /* @__PURE__ */ jsx(T, { x: 212, y: 143, size: 12, weight: 700, anchor: "middle", children: "Individual Keys (1 app)" }),
             /* @__PURE__ */ jsx(T, { x: 42, y: 172, muted: true, children: `Scoped to ${fit(name, 118, 11)} \xB7 App Manager` }),
-            /* @__PURE__ */ jsx("rect", { x: "42", y: "180", width: "252", height: "26", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx("rect", { x: "42", y: "180", width: "252", height: "26", rx: "6", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
             /* @__PURE__ */ jsx(T, { x: 52, y: 198, mono: true, children: "AuthKey_WL2X.p8" }),
             /* @__PURE__ */ jsx(T, { x: 42, y: 226, muted: true, children: "Download once \u2014 keep it safe" })
           ] }),
@@ -15865,7 +15866,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
           /* @__PURE__ */ jsxs(Card, { x: 336, y: 92, w: 238, h: 146, tone: OK, stroke: 1.5, dash: true, badge: "2", children: [
             /* @__PURE__ */ jsx(T, { x: 455, y: 120, size: 14, weight: 700, anchor: "middle", children: "Drop .p8 here" }),
             /* @__PURE__ */ jsx(T, { x: 455, y: 142, muted: true, anchor: "middle", children: "Auto-verified on drop" }),
-            /* @__PURE__ */ jsx("rect", { x: "352", y: "152", width: "206", height: "26", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx("rect", { x: "352", y: "152", width: "206", height: "26", rx: "6", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
             /* @__PURE__ */ jsx(T, { x: 455, y: 170, mono: true, anchor: "middle", children: "AuthKey_WL2X.p8" }),
             /* @__PURE__ */ jsx(T, { x: 455, y: 208, size: 12, weight: 700, fill: OK_INK, anchor: "middle", children: "Key ID: WL2X \u2713" })
           ] }),
@@ -15909,13 +15910,13 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
             /* @__PURE__ */ jsx("circle", { cx: "60", cy: "214", r: "5.5", fill: ACCENT2 }),
             /* @__PURE__ */ jsx("circle", { cx: "60", cy: "214", r: "2", fill: SURFACE }),
             /* @__PURE__ */ jsx(T, { x: 78, y: 208, size: 12, weight: 700, children: "Only select repositories" }),
-            /* @__PURE__ */ jsx("rect", { x: "78", y: "216", width: "238", height: "20", rx: "4", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx("rect", { x: "78", y: "216", width: "238", height: "20", rx: "6", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
             /* @__PURE__ */ jsx(T, { x: 88, y: 230, mono: true, fill: OK_INK, children: `${fit(name, 186, 11, true)} \u2713` })
           ] }),
           /* @__PURE__ */ jsxs(Card, { x: 380, y: 112, w: 194, h: 136, badge: "2", children: [
             /* @__PURE__ */ jsx(T, { x: 396, y: 144, size: 13, weight: 700, children: "Approve access" }),
             /* @__PURE__ */ jsx(T, { x: 396, y: 166, muted: true, children: "Scoped to this repo" }),
-            /* @__PURE__ */ jsx("rect", { x: "396", y: "176", width: "162", height: "38", rx: "8", fill: OK_FILL }),
+            /* @__PURE__ */ jsx("rect", { x: "396", y: "176", width: "162", height: "38", rx: "6", fill: OK_FILL }),
             /* @__PURE__ */ jsx(T, { x: 477, y: 201, size: 12, weight: 700, fill: ON_ACCENT, anchor: "middle", children: "Install & Authorize" }),
             /* @__PURE__ */ jsx(T, { x: 396, y: 234, muted: true, children: "You stay in control" })
           ] })
@@ -15925,7 +15926,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
         label = "Visual guide: Adopt an existing Cloudflare Pages or Workers site via OAuth";
         content = /* @__PURE__ */ jsxs(BrowserFrame, { url: "dash.cloudflare.com/oauth2/auth \xB7 Ptech Solutions", children: [
           /* @__PURE__ */ jsxs(Card, { x: 26, y: 84, w: 268, h: 164, tone: ACCENT2, stroke: 1.5, badge: "1", children: [
-            /* @__PURE__ */ jsx(T, { x: 42, y: 116, size: 14, weight: 700, children: "Ptech Solutions OAuth" }),
+            /* @__PURE__ */ jsx(T, { x: 42, y: 116, size: 13, weight: 700, children: "Ptech Solutions OAuth" }),
             /* @__PURE__ */ jsx(T, { x: 42, y: 138, muted: true, children: "Adopts your existing Pages &" }),
             /* @__PURE__ */ jsx(T, { x: 42, y: 156, muted: true, children: "Workers project automatically." }),
             /* @__PURE__ */ jsx("rect", { x: "42", y: "174", width: "236", height: "38", rx: "6", fill: ACCENT_FILL }),
@@ -15934,9 +15935,9 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
           /* @__PURE__ */ jsx(Arrow, { from: 294, to: 322, y: 166, tone: OK }),
           /* @__PURE__ */ jsxs(Card, { x: 322, y: 84, w: 252, h: 164, tone: OK, stroke: 1.4, badge: "2", children: [
             /* @__PURE__ */ jsx(T, { x: 338, y: 116, size: 13, weight: 700, fill: OK_INK, children: "Safe preview workflow \u2713" }),
-            /* @__PURE__ */ jsx("rect", { x: "338", y: "130", width: "220", height: "32", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx("rect", { x: "338", y: "130", width: "220", height: "32", rx: "6", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
             /* @__PURE__ */ jsx(T, { x: 352, y: 151, mono: true, children: "preview branch \u2192 review" }),
-            /* @__PURE__ */ jsx("rect", { x: "338", y: "170", width: "220", height: "32", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx("rect", { x: "338", y: "170", width: "220", height: "32", rx: "6", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
             /* @__PURE__ */ jsx(T, { x: 352, y: 191, mono: true, fill: OK_INK, children: "you approve \u2192 live site" }),
             /* @__PURE__ */ jsx(T, { x: 338, y: 226, muted: true, children: "Live site stays untouched first." })
           ] })
@@ -15969,7 +15970,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
             /* @__PURE__ */ jsx(T, { x: 42, y: 132, size: 13, weight: 700, children: "Google Cloud" }),
             /* @__PURE__ */ jsx(T, { x: 42, y: 156, muted: true, children: "Create a service" }),
             /* @__PURE__ */ jsx(T, { x: 42, y: 174, muted: true, children: "account & key" }),
-            /* @__PURE__ */ jsx("rect", { x: "42", y: "186", width: "144", height: "30", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx("rect", { x: "42", y: "186", width: "144", height: "30", rx: "6", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
             /* @__PURE__ */ jsx("circle", { cx: "56", cy: "201", r: "3", fill: ACCENT2 }),
             /* @__PURE__ */ jsx(T, { x: 66, y: 205, mono: true, children: "key.json" })
           ] }),
@@ -15977,7 +15978,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
             /* @__PURE__ */ jsx(T, { x: 228, y: 132, size: 13, weight: 700, children: "Play Console" }),
             /* @__PURE__ */ jsx(T, { x: 228, y: 156, muted: true, children: "Invite the service" }),
             /* @__PURE__ */ jsx(T, { x: 228, y: 174, muted: true, children: `email to ${fit(name, 74, 11)}` }),
-            /* @__PURE__ */ jsx("rect", { x: "228", y: "186", width: "144", height: "30", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx("rect", { x: "228", y: "186", width: "144", height: "30", rx: "6", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
             /* @__PURE__ */ jsx("circle", { cx: "242", cy: "201", r: "3", fill: ACCENT2 }),
             /* @__PURE__ */ jsx(T, { x: 252, y: 205, mono: true, children: "service account" })
           ] }),
@@ -15985,7 +15986,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
             /* @__PURE__ */ jsx(T, { x: 414, y: 132, size: 13, weight: 700, fill: OK_INK, children: "Drop .json" }),
             /* @__PURE__ */ jsx(T, { x: 414, y: 156, muted: true, children: "Encrypted at rest" }),
             /* @__PURE__ */ jsx(T, { x: 414, y: 174, muted: true, children: "verified instantly \u2713" }),
-            /* @__PURE__ */ jsx("rect", { x: "414", y: "186", width: "144", height: "30", rx: "5", fill: OK, fillOpacity: "0.1", stroke: OK, strokeWidth: "1.2", strokeDasharray: "5 3" }),
+            /* @__PURE__ */ jsx("rect", { x: "414", y: "186", width: "144", height: "30", rx: "6", fill: OK, fillOpacity: "0.1", stroke: OK, strokeWidth: "1.2", strokeDasharray: "5 3" }),
             /* @__PURE__ */ jsx(T, { x: 486, y: 205, size: 11, weight: 600, fill: OK_INK, anchor: "middle", children: "Browse files" })
           ] })
         ] });
@@ -16003,7 +16004,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
           ] }),
           /* @__PURE__ */ jsxs(Card, { x: 310, y: 84, w: 264, h: 156, tone: OK, stroke: 1.4, badge: "2", children: [
             /* @__PURE__ */ jsx(T, { x: 326, y: 118, size: 13, weight: 700, children: "Install & paste token" }),
-            /* @__PURE__ */ jsx("rect", { x: "326", y: "134", width: "232", height: "34", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx("rect", { x: "326", y: "134", width: "232", height: "34", rx: "6", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
             /* @__PURE__ */ jsx(T, { x: 340, y: 156, mono: true, children: "shpat_\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022" }),
             /* @__PURE__ */ jsx(T, { x: 326, y: 200, size: 12, weight: 700, fill: OK_INK, children: "Verified against store \u2713" }),
             /* @__PURE__ */ jsx(T, { x: 326, y: 226, muted: true, children: "Used for publish previews" })
