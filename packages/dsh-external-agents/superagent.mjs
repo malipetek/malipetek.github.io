@@ -33,7 +33,7 @@ export const DEFAULT_CONTEXT_DIR = join(homedir(), '.dsh', 'context');
 export const DEFAULT_ROUTES = {
   fast: ['opencode-go/deepseek-v4.1-flash', 'acp-devin/swe-2-flash-medium'],
   code: ['opencode-go/glm-5.3', 'openai-codex/gpt-6.2-sol', 'acp-devin/swe-2-high'],
-  plan: ['acp-antigravity/gemini-4-argon', 'opencode-go/gemini-4-argon-contributor', 'acp-devin/gemini-4-argon-medium'],
+  plan: ['acp-antigravity/gemini-4-carbon', 'acp-devin/gemini-4-neon-high', 'opencode-go/glm-5.3'],
   review: ['acp-claude/opus', 'acp-devin/claude-opus-5-5-medium'],
 };
 
