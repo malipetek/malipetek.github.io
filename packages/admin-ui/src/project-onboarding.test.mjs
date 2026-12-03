@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -17,8 +17,7 @@ import { ProjectOnboarding, __onboardingStore } from './project-onboarding.jsx';
 import { OnboardingVisual } from './onboarding-visuals.jsx';
 
 const BASE = { api: async () => ({}), act: async (fn) => fn(), notify: () => {}, ask: () => {}, reload: async () => {}, openTicket: () => {}, setModal: () => {} };
-export function renderGuide(snap) {
-  __onboardingStore.set('p1', snap);
+function render() {
   return renderToStaticMarkup(
     React.createElement(
       AdminContext.Provider,
@@ -26,6 +25,18 @@ export function renderGuide(snap) {
       React.createElement(ProjectOnboarding, { project: { id: 'p1', name: 'ShipFit', slug: 'shipfit', solutions: ['mobile-ios'] }, refresh: () => {} }),
     ),
   );
+}
+export function renderGuide(snap) {
+  __onboardingStore.set('p1', snap);
+  return render();
+}
+export function renderGuideLoading() {
+  __onboardingStore.byProject.delete('p1');
+  return render();
+}
+export function renderGuideError(message) {
+  __onboardingStore.byProject.set('p1', { loaded: true, snap: null, error: new Error(message) });
+  return render();
 }
 export function renderVisual(visual) {
   return renderToStaticMarkup(React.createElement(OnboardingVisual, { visual, projectName: 'ShipFit' }));
@@ -109,6 +120,80 @@ test('ProjectOnboarding renders progress bar, illustrated SVG guide, inline acti
   assert.match(html, /GitHub is connected\. Next, drop your \.p8 file\./);
   assert.match(html, /Checked Xcode Cloud &amp; GitHub Actions/);
   assert.match(html, /Jump to Enable automated cloud builds/);
+});
+
+test('the card is wrapped inside the section so the section padding cannot flatten it', () => {
+  const html = view.renderGuide(SAMPLE_SNAP);
+  assert.match(html, /<section class="aw-project__section" aria-label="Project onboarding guide"><div class="aw-onb">/);
+  assert.doesNotMatch(html, /aw-project__section aw-onb/);
+  const collapsed = view.renderGuide({ ...SAMPLE_SNAP, state: { ...SAMPLE_SNAP.state, dismissed: true } });
+  assert.match(collapsed, /<section class="aw-project__section"><div class="aw-onb aw-onb--bar">/);
+});
+
+test('the onboarding stylesheet keeps the card padding and never clips a status tag', async () => {
+  const css = await readFile(path.resolve('packages/admin-ui/src/styles.js'), 'utf8');
+  assert.match(css, /\.aw-project \.aw-onb \{[^}]*padding: 20px 22px;/);
+  assert.match(css, /\.aw-project \.aw-onb--bar \{ flex-direction: row;/);
+  assert.match(css, /\.aw-onb__stephead \.aw-tag \{[^}]*flex: none;[^}]*white-space: nowrap;[^}]*max-width: none;[^}]*overflow: visible;/);
+});
+
+test('a message text action stays left-aligned instead of stretching across the bubble', async () => {
+  const css = await readFile(path.resolve('packages/admin-ui/src/styles.js'), 'utf8');
+  assert.match(css, /\.aw-onb__msg > \.aw-link \{ align-self: flex-start; text-align: left; \}/);
+});
+
+test('each step pill carries one state indicator: no trailing Dot duplicates the numbered badge', () => {
+  const html = view.renderGuide(SAMPLE_SNAP);
+  const pills = [...html.matchAll(/<button[^>]*class="aw-onb__stepbtn[^"]*"[^>]*>[\s\S]*?<\/button>/g)].map((m) => m[0]);
+  assert.equal(pills.length, SAMPLE_SNAP.steps.length);
+  for (const pill of pills) {
+    assert.doesNotMatch(pill, /aw-dot/);
+    assert.match(pill, /aw-onb__stepnum/);
+    assert.match(pill, /aw-onb__steplabel/);
+  }
+  // Done steps show a tick; the rest keep their number.
+  assert.match(html, /<span class="aw-onb__stepnum" aria-hidden="true">✓<\/span>/);
+  assert.match(html, /<span class="aw-onb__stepnum" aria-hidden="true">3<\/span>/);
+});
+
+test('step pills announce their state and use it for colour and badge', () => {
+  const html = view.renderGuide(SAMPLE_SNAP);
+  assert.match(html, /aria-label="1\. Choose what we are building — done"/);
+  assert.match(html, /aria-label="3\. Connect App Store Connect — required"/);
+  const warning = view.renderGuide({
+    ...SAMPLE_SNAP,
+    steps: SAMPLE_SNAP.steps.map((s) => (s.id === 'integration:app-store-connect' ? { ...s, state: 'warning' } : s)),
+  });
+  assert.match(warning, /aw-onb__stepbtn is-current is-warn/);
+  assert.match(warning, /aw-tag--warn">almost there</);
+  const broken = view.renderGuide({
+    ...SAMPLE_SNAP,
+    steps: SAMPLE_SNAP.steps.map((s) => (s.id === 'integration:app-store-connect' ? { ...s, state: 'error' } : s)),
+  });
+  assert.match(broken, /aw-onb__stepbtn is-current is-error/);
+  assert.match(broken, /<span class="aw-onb__stepnum" aria-hidden="true">!<\/span>/);
+});
+
+test('progress meter turns success green only when the guide is ready', () => {
+  const partial = view.renderGuide(SAMPLE_SNAP);
+  assert.match(partial, /class="aw-onb__meter"/);
+  const ready = view.renderGuide({ ...SAMPLE_SNAP, progress: { ...SAMPLE_SNAP.progress, done: 4, percent: 100, ready: true } });
+  assert.match(ready, /class="aw-onb__meter is-ready"/);
+  assert.match(ready, /aw-tag--ok">ready</);
+});
+
+test('loading shows a skeleton inside the card instead of popping in abruptly', () => {
+  const html = view.renderGuideLoading();
+  assert.match(html, /<div class="aw-onb aw-onb--loading">/);
+  assert.match(html, /Loading onboarding guide…/);
+  assert.match(html, /aw-onb__skelbar/);
+  assert.doesNotMatch(html, /Dedicated onboarding agent/);
+});
+
+test('an error renders inside the same card wrapper with a retry', () => {
+  const html = view.renderGuideError('onboarding unavailable');
+  assert.match(html, /<div class="aw-onb aw-onb--error">/);
+  assert.match(html, /onboarding unavailable/);
 });
 
 test('ProjectOnboarding collapses cleanly when dismissed', () => {

@@ -14202,61 +14202,239 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
 .aw-psol__drop--over { outline: 1px dashed var(--aw-accent); outline-offset: 2px; }
 .aw-psol__filebar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
-/* Project Onboarding Studio (Setup tab): stepper, visual SVG guide, persistent agent chat. */
-.aw-onb { border: 1px solid var(--aw-hairline); border-radius: var(--aw-radius-md, 10px); padding: var(--aw-space-4, 16px); background: var(--aw-surface-raised, var(--aw-surface)); }
-.aw-onb--bar { padding: var(--aw-space-2, 8px) var(--aw-space-3, 12px); }
-.aw-onb__bar { display: flex; align-items: center; gap: var(--aw-space-2, 8px); flex-wrap: wrap; }
-.aw-onb__baract { margin-left: auto; display: flex; gap: 6px; }
-.aw-onb__head { display: flex; align-items: center; justify-content: space-between; gap: var(--aw-space-2, 8px); flex-wrap: wrap; margin-bottom: var(--aw-space-2, 8px); }
-.aw-onb__title { display: flex; align-items: center; gap: var(--aw-space-2, 8px); flex-wrap: wrap; }
-.aw-onb__title h3 { margin: 0; font-size: var(--aw-type-md, 14px); }
-.aw-onb__headact { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.aw-onb__meter { height: 6px; border-radius: 999px; background: var(--aw-fill); overflow: hidden; margin-bottom: var(--aw-space-3, 12px); }
-.aw-onb__meterfill { display: block; height: 100%; background: var(--aw-accent); border-radius: 999px; transition: width .25s ease; }
-.aw-onb__rail { list-style: none; margin: 0 0 var(--aw-space-3, 12px); padding: 0; display: flex; gap: 6px; flex-wrap: wrap; }
-.aw-onb__stepbtn { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--aw-hairline); background: var(--aw-surface); color: var(--aw-ink-2); font-size: var(--aw-type-xs, 12px); cursor: pointer; }
-.aw-onb__stepbtn:hover { border-color: var(--aw-hairline-strong); color: var(--aw-ink); }
-.aw-onb__stepbtn.is-current { border-color: var(--aw-accent); color: var(--aw-ink); background: color-mix(in srgb, var(--aw-accent) 10%, var(--aw-surface)); font-weight: 600; }
-.aw-onb__stepbtn.is-done { color: var(--aw-ink); }
-.aw-onb__stepnum { width: 18px; height: 18px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: var(--ui-fs-xs, 11px); font-weight: 700; background: var(--aw-fill); }
-.aw-onb__stepbtn.is-current .aw-onb__stepnum { background: var(--aw-accent); color: var(--ui-bg); }
-.aw-onb__stepbtn.is-done .aw-onb__stepnum { background: var(--aw-ok); color: var(--ui-bg); }
-.aw-onb__grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(280px, 0.95fr); gap: var(--aw-space-4, 16px); align-items: start; }
-.aw-onb__spotlight { display: flex; flex-direction: column; gap: var(--aw-space-2, 8px); min-width: 0; }
-.aw-onb__stephead { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-.aw-onb__stephead h4 { margin: 0 0 2px; font-size: var(--aw-type-md, 14px); }
-.aw-onb__stephead p { margin: 0; font-size: var(--aw-type-sm, 12px); }
-.aw-onb__visual { padding: 8px; border-radius: var(--aw-radius-sm, 8px); border: 1px solid var(--aw-hairline); background: var(--ui-bg); }
-.aw-onb__svg { width: 100%; height: auto; display: block; max-width: 520px; }
-.aw-onb__detail { margin: 0; font-size: var(--aw-type-sm, 12px); color: var(--aw-ink); }
-.aw-onb__howto { margin: 0; padding-left: 18px; font-size: var(--aw-type-sm, 12px); color: var(--aw-ink-2); display: grid; gap: 4px; }
-.aw-onb__inline { padding: 4px 0; }
-.aw-onb__actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 4px; }
-.aw-onb__pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: var(--aw-space-2, 8px); border-top: 1px solid var(--aw-hairline); font-size: var(--aw-type-xs, 11px); }
-.aw-onb__chat { display: flex; flex-direction: column; border: 1px solid var(--aw-hairline); border-radius: var(--aw-radius-sm, 8px); background: var(--ui-bg); min-height: 360px; max-height: 480px; }
-.aw-onb__chathead { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; border-bottom: 1px solid var(--aw-hairline); font-size: var(--aw-type-sm, 12px); }
-.aw-onb__chattitle { display: flex; align-items: center; gap: 6px; }
-.aw-onb__feed { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
-.aw-onb__welcome { font-size: var(--aw-type-sm, 12px); color: var(--aw-ink-2); display: flex; flex-direction: column; gap: 8px; }
-.aw-onb__welcome p { margin: 0; }
-.aw-onb__chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.aw-onb__chips--compact { padding: 0 10px 6px; }
-.aw-onb__qchip { border: 1px solid var(--aw-hairline); background: var(--aw-surface); color: var(--aw-ink); border-radius: 999px; padding: 4px 9px; font-size: var(--ui-fs-xs, 11px); cursor: pointer; text-align: left; }
-.aw-onb__qchip:hover { border-color: var(--aw-accent); }
-.aw-onb__msg { padding: 8px 10px; border-radius: 8px; font-size: var(--aw-type-sm, 12px); display: flex; flex-direction: column; gap: 4px; }
-.aw-onb__msg--user { background: color-mix(in srgb, var(--aw-accent) 12%, var(--aw-surface)); align-self: flex-end; max-width: 90%; }
-.aw-onb__msg--assistant { background: var(--aw-surface); border: 1px solid var(--aw-hairline); align-self: flex-start; max-width: 96%; }
-.aw-onb__msgmeta { font-size: var(--ui-fs-xs, 11px); color: var(--aw-ink-2); text-transform: uppercase; letter-spacing: .04em; }
-.aw-onb__msgbody { margin: 0; white-space: pre-wrap; line-height: 1.45; }
+/* Project Onboarding Studio (Setup tab): one card inside the section, with a
+   step rail, an illustrated guide and the persistent onboarding agent. The
+   wrapper (not the section) carries the card so .aw-project__section keeps its
+   own vertical rhythm and no generic section padding can flatten the insides. */
+.aw-project .aw-onb {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 20px 22px;
+  border: 1px solid var(--ui-border, var(--aw-hairline));
+  border-radius: 12px;
+  background: var(--ui-bg-raised, var(--aw-surface-raised));
+}
+.aw-project .aw-onb--bar { flex-direction: row; align-items: center; gap: 12px; padding: 10px 14px; }
+.aw-project .aw-onb--error { gap: 0; padding: 14px 18px; }
+.aw-project .aw-onb--loading { gap: 14px; }
+
+/* Type inside the card: the project section's generic h3/h4/p margins and the
+   paragraph measure must not leak in. */
+.aw-project .aw-onb h3,
+.aw-project .aw-onb h4,
+.aw-project .aw-onb p { margin: 0; }
+.aw-project .aw-onb h3 { font-size: var(--ui-fs-lg, var(--aw-type-lg, 15px)); line-height: 1.3; font-weight: 600; letter-spacing: -.01em; }
+.aw-project .aw-onb h4 { font-size: var(--ui-fs-md, var(--aw-type-md, 13px)); line-height: 1.35; font-weight: 600; }
+.aw-project .aw-onb p { line-height: 1.55; max-width: none; }
+.aw-onb .aw-tag { flex: none; }
+
+/* Collapsed bar */
+.aw-onb__bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; flex: 1; min-width: 0; }
+.aw-onb__bar strong { font-size: var(--ui-fs-md, var(--aw-type-md, 13px)); font-weight: 600; }
+.aw-onb__bar .aw-muted { font-size: var(--ui-fs-sm, var(--aw-type-sm, 12px)); }
+.aw-onb__baract { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+/* Header: title + state tag left, actions right */
+.aw-onb__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; }
+.aw-onb__title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.aw-onb__title .aw-muted { font-size: var(--ui-fs-sm, var(--aw-type-sm, 12px)); }
+.aw-onb__headact { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+/* Progress meter */
+.aw-onb__meter { height: 7px; border-radius: 999px; overflow: hidden; background: color-mix(in srgb, var(--ui-ink, var(--aw-ink)) 10%, transparent); }
+.aw-onb__meterfill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--ui-accent, var(--aw-accent));
+  transition: width .3s cubic-bezier(.2, 0, 0, 1), background-color .2s linear;
+}
+.aw-onb__meter.is-ready .aw-onb__meterfill { background: var(--ui-ok, var(--aw-ok)); }
+
+/* Step rail: one pill per step, state carried by the numbered badge only */
+.aw-onb__rail { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.aw .aw-onb__stepbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 6px 12px;
+  border: 1px solid var(--ui-border, var(--aw-hairline));
+  border-radius: 999px;
+  background: var(--ui-bg, var(--aw-surface));
+  color: var(--ui-ink-2, var(--aw-ink-2));
+  font-size: var(--ui-fs-sm, var(--aw-type-sm, 12px));
+  line-height: 1.2;
+  cursor: pointer;
+  transition: border-color .15s ease, background-color .15s ease, color .15s ease;
+}
+.aw-onb__stepbtn:hover { border-color: var(--ui-border-strong, var(--aw-hairline-strong)); color: var(--ui-ink, var(--aw-ink)); }
+.aw-onb__stepbtn.is-current { border-color: var(--ui-accent, var(--aw-accent)); background: var(--ui-accent-wash, var(--aw-accent-wash)); color: var(--ui-ink, var(--aw-ink)); font-weight: 600; }
+.aw-onb__stepbtn.is-done { color: var(--ui-ink, var(--aw-ink)); }
+.aw-onb__stepbtn.is-error { border-color: color-mix(in srgb, var(--ui-bad, var(--aw-bad)) 60%, var(--ui-border, var(--aw-hairline))); }
+.aw-onb__stepbtn.is-warn { border-color: color-mix(in srgb, var(--ui-warn, var(--aw-warn)) 55%, var(--ui-border, var(--aw-hairline))); }
+.aw-onb__stepbtn:focus-visible { outline: 2px solid var(--ui-focus, var(--aw-focus, var(--aw-accent))); outline-offset: 2px; }
+.aw-onb__steplabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aw-onb__stepnum {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--ui-fs-xs, var(--aw-type-xs, 11px));
+  font-weight: 700;
+  line-height: 1;
+  background: color-mix(in srgb, var(--ui-ink, var(--aw-ink)) 10%, transparent);
+  color: var(--ui-ink-2, var(--aw-ink-2));
+}
+.aw-onb__stepbtn.is-current .aw-onb__stepnum { background: var(--ui-accent, var(--aw-accent)); color: var(--ui-accent-ink, var(--aw-accent-ink)); }
+.aw-onb__stepbtn.is-done .aw-onb__stepnum { background: var(--ui-ok, var(--aw-ok)); color: var(--ui-accent-ink, var(--aw-accent-ink)); }
+.aw-onb__stepbtn.is-error .aw-onb__stepnum { background: var(--ui-bad, var(--aw-bad)); color: var(--ui-accent-ink, var(--aw-accent-ink)); }
+.aw-onb__stepbtn.is-warn .aw-onb__stepnum { background: color-mix(in srgb, var(--ui-warn, var(--aw-warn)) 22%, transparent); color: color-mix(in srgb, var(--ui-warn, var(--aw-warn)) 75%, var(--ui-ink, var(--aw-ink))); }
+
+/* Two-column body: guide left, agent right */
+.aw-onb__grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(300px, .95fr); gap: 20px; align-items: start; }
+.aw-onb__spotlight { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.aw-onb__stephead { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.aw-onb__stephead > div { min-width: 0; }
+.aw-onb__stephead p { margin: 0; font-size: var(--ui-fs-sm, var(--aw-type-sm, 12px)); color: var(--ui-ink-2, var(--aw-ink-2)); }
+/* A status tag is never squeezed or ellipsised: it sits at its full width. */
+.aw-onb__title .aw-tag,
+.aw-onb__stephead .aw-tag { flex: none; white-space: nowrap; max-width: none; overflow: visible; text-overflow: clip; }
+
+.aw-onb__visual { padding: 14px; border: 1px solid var(--ui-border, var(--aw-hairline)); border-radius: 10px; background: var(--ui-bg, var(--aw-surface)); overflow: hidden; }
+.aw-onb__svg { width: 100%; height: auto; display: block; max-width: 560px; margin: 0 auto; }
+.aw-onb__detail { margin: 0; font-size: var(--ui-fs-sm, var(--aw-type-sm, 12px)); color: var(--ui-ink, var(--aw-ink)); }
+.aw-onb__detail.aw-psol__err { color: var(--ui-bad, var(--aw-bad)); font-weight: 500; }
+.aw-onb__howto { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: var(--ui-fs-sm, var(--aw-type-sm, 12px)); line-height: 1.55; color: var(--ui-ink-2, var(--aw-ink-2)); }
+.aw-onb__inline { padding: 2px 0; }
+/* Secondary text actions match the small body type around them. */
+.aw-onb__chathead .aw-link,
+.aw-onb__actions .aw-link { font-size: var(--ui-fs-sm, var(--aw-type-sm, 12px)); }
+.aw-onb__actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 6px; }
+.aw-onb__pager {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ui-border, var(--aw-hairline));
+  font-size: var(--ui-fs-xs, var(--aw-type-xs, 11px));
+  color: var(--ui-ink-2, var(--aw-ink-2));
+}
+
+/* Agent pane: header, scrolling feed, quick questions, composer */
+.aw-onb__chat {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 400px;
+  max-height: 540px;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--ui-border, var(--aw-hairline));
+  border-radius: 12px;
+  background: var(--ui-bg, var(--aw-surface));
+}
+.aw-onb__chathead { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 12px 14px; border-bottom: 1px solid var(--ui-border, var(--aw-hairline)); background: var(--ui-bg-subtle, var(--aw-surface-sidebar)); }
+.aw-onb__chattitle { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.aw-onb__chattitle strong { font-size: var(--ui-fs-sm, var(--aw-type-sm, 12px)); font-weight: 600; }
+.aw-onb__feed {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ui-border-strong, var(--aw-hairline-strong)) transparent;
+}
+.aw-onb__feed::-webkit-scrollbar { width: 8px; }
+.aw-onb__feed::-webkit-scrollbar-thumb { background: var(--ui-border-strong, var(--aw-hairline-strong)); border-radius: 999px; }
+.aw-onb__feed::-webkit-scrollbar-track { background: transparent; }
+
+.aw-onb__welcome { display: flex; flex-direction: column; gap: 10px; color: var(--ui-ink-2, var(--aw-ink-2)); }
+.aw-onb__welcome p { font-size: var(--ui-fs-sm, var(--aw-type-sm, 12px)); line-height: 1.55; }
+.aw-onb__chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.aw-onb__chips--compact { padding: 0 14px 10px; }
+.aw .aw-onb__qchip {
+  max-width: 100%;
+  padding: 6px 12px;
+  border: 1px solid var(--ui-border, var(--aw-hairline));
+  border-radius: 999px;
+  background: var(--ui-bg-raised, var(--aw-surface-raised));
+  color: var(--ui-ink, var(--aw-ink));
+  font-size: var(--ui-fs-xs, var(--aw-type-xs, 11px));
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .15s ease, background-color .15s ease;
+}
+.aw-onb__qchip:hover:not(:disabled) { border-color: var(--ui-accent, var(--aw-accent)); background: var(--ui-accent-wash, var(--aw-accent-wash)); }
+.aw-onb__qchip:focus-visible { outline: 2px solid var(--ui-focus, var(--aw-focus, var(--aw-accent))); outline-offset: 2px; }
+.aw-onb__qchip:disabled { opacity: .55; cursor: default; }
+
+.aw-onb__msg { max-width: 96%; padding: 9px 12px; border-radius: 12px; display: flex; flex-direction: column; gap: 4px; font-size: var(--ui-fs-sm, var(--aw-type-sm, 12px)); }
+.aw-onb__msg--user { align-self: flex-end; max-width: 90%; background: var(--ui-accent-wash, var(--aw-accent-wash)); border: 1px solid color-mix(in srgb, var(--ui-accent, var(--aw-accent)) 28%, transparent); }
+.aw-onb__msg--assistant { align-self: flex-start; background: var(--ui-bg-raised, var(--aw-surface-raised)); border: 1px solid var(--ui-border, var(--aw-hairline)); }
+.aw-onb__msgmeta { font-size: var(--ui-fs-xs, var(--aw-type-xs, 11px)); color: var(--ui-ink-2, var(--aw-ink-2)); text-transform: uppercase; letter-spacing: .04em; }
+.aw-onb__msgbody { margin: 0; white-space: pre-wrap; line-height: 1.5; overflow-wrap: anywhere; }
 .aw-onb__msgactions { display: flex; flex-wrap: wrap; gap: 4px; }
-.aw-onb__composer { display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--aw-hairline); }
+/* A message's text action is a flex child: without this it stretches and
+   centres its label, reading as detached from the message it belongs to. */
+.aw-onb__msg > .aw-link { align-self: flex-start; text-align: left; }
+
+/* The assistant's in-flight state: a real bubble in the thread, not a spinner. */
+.aw-onb__msg--thinking { color: var(--ui-ink-2, var(--aw-ink-2)); }
+.aw-onb__thinking { display: flex; align-items: center; gap: 8px; }
+.aw-onb__thinkingdots { display: inline-flex; align-items: center; gap: 3px; }
+.aw-onb__thinkingdots > span { width: 5px; height: 5px; border-radius: 50%; background: var(--ui-ink-3, var(--aw-ink-3)); animation: aw-onb-blink 1s ease-in-out infinite; }
+.aw-onb__thinkingdots > span:nth-child(2) { animation-delay: .15s; }
+.aw-onb__thinkingdots > span:nth-child(3) { animation-delay: .3s; }
+@keyframes aw-onb-blink { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+
+.aw-onb__composer { display: flex; align-items: center; gap: 8px; padding: 12px; border-top: 1px solid var(--ui-border, var(--aw-hairline)); background: var(--ui-bg-raised, var(--aw-surface-raised)); }
 .aw-onb__composer input { flex: 1; min-width: 0; }
+
+/* First-load placeholder: the card's own shape, so nothing pops in abruptly. */
+.aw-onb__skel { display: flex; flex-direction: column; gap: 14px; }
+.aw-onb__skelbar { display: block; height: 10px; border-radius: 999px; background: color-mix(in srgb, var(--ui-ink, var(--aw-ink)) 8%, transparent); animation: aw-onb-pulse 1.4s ease-in-out infinite; }
+.aw-onb__skelbar--title { width: 26%; height: 14px; }
+.aw-onb__skelbar--meter { width: 100%; height: 7px; }
+.aw-onb__skelrail { display: flex; flex-wrap: wrap; gap: 8px; }
+.aw-onb__skelbar--pill { width: 104px; height: 26px; }
+.aw-onb__skelgrid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(300px, .95fr); gap: 20px; }
+.aw-onb__skelpane { display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid var(--ui-border, var(--aw-hairline)); border-radius: 10px; background: var(--ui-bg, var(--aw-surface)); }
+.aw-onb__skelbar--line { width: 92%; }
+.aw-onb__skelbar--short { width: 64%; }
+@keyframes aw-onb-pulse { 0%, 100% { opacity: .5; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .aw-onb__thinkingdots > span { animation: none; }
+  .aw-onb__skelbar { animation: none; }
+  .aw-onb__meterfill { transition: none; }
+}
+
 @media (max-width: 960px) {
-  .aw-onb__grid { grid-template-columns: 1fr; }
+  .aw-onb__grid,
+  .aw-onb__skelgrid { grid-template-columns: minmax(0, 1fr); }
+  .aw-onb__chat { min-height: 340px; max-height: none; }
 }
 @media (max-width: 720px) {
-  .aw-psol__row { flex-wrap: wrap; }
-  .aw-psol__rowact { width: 100%; padding-left: 16px; }
+  .aw-project .aw-onb { padding: 16px; }
+  .aw-project .aw-onb--bar { padding: 10px 12px; }
+  .aw-onb__baract { margin-left: 0; }
+  .aw-onb__head { flex-direction: column; align-items: stretch; }
+  .aw-onb__headact { justify-content: flex-start; }
+  .aw-onb__chat { min-height: 320px; }
+  .aw-onb__pager { font-size: var(--ui-fs-xs, var(--aw-type-xs, 11px)); }
 }
 
 /* \u2014\u2014\u2014\u2014\u2014 Shared primitives (ui.jsx): one shape each, for every view \u2014\u2014\u2014\u2014\u2014 */
@@ -15526,245 +15704,372 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
   var BORDER = "var(--ui-border-strong, var(--rule-strong))";
   var INK = "var(--ui-ink, var(--ink))";
   var MUTED = "var(--ui-ink-2, var(--ink))";
+  var SANS = "system-ui, sans-serif";
+  var MONO = "ui-monospace, SFMono-Regular, monospace";
+  function clip(text, max) {
+    const value = String(text ?? "");
+    if (value.length <= max) return value;
+    return `${value.slice(0, Math.max(1, max - 1)).trimEnd()}\u2026`;
+  }
+  function T({ x, y, size = 11, weight, tone: tone2 = INK, muted = false, anchor, mono = false, children }) {
+    return /* @__PURE__ */ jsx(
+      "text",
+      {
+        x,
+        y,
+        fill: muted ? MUTED : tone2,
+        opacity: muted ? 0.72 : void 0,
+        fontSize: size,
+        fontWeight: weight,
+        textAnchor: anchor,
+        fontFamily: mono ? MONO : SANS,
+        children
+      }
+    );
+  }
   function Badge({ x, y, n }) {
     return /* @__PURE__ */ jsxs("g", { children: [
       /* @__PURE__ */ jsx("circle", { cx: x, cy: y, r: "13", fill: ACCENT2 }),
-      /* @__PURE__ */ jsx("text", { x, y: y + 4.5, textAnchor: "middle", fill: ON_ACCENT, fontSize: "12", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: n })
+      /* @__PURE__ */ jsx("text", { x, y: y + 4.2, textAnchor: "middle", fill: ON_ACCENT, fontSize: "12", fontWeight: "700", fontFamily: SANS, children: n })
+    ] });
+  }
+  function Check({ x, y, r = 8.5, tone: tone2 = OK }) {
+    return /* @__PURE__ */ jsxs("g", { children: [
+      /* @__PURE__ */ jsx("circle", { cx: x, cy: y, r, fill: tone2 }),
+      /* @__PURE__ */ jsx(
+        "path",
+        {
+          d: `M ${x - r * 0.38} ${y + 0.4} L ${x - r * 0.08} ${y + r * 0.36} L ${x + r * 0.42} ${y - r * 0.34}`,
+          fill: "none",
+          stroke: ON_ACCENT,
+          strokeWidth: "1.8",
+          strokeLinecap: "round",
+          strokeLinejoin: "round"
+        }
+      )
+    ] });
+  }
+  function Card({ x, y, w, h, tone: tone2 = BORDER, stroke = 1.2, fill = PANEL, fillOpacity, rx = 10, dash = false, badge, shadow = true, children }) {
+    return /* @__PURE__ */ jsxs("g", { children: [
+      shadow ? /* @__PURE__ */ jsx("rect", { x: x + 1, y: y + 2.5, width: w, height: h, rx, fill: BORDER, opacity: "0.32" }) : null,
+      /* @__PURE__ */ jsx(
+        "rect",
+        {
+          x,
+          y,
+          width: w,
+          height: h,
+          rx,
+          fill,
+          fillOpacity,
+          stroke: tone2,
+          strokeWidth: stroke,
+          strokeDasharray: dash ? "5 3" : void 0
+        }
+      ),
+      badge != null ? /* @__PURE__ */ jsx(Badge, { x: x + w - 3, y: y + 3, n: badge }) : null,
+      children
+    ] });
+  }
+  function Arrow({ from, to, y, tone: tone2 = ACCENT2, dash = false }) {
+    const head = 8;
+    return /* @__PURE__ */ jsxs("g", { children: [
+      /* @__PURE__ */ jsx(
+        "line",
+        {
+          x1: from,
+          y1: y,
+          x2: to - head,
+          y2: y,
+          stroke: tone2,
+          strokeWidth: "2.2",
+          strokeLinecap: "round",
+          strokeDasharray: dash ? "5 3" : void 0
+        }
+      ),
+      /* @__PURE__ */ jsx("polygon", { points: `${to - head},${y - 5} ${to},${y} ${to - head},${y + 5}`, fill: tone2 })
     ] });
   }
   function BrowserFrame({ url, children }) {
     return /* @__PURE__ */ jsxs("g", { children: [
-      /* @__PURE__ */ jsx("rect", { x: "10", y: "10", width: "580", height: "260", rx: "12", fill: SURFACE, stroke: BORDER, strokeWidth: "1.4" }),
-      /* @__PURE__ */ jsx("rect", { x: "10", y: "10", width: "580", height: "36", rx: "12", fill: PANEL }),
-      /* @__PURE__ */ jsx("rect", { x: "10", y: "34", width: "580", height: "12", fill: PANEL }),
+      /* @__PURE__ */ jsx("rect", { x: "13", y: "14", width: "580", height: "260", rx: "12", fill: BORDER, opacity: "0.3" }),
+      /* @__PURE__ */ jsx("rect", { x: "10", y: "10", width: "580", height: "260", rx: "12", fill: SURFACE, stroke: BORDER, strokeWidth: "1.2" }),
+      /* @__PURE__ */ jsx("path", { d: "M 10 22 A 12 12 0 0 1 22 10 H 578 A 12 12 0 0 1 590 22 V 46 H 10 Z", fill: PANEL }),
       /* @__PURE__ */ jsx("line", { x1: "10", y1: "46", x2: "590", y2: "46", stroke: BORDER, strokeWidth: "1" }),
-      /* @__PURE__ */ jsx("circle", { cx: "30", cy: "28", r: "4.5", fill: BAD, opacity: "0.75" }),
-      /* @__PURE__ */ jsx("circle", { cx: "46", cy: "28", r: "4.5", fill: WARN, opacity: "0.75" }),
-      /* @__PURE__ */ jsx("circle", { cx: "62", cy: "28", r: "4.5", fill: OK, opacity: "0.75" }),
-      /* @__PURE__ */ jsx("rect", { x: "84", y: "17", width: "430", height: "22", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
-      /* @__PURE__ */ jsx("text", { x: "96", y: "32", fill: MUTED, fontSize: "11", fontFamily: "ui-monospace, SFMono-Regular, monospace", children: url }),
+      /* @__PURE__ */ jsx("circle", { cx: "30", cy: "28", r: "4.5", fill: BAD, opacity: "0.7" }),
+      /* @__PURE__ */ jsx("circle", { cx: "46", cy: "28", r: "4.5", fill: WARN, opacity: "0.7" }),
+      /* @__PURE__ */ jsx("circle", { cx: "62", cy: "28", r: "4.5", fill: OK, opacity: "0.7" }),
+      /* @__PURE__ */ jsx("rect", { x: "84", y: "17", width: "430", height: "22", rx: "6", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+      /* @__PURE__ */ jsxs("g", { opacity: "0.55", stroke: MUTED, strokeWidth: "1.1", fill: "none", children: [
+        /* @__PURE__ */ jsx("path", { d: "M 95.5 25.6 v-1.7 a 2.4 2.4 0 0 1 4.8 0 v1.7" }),
+        /* @__PURE__ */ jsx("rect", { x: "94.5", y: "25.1", width: "6.8", height: "5.6", rx: "1.2", fill: MUTED, stroke: "none" })
+      ] }),
+      /* @__PURE__ */ jsx(T, { x: 108, y: 32, mono: true, muted: true, children: clip(url, 58) }),
+      /* @__PURE__ */ jsxs("g", { fill: MUTED, opacity: "0.45", children: [
+        /* @__PURE__ */ jsx("circle", { cx: "559", cy: "28", r: "1.5" }),
+        /* @__PURE__ */ jsx("circle", { cx: "565", cy: "28", r: "1.5" }),
+        /* @__PURE__ */ jsx("circle", { cx: "571", cy: "28", r: "1.5" })
+      ] }),
       children
     ] });
   }
   function OnboardingVisual({ visual, projectName = "Your project" }) {
-    const safeName = String(projectName || "Your project").slice(0, 20);
+    const safeName = clip(String(projectName || "").trim() || "Your project", 20);
     let label = "Onboarding step illustration";
     let content = null;
     switch (visual) {
       case "app-store-connect":
         label = "Visual guide: App Store Connect API Individual Key vs Team Key and .p8 file drop";
         content = /* @__PURE__ */ jsxs(BrowserFrame, { url: "appstoreconnect.apple.com/access/integrations/api", children: [
-          /* @__PURE__ */ jsx("text", { x: "26", y: "69", fill: MUTED, fontSize: "11", fontWeight: "600", fontFamily: "system-ui, sans-serif", children: "Users and Access  \u203A  Integrations  \u203A  App Store Connect API" }),
-          /* @__PURE__ */ jsx("rect", { x: "26", y: "81", width: "102", height: "30", rx: "6", fill: PANEL, stroke: BORDER, strokeWidth: "1" }),
-          /* @__PURE__ */ jsx("text", { x: "77", y: "100", textAnchor: "middle", fill: MUTED, fontSize: "12", fontFamily: "system-ui, sans-serif", children: "Team Keys" }),
-          /* @__PURE__ */ jsx("rect", { x: "136", y: "81", width: "174", height: "30", rx: "6", fill: ACCENT2, fillOpacity: "0.16", stroke: ACCENT2, strokeWidth: "1.6" }),
-          /* @__PURE__ */ jsx("text", { x: "223", y: "100", textAnchor: "middle", fill: INK, fontSize: "12", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Individual Keys (1 app)" }),
-          /* @__PURE__ */ jsx(Badge, { x: "310", y: "82", n: "1" }),
-          /* @__PURE__ */ jsx("rect", { x: "26", y: "124", width: "284", height: "86", rx: "8", fill: PANEL, stroke: BORDER, strokeWidth: "1" }),
-          /* @__PURE__ */ jsx("text", { x: "40", y: "148", fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Generate API Key" }),
-          /* @__PURE__ */ jsxs("text", { x: "40", y: "168", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: [
-            "Scoped to ",
-            safeName,
-            " \xB7 App Manager"
+          /* @__PURE__ */ jsx(T, { x: 28, y: 70, muted: true, children: "Users and Access  \u203A  Integrations  \u203A  App Store Connect API" }),
+          /* @__PURE__ */ jsx("rect", { x: "28", y: "82", width: "104", height: "32", rx: "6", fill: PANEL, stroke: BORDER, strokeWidth: "1" }),
+          /* @__PURE__ */ jsx(T, { x: 80, y: 102, size: 12, anchor: "middle", muted: true, children: "Team Keys" }),
+          /* @__PURE__ */ jsx("rect", { x: "140", y: "82", width: "196", height: "32", rx: "6", fill: ACCENT2, fillOpacity: "0.14", stroke: ACCENT2, strokeWidth: "1.4" }),
+          /* @__PURE__ */ jsx(T, { x: 238, y: 102, size: 12, weight: 700, anchor: "middle", children: "Individual Keys (1 app)" }),
+          /* @__PURE__ */ jsxs(Card, { x: 28, y: 126, w: 284, h: 114, tone: ACCENT2, stroke: 1.5, badge: 1, children: [
+            /* @__PURE__ */ jsx(T, { x: 44, y: 152, size: 14, weight: 700, children: "Generate API Key" }),
+            /* @__PURE__ */ jsx(T, { x: 44, y: 172, muted: true, children: `Scoped to ${clip(safeName, 12)} \xB7 App Manager` }),
+            /* @__PURE__ */ jsx("rect", { x: "44", y: "181", width: "180", height: "26", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx(T, { x: 54, y: 198, size: 11, mono: true, children: "AuthKey_WL2X.p8" }),
+            /* @__PURE__ */ jsx(T, { x: 44, y: 228, muted: true, children: "Download once \u2014 keep it safe" })
           ] }),
-          /* @__PURE__ */ jsx("rect", { x: "40", y: "178", width: "152", height: "22", rx: "4", fill: ACCENT2, fillOpacity: "0.16" }),
-          /* @__PURE__ */ jsx("text", { x: "48", y: "193", fill: INK, fontSize: "11", fontFamily: "ui-monospace, monospace", children: "AuthKey_WL2X.p8" }),
-          /* @__PURE__ */ jsx(Badge, { x: "310", y: "128", n: "2" }),
-          /* @__PURE__ */ jsx("path", { d: "M 320 176 C 344 176, 344 156, 366 156", fill: "none", stroke: ACCENT2, strokeWidth: "2.4", strokeDasharray: "5 3" }),
-          /* @__PURE__ */ jsx("polygon", { points: "366,150 378,156 366,162", fill: ACCENT2 }),
-          /* @__PURE__ */ jsx("rect", { x: "382", y: "84", width: "190", height: "158", rx: "10", fill: PANEL, stroke: ACCENT2, strokeWidth: "1.6", strokeDasharray: "5 3" }),
-          /* @__PURE__ */ jsx("text", { x: "477", y: "112", textAnchor: "middle", fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Drop .p8 here" }),
-          /* @__PURE__ */ jsx("rect", { x: "396", y: "126", width: "162", height: "28", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
-          /* @__PURE__ */ jsx("text", { x: "406", y: "144", fill: OK, fontSize: "11", fontWeight: "600", fontFamily: "ui-monospace, monospace", children: "Key ID: WL2X \u2713" }),
-          /* @__PURE__ */ jsx("rect", { x: "396", y: "162", width: "162", height: "28", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
-          /* @__PURE__ */ jsx("text", { x: "406", y: "180", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Issuer ID: blank (1-app)" }),
-          /* @__PURE__ */ jsx("rect", { x: "396", y: "198", width: "162", height: "28", rx: "5", fill: OK, fillOpacity: "0.16", stroke: OK, strokeWidth: "1.2" }),
-          /* @__PURE__ */ jsx("text", { x: "477", y: "216", textAnchor: "middle", fill: OK, fontSize: "12", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Auto-verified \u2713" }),
-          /* @__PURE__ */ jsx(Badge, { x: "570", y: "88", n: "3" }),
-          /* @__PURE__ */ jsx("text", { x: "26", y: "242", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Leave Issuer ID blank for Individual Keys; add it only for Team Keys." })
+          /* @__PURE__ */ jsx("path", { d: "M 318 198 C 338 198, 338 170, 352 170", fill: "none", stroke: ACCENT2, strokeWidth: "2.2", strokeDasharray: "5 3" }),
+          /* @__PURE__ */ jsx("polygon", { points: "352,164 362,170 352,176", fill: ACCENT2 }),
+          /* @__PURE__ */ jsxs(Card, { x: 364, y: 126, w: 208, h: 114, tone: OK, stroke: 1.5, dash: true, badge: 2, shadow: false, children: [
+            /* @__PURE__ */ jsx(T, { x: 468, y: 152, size: 13, weight: 700, anchor: "middle", children: "Drop .p8 here" }),
+            /* @__PURE__ */ jsx(T, { x: 468, y: 170, muted: true, anchor: "middle", children: "Auto-verified on drop" }),
+            /* @__PURE__ */ jsx("rect", { x: "384", y: "180", width: "168", height: "28", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx(T, { x: 468, y: 198, size: 11, mono: true, anchor: "middle", children: "AuthKey_WL2X.p8" }),
+            /* @__PURE__ */ jsx(T, { x: 468, y: 230, size: 11, weight: 700, tone: OK, anchor: "middle", children: "Key ID: WL2X \u2713" })
+          ] }),
+          /* @__PURE__ */ jsx(T, { x: 28, y: 254, muted: true, children: "Leave Issuer ID blank for Individual Keys; add it only for Team Keys." })
         ] });
         break;
       case "xcode-cloud":
         label = "Visual guide: Enable Xcode Cloud once and let PTech create your TestFlight workflow";
         content = /* @__PURE__ */ jsxs(BrowserFrame, { url: "appstoreconnect.apple.com/apps \u203A Xcode Cloud", children: [
-          /* @__PURE__ */ jsx("rect", { x: "26", y: "68", width: "244", height: "174", rx: "10", fill: PANEL, stroke: ACCENT2, strokeWidth: "1.5" }),
-          /* @__PURE__ */ jsx("text", { x: "44", y: "96", fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "1. App Store Connect" }),
-          /* @__PURE__ */ jsxs("text", { x: "44", y: "118", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: [
-            "Open ",
-            safeName,
-            " \u2192 Xcode Cloud"
+          /* @__PURE__ */ jsxs(Card, { x: 28, y: 80, w: 256, h: 164, tone: ACCENT2, stroke: 1.5, badge: 1, children: [
+            /* @__PURE__ */ jsx(T, { x: 44, y: 114, size: 14, weight: 700, children: "App Store Connect" }),
+            /* @__PURE__ */ jsx(T, { x: 44, y: 136, muted: true, children: `Open ${clip(safeName, 12)} \u2192 Xcode Cloud` }),
+            /* @__PURE__ */ jsx("rect", { x: "44", y: "148", width: "224", height: "36", rx: "6", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx(T, { x: 156, y: 171, size: 12, weight: 600, anchor: "middle", children: "Get Started \u2192 Grant GitHub" }),
+            /* @__PURE__ */ jsx("rect", { x: "44", y: "194", width: "224", height: "38", rx: "6", fill: OK, fillOpacity: "0.12" }),
+            /* @__PURE__ */ jsx(T, { x: 58, y: 208, size: 11, weight: 600, tone: OK, children: "\u2713 25 free build hrs / month" }),
+            /* @__PURE__ */ jsx(T, { x: 58, y: 222, size: 11, weight: 600, tone: OK, children: "\u2713 Apple auto-manages signing" })
           ] }),
-          /* @__PURE__ */ jsx("rect", { x: "44", y: "132", width: "208", height: "32", rx: "6", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
-          /* @__PURE__ */ jsx("text", { x: "148", y: "152", textAnchor: "middle", fill: INK, fontSize: "12", fontWeight: "600", fontFamily: "system-ui, sans-serif", children: "Get Started \u2192 Grant GitHub" }),
-          /* @__PURE__ */ jsx("rect", { x: "44", y: "176", width: "208", height: "48", rx: "6", fill: OK, fillOpacity: "0.14" }),
-          /* @__PURE__ */ jsx("text", { x: "56", y: "196", fill: OK, fontSize: "11", fontWeight: "600", fontFamily: "system-ui, sans-serif", children: "\u2713 25 free build hrs/month" }),
-          /* @__PURE__ */ jsx("text", { x: "56", y: "214", fill: OK, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "\u2713 Apple auto-manages signing" }),
-          /* @__PURE__ */ jsx(Badge, { x: "268", y: "70", n: "1" }),
-          /* @__PURE__ */ jsx("line", { x1: "280", y1: "154", x2: "318", y2: "154", stroke: ACCENT2, strokeWidth: "2.4" }),
-          /* @__PURE__ */ jsx("polygon", { points: "318,148 330,154 318,160", fill: ACCENT2 }),
-          /* @__PURE__ */ jsx("rect", { x: "334", y: "68", width: "238", height: "174", rx: "10", fill: PANEL, stroke: BORDER, strokeWidth: "1.2" }),
-          /* @__PURE__ */ jsx("text", { x: "352", y: "96", fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "2. Back in PTech" }),
-          /* @__PURE__ */ jsx("text", { x: "352", y: "118", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "PTech creates the workflow:" }),
-          /* @__PURE__ */ jsx("rect", { x: "352", y: "132", width: "202", height: "34", rx: "6", fill: ACCENT2 }),
-          /* @__PURE__ */ jsx("text", { x: "453", y: "153", textAnchor: "middle", fill: ON_ACCENT, fontSize: "12", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Create TestFlight workflow" }),
-          /* @__PURE__ */ jsx("text", { x: "352", y: "192", fill: INK, fontSize: "11", fontFamily: "ui-monospace, monospace", children: "push main \u2192 Archive iOS" }),
-          /* @__PURE__ */ jsx("text", { x: "352", y: "214", fill: OK, fontSize: "12", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "\u2192 TestFlight build ready \u2713" }),
-          /* @__PURE__ */ jsx(Badge, { x: "570", y: "70", n: "2" })
+          /* @__PURE__ */ jsx(Arrow, { from: 288, to: 308, y: 166 }),
+          /* @__PURE__ */ jsxs(Card, { x: 312, y: 80, w: 260, h: 164, badge: 2, children: [
+            /* @__PURE__ */ jsx(T, { x: 328, y: 114, size: 14, weight: 700, children: "Back in PTech" }),
+            /* @__PURE__ */ jsx(T, { x: 328, y: 136, muted: true, children: "PTech creates the workflow" }),
+            /* @__PURE__ */ jsx("rect", { x: "328", y: "148", width: "228", height: "36", rx: "6", fill: ACCENT2 }),
+            /* @__PURE__ */ jsx(T, { x: 442, y: 171, size: 12, weight: 700, tone: ON_ACCENT, anchor: "middle", children: "Create TestFlight workflow" }),
+            /* @__PURE__ */ jsx(T, { x: 328, y: 200, size: 11, mono: true, children: "push main \u2192 Archive iOS" }),
+            /* @__PURE__ */ jsx(T, { x: 328, y: 226, size: 12, weight: 700, tone: OK, children: "\u2192 TestFlight build ready \u2713" })
+          ] })
         ] });
         break;
       case "github":
         label = "Visual guide: Install the PTech GitHub App on just this repository";
         content = /* @__PURE__ */ jsxs(BrowserFrame, { url: "github.com/apps/malipetek-dev/installations/new", children: [
-          /* @__PURE__ */ jsx("text", { x: "28", y: "76", fill: INK, fontSize: "14", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Install PTech GitHub App" }),
-          /* @__PURE__ */ jsx("text", { x: "28", y: "96", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Scoped OAuth access \u2014 revoke anytime, no personal tokens." }),
-          /* @__PURE__ */ jsx("rect", { x: "28", y: "112", width: "320", height: "34", rx: "6", fill: PANEL, stroke: BORDER, strokeWidth: "1" }),
-          /* @__PURE__ */ jsx("circle", { cx: "48", cy: "129", r: "5.5", fill: "none", stroke: MUTED, strokeWidth: "1.4" }),
-          /* @__PURE__ */ jsx("text", { x: "64", y: "133", fill: MUTED, fontSize: "12", fontFamily: "system-ui, sans-serif", children: "All repositories" }),
-          /* @__PURE__ */ jsx("rect", { x: "28", y: "156", width: "320", height: "72", rx: "8", fill: ACCENT2, fillOpacity: "0.14", stroke: ACCENT2, strokeWidth: "1.6" }),
-          /* @__PURE__ */ jsx("circle", { cx: "48", cy: "178", r: "5.5", fill: ACCENT2 }),
-          /* @__PURE__ */ jsx("text", { x: "64", y: "182", fill: INK, fontSize: "12", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Only select repositories" }),
-          /* @__PURE__ */ jsx("rect", { x: "64", y: "192", width: "180", height: "24", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
-          /* @__PURE__ */ jsxs("text", { x: "74", y: "208", fill: OK, fontSize: "11", fontFamily: "ui-monospace, monospace", children: [
-            safeName,
-            " \u2713"
+          /* @__PURE__ */ jsx(T, { x: 28, y: 76, size: 14, weight: 700, children: "Install PTech GitHub App" }),
+          /* @__PURE__ */ jsx(T, { x: 28, y: 96, muted: true, children: "Scoped OAuth access \u2014 revoke anytime, no personal tokens." }),
+          /* @__PURE__ */ jsx("rect", { x: "28", y: "106", width: "320", height: "34", rx: "6", fill: PANEL, stroke: BORDER, strokeWidth: "1" }),
+          /* @__PURE__ */ jsx("circle", { cx: "46", cy: "123", r: "5.5", fill: "none", stroke: MUTED, strokeWidth: "1.4" }),
+          /* @__PURE__ */ jsx(T, { x: 62, y: 128, size: 12, children: "All repositories" }),
+          /* @__PURE__ */ jsxs(Card, { x: 28, y: 150, w: 320, h: 94, tone: ACCENT2, stroke: 1.6, badge: 1, children: [
+            /* @__PURE__ */ jsx("circle", { cx: "46", cy: "172", r: "5.5", fill: ACCENT2 }),
+            /* @__PURE__ */ jsx(T, { x: 62, y: 177, size: 12, weight: 700, children: "Only select repositories" }),
+            /* @__PURE__ */ jsx("rect", { x: "62", y: "188", width: "200", height: "26", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx(T, { x: 74, y: 205, size: 11, mono: true, tone: OK, children: `${safeName} \u2713` })
           ] }),
-          /* @__PURE__ */ jsx(Badge, { x: "346", y: "158", n: "1" }),
-          /* @__PURE__ */ jsx("rect", { x: "380", y: "132", width: "190", height: "40", rx: "8", fill: OK }),
-          /* @__PURE__ */ jsx("text", { x: "475", y: "157", textAnchor: "middle", fill: ON_ACCENT, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Install & Authorize" }),
-          /* @__PURE__ */ jsx(Badge, { x: "568", y: "134", n: "2" }),
-          /* @__PURE__ */ jsx("text", { x: "380", y: "198", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Return to this tab \u2014" }),
-          /* @__PURE__ */ jsx("text", { x: "380", y: "216", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "status flips green automatically." })
+          /* @__PURE__ */ jsxs(Card, { x: 376, y: 106, w: 196, h: 138, badge: 2, children: [
+            /* @__PURE__ */ jsx(T, { x: 392, y: 142, size: 13, weight: 700, children: "Approve access" }),
+            /* @__PURE__ */ jsx(T, { x: 392, y: 164, muted: true, children: "Scoped to this repo" }),
+            /* @__PURE__ */ jsx("rect", { x: "392", y: "178", width: "164", height: "38", rx: "8", fill: OK }),
+            /* @__PURE__ */ jsx(T, { x: 474, y: 203, size: 12, weight: 700, tone: ON_ACCENT, anchor: "middle", children: "Install & Authorize" }),
+            /* @__PURE__ */ jsx(T, { x: 392, y: 232, muted: true, children: "You stay in control" })
+          ] })
         ] });
         break;
       case "cloudflare":
-        label = "Visual guide: Adopt existing Cloudflare Pages or Workers site via OAuth";
+        label = "Visual guide: Adopt an existing Cloudflare Pages or Workers site via OAuth";
         content = /* @__PURE__ */ jsxs(BrowserFrame, { url: "dash.cloudflare.com/oauth2/auth \xB7 Ptech Solutions", children: [
-          /* @__PURE__ */ jsx("rect", { x: "28", y: "70", width: "242", height: "170", rx: "10", fill: PANEL, stroke: ACCENT2, strokeWidth: "1.5" }),
-          /* @__PURE__ */ jsx("text", { x: "44", y: "98", fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Ptech Solutions OAuth" }),
-          /* @__PURE__ */ jsx("text", { x: "44", y: "120", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Adopts your existing Pages &" }),
-          /* @__PURE__ */ jsx("text", { x: "44", y: "138", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Workers project automatically." }),
-          /* @__PURE__ */ jsx("rect", { x: "44", y: "162", width: "208", height: "36", rx: "6", fill: ACCENT2 }),
-          /* @__PURE__ */ jsx("text", { x: "148", y: "185", textAnchor: "middle", fill: ON_ACCENT, fontSize: "12", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Allow access" }),
-          /* @__PURE__ */ jsx(Badge, { x: "268", y: "72", n: "1" }),
-          /* @__PURE__ */ jsx("line", { x1: "280", y1: "154", x2: "318", y2: "154", stroke: OK, strokeWidth: "2.4" }),
-          /* @__PURE__ */ jsx("polygon", { points: "318,148 330,154 318,160", fill: OK }),
-          /* @__PURE__ */ jsx("rect", { x: "334", y: "70", width: "238", height: "170", rx: "10", fill: PANEL, stroke: OK, strokeWidth: "1.4" }),
-          /* @__PURE__ */ jsx("text", { x: "352", y: "98", fill: OK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Safe preview workflow \u2713" }),
-          /* @__PURE__ */ jsx("rect", { x: "352", y: "114", width: "202", height: "32", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
-          /* @__PURE__ */ jsx("text", { x: "364", y: "134", fill: INK, fontSize: "11", fontFamily: "ui-monospace, monospace", children: "preview branch \u2192 review" }),
-          /* @__PURE__ */ jsx("rect", { x: "352", y: "156", width: "202", height: "32", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
-          /* @__PURE__ */ jsx("text", { x: "364", y: "176", fill: OK, fontSize: "11", fontFamily: "ui-monospace, monospace", children: "you approve \u2192 live site" }),
-          /* @__PURE__ */ jsx("text", { x: "352", y: "216", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Live site stays untouched first." }),
-          /* @__PURE__ */ jsx(Badge, { x: "570", y: "72", n: "2" })
+          /* @__PURE__ */ jsxs(Card, { x: 28, y: 80, w: 244, h: 164, tone: ACCENT2, stroke: 1.5, badge: 1, children: [
+            /* @__PURE__ */ jsx(T, { x: 44, y: 116, size: 14, weight: 700, children: "Ptech Solutions OAuth" }),
+            /* @__PURE__ */ jsx(T, { x: 44, y: 142, muted: true, children: "Adopts your existing Pages &" }),
+            /* @__PURE__ */ jsx(T, { x: 44, y: 160, muted: true, children: "Workers project automatically." }),
+            /* @__PURE__ */ jsx("rect", { x: "44", y: "180", width: "212", height: "38", rx: "6", fill: ACCENT2 }),
+            /* @__PURE__ */ jsx(T, { x: 150, y: 204, size: 12, weight: 700, tone: ON_ACCENT, anchor: "middle", children: "Allow access" })
+          ] }),
+          /* @__PURE__ */ jsx(Arrow, { from: 280, to: 308, y: 162, tone: OK }),
+          /* @__PURE__ */ jsxs(Card, { x: 320, y: 80, w: 252, h: 164, tone: OK, stroke: 1.4, badge: 2, children: [
+            /* @__PURE__ */ jsx(T, { x: 336, y: 116, size: 13, weight: 700, tone: OK, children: "Safe preview workflow \u2713" }),
+            /* @__PURE__ */ jsx("rect", { x: "336", y: "138", width: "220", height: "32", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx(T, { x: 348, y: 159, size: 11, mono: true, children: "preview branch \u2192 review" }),
+            /* @__PURE__ */ jsx("rect", { x: "336", y: "176", width: "220", height: "32", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx(T, { x: 348, y: 197, size: 11, mono: true, tone: OK, children: "you approve \u2192 live site" }),
+            /* @__PURE__ */ jsx(T, { x: 336, y: 232, muted: true, children: "Live site stays untouched first." })
+          ] })
         ] });
         break;
       case "github-actions":
       case "eas":
         label = visual === "eas" ? "Visual guide: Expo EAS cloud builds for iOS and Android" : "Visual guide: Automated GitHub Actions build pipeline";
-        content = /* @__PURE__ */ jsx(BrowserFrame, { url: visual === "eas" ? "expo.dev/settings/access-tokens" : "github.com \u203A .github/workflows/ci-release.yml", children: [
-          { x: 28, n: "1", title: "Code push / PR", sub: safeName },
-          { x: 218, n: "2", title: visual === "eas" ? "Expo EAS Cloud" : "GitHub Actions", sub: "Builds & tests automatically" },
-          { x: 408, n: "3", title: "Test build ready", sub: "TestFlight / Play Track \u2713" }
-        ].map((box, idx) => /* @__PURE__ */ jsxs("g", { children: [
-          /* @__PURE__ */ jsx("rect", { x: box.x, y: "88", width: "164", height: "128", rx: "10", fill: PANEL, stroke: idx === 2 ? OK : idx === 1 ? ACCENT2 : BORDER, strokeWidth: "1.5" }),
-          /* @__PURE__ */ jsx("text", { x: box.x + 16, y: "132", fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: box.title }),
-          /* @__PURE__ */ jsx("text", { x: box.x + 16, y: "158", fill: idx === 2 ? OK : MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: box.sub }),
-          /* @__PURE__ */ jsx(Badge, { x: box.x + 160, y: "90", n: box.n }),
-          idx < 2 ? /* @__PURE__ */ jsxs(Fragment2, { children: [
-            /* @__PURE__ */ jsx("line", { x1: box.x + 168, y1: "152", x2: box.x + 182, y2: "152", stroke: ACCENT2, strokeWidth: "2.4" }),
-            /* @__PURE__ */ jsx("polygon", { points: `${box.x + 182},146 ${box.x + 190},152 ${box.x + 182},158`, fill: ACCENT2 })
-          ] }) : null
-        ] }, box.n)) });
+        content = /* @__PURE__ */ jsxs(BrowserFrame, { url: visual === "eas" ? "expo.dev/settings/access-tokens" : "github.com \u203A .github/workflows/ci-release.yml", children: [
+          /* @__PURE__ */ jsx(T, { x: 28, y: 76, size: 14, weight: 700, children: "Automatic build pipeline" }),
+          /* @__PURE__ */ jsx(T, { x: 572, y: 76, size: 11, anchor: "end", muted: true, children: "Runs on every push" }),
+          [
+            { x: 28, n: "1", title: "Code push / PR", sub: clip(safeName, 14) },
+            { x: 217, n: "2", title: visual === "eas" ? "Expo EAS Cloud" : "GitHub Actions", sub: "Builds & tests" },
+            { x: 406, n: "3", title: "Test build ready", sub: "TestFlight / Play \u2713", good: true }
+          ].map((box) => /* @__PURE__ */ jsxs("g", { children: [
+            /* @__PURE__ */ jsxs(
+              Card,
+              {
+                x: box.x,
+                y: 90,
+                w: 166,
+                h: 108,
+                tone: box.good ? OK : box.n === "2" ? ACCENT2 : BORDER,
+                stroke: box.good || box.n === "2" ? 1.5 : 1.1,
+                badge: box.n,
+                children: [
+                  /* @__PURE__ */ jsx(T, { x: box.x + 16, y: 136, size: 13, weight: 700, children: box.title }),
+                  /* @__PURE__ */ jsx(T, { x: box.x + 16, y: 160, muted: !box.good, tone: OK, children: box.sub })
+                ]
+              }
+            ),
+            box.n !== "3" ? /* @__PURE__ */ jsx(Arrow, { from: box.x + 170, to: box.x + 186, y: 152 }) : null
+          ] }, box.n)),
+          /* @__PURE__ */ jsx(T, { x: 28, y: 232, muted: true, children: "TestFlight and Play Console update from the same workflow." })
+        ] });
         break;
       case "google-play":
-        label = "Visual guide: Google Cloud Service Account JSON and Play Console invite";
+        label = "Visual guide: Google Cloud service account JSON and Play Console invite";
         content = /* @__PURE__ */ jsxs(BrowserFrame, { url: "play.google.com/console \u203A Users and permissions", children: [
-          /* @__PURE__ */ jsx("rect", { x: "26", y: "76", width: "170", height: "154", rx: "9", fill: PANEL, stroke: BORDER, strokeWidth: "1.2" }),
-          /* @__PURE__ */ jsx("text", { x: "40", y: "106", fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Google Cloud" }),
-          /* @__PURE__ */ jsx("text", { x: "40", y: "130", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Create service account" }),
-          /* @__PURE__ */ jsx("text", { x: "40", y: "150", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "& download key.json" }),
-          /* @__PURE__ */ jsx(Badge, { x: "192", y: "78", n: "1" }),
-          /* @__PURE__ */ jsx("rect", { x: "215", y: "76", width: "170", height: "154", rx: "9", fill: PANEL, stroke: ACCENT2, strokeWidth: "1.5" }),
-          /* @__PURE__ */ jsx("text", { x: "229", y: "106", fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Play Console" }),
-          /* @__PURE__ */ jsx("text", { x: "229", y: "130", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Invite service account" }),
-          /* @__PURE__ */ jsxs("text", { x: "229", y: "150", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: [
-            "email to ",
-            safeName
+          /* @__PURE__ */ jsxs(Card, { x: 28, y: 86, w: 170, h: 158, badge: 1, children: [
+            /* @__PURE__ */ jsx(T, { x: 44, y: 122, size: 13, weight: 700, children: "Google Cloud" }),
+            /* @__PURE__ */ jsx(T, { x: 44, y: 148, muted: true, children: "Create service" }),
+            /* @__PURE__ */ jsx(T, { x: 44, y: 166, muted: true, children: "account & key" }),
+            /* @__PURE__ */ jsx("rect", { x: "44", y: "186", width: "138", height: "32", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx("circle", { cx: "58", cy: "202", r: "3", fill: ACCENT2 }),
+            /* @__PURE__ */ jsx(T, { x: 69, y: 206, size: 11, mono: true, children: "key.json" })
           ] }),
-          /* @__PURE__ */ jsx(Badge, { x: "381", y: "78", n: "2" }),
-          /* @__PURE__ */ jsx("rect", { x: "404", y: "76", width: "170", height: "154", rx: "9", fill: PANEL, stroke: OK, strokeWidth: "1.5", strokeDasharray: "5 3" }),
-          /* @__PURE__ */ jsx("text", { x: "418", y: "106", fill: OK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Drop .json here" }),
-          /* @__PURE__ */ jsx("text", { x: "418", y: "130", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Encrypted at rest &" }),
-          /* @__PURE__ */ jsx("text", { x: "418", y: "150", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "verified immediately \u2713" }),
-          /* @__PURE__ */ jsx(Badge, { x: "570", y: "78", n: "3" })
+          /* @__PURE__ */ jsxs(Card, { x: 215, y: 86, w: 170, h: 158, badge: 2, children: [
+            /* @__PURE__ */ jsx(T, { x: 231, y: 122, size: 13, weight: 700, children: "Play Console" }),
+            /* @__PURE__ */ jsx(T, { x: 231, y: 148, muted: true, children: "Invite the service" }),
+            /* @__PURE__ */ jsx(T, { x: 231, y: 166, muted: true, children: "account email" }),
+            /* @__PURE__ */ jsx("rect", { x: "231", y: "186", width: "138", height: "32", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx("circle", { cx: "245", cy: "202", r: "3", fill: ACCENT2 }),
+            /* @__PURE__ */ jsx(T, { x: 256, y: 206, size: 11, mono: true, children: "service account" })
+          ] }),
+          /* @__PURE__ */ jsxs(Card, { x: 402, y: 86, w: 170, h: 158, tone: OK, stroke: 1.5, badge: 3, children: [
+            /* @__PURE__ */ jsx(T, { x: 418, y: 122, size: 13, weight: 700, tone: OK, children: "Drop .json" }),
+            /* @__PURE__ */ jsx(T, { x: 418, y: 148, muted: true, children: "Encrypted at rest" }),
+            /* @__PURE__ */ jsx(T, { x: 418, y: 166, muted: true, children: "verified instantly" }),
+            /* @__PURE__ */ jsx("rect", { x: "418", y: "186", width: "138", height: "32", rx: "5", fill: OK, fillOpacity: "0.1", stroke: OK, strokeWidth: "1.2", strokeDasharray: "5 3" }),
+            /* @__PURE__ */ jsx(T, { x: 487, y: 206, size: 11, weight: 600, tone: OK, anchor: "middle", children: "Browse files" })
+          ] })
         ] });
         break;
       case "shopify":
-        label = "Visual guide: Create Shopify custom app and copy Admin API token";
+        label = "Visual guide: Create a Shopify custom app and copy the Admin API token";
         content = /* @__PURE__ */ jsxs(BrowserFrame, { url: "admin.shopify.com \u203A Settings \u203A Apps \u203A Develop apps", children: [
-          /* @__PURE__ */ jsx("rect", { x: "28", y: "74", width: "256", height: "162", rx: "9", fill: PANEL, stroke: ACCENT2, strokeWidth: "1.5" }),
-          /* @__PURE__ */ jsx("text", { x: "44", y: "104", fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Custom App Scopes" }),
-          /* @__PURE__ */ jsx("text", { x: "44", y: "130", fill: OK, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "\u2713 Themes (read & write)" }),
-          /* @__PURE__ */ jsx("text", { x: "44", y: "152", fill: OK, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "\u2713 Products (read & write)" }),
-          /* @__PURE__ */ jsx("text", { x: "44", y: "176", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Domain: store.myshopify.com" }),
-          /* @__PURE__ */ jsx(Badge, { x: "280", y: "76", n: "1" }),
-          /* @__PURE__ */ jsx("rect", { x: "308", y: "74", width: "264", height: "162", rx: "9", fill: PANEL, stroke: OK, strokeWidth: "1.4" }),
-          /* @__PURE__ */ jsx("text", { x: "324", y: "104", fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Install & Paste Token" }),
-          /* @__PURE__ */ jsx("rect", { x: "324", y: "122", width: "228", height: "34", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
-          /* @__PURE__ */ jsx("text", { x: "336", y: "143", fill: INK, fontSize: "11", fontFamily: "ui-monospace, monospace", children: "shpat_\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022" }),
-          /* @__PURE__ */ jsx("text", { x: "324", y: "186", fill: OK, fontSize: "12", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Verified against store \u2713" }),
-          /* @__PURE__ */ jsx(Badge, { x: "568", y: "76", n: "2" })
+          /* @__PURE__ */ jsxs(Card, { x: 28, y: 84, w: 256, h: 156, tone: ACCENT2, stroke: 1.5, badge: 1, children: [
+            /* @__PURE__ */ jsx(T, { x: 44, y: 118, size: 13, weight: 700, children: "Custom App Scopes" }),
+            /* @__PURE__ */ jsx(T, { x: 44, y: 148, size: 11, weight: 600, tone: OK, children: "\u2713 Themes (read & write)" }),
+            /* @__PURE__ */ jsx(T, { x: 44, y: 170, size: 11, weight: 600, tone: OK, children: "\u2713 Products (read & write)" }),
+            /* @__PURE__ */ jsx("line", { x1: "44", y1: "186", x2: "268", y2: "186", stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx(T, { x: 44, y: 208, muted: true, children: "Admin API access" }),
+            /* @__PURE__ */ jsx(T, { x: 44, y: 228, size: 11, mono: true, children: "store.myshopify.com" })
+          ] }),
+          /* @__PURE__ */ jsxs(Card, { x: 312, y: 84, w: 260, h: 156, tone: OK, stroke: 1.4, badge: 2, children: [
+            /* @__PURE__ */ jsx(T, { x: 328, y: 118, size: 13, weight: 700, children: "Install & paste token" }),
+            /* @__PURE__ */ jsx("rect", { x: "328", y: "136", width: "228", height: "34", rx: "5", fill: SURFACE, stroke: BORDER, strokeWidth: "1" }),
+            /* @__PURE__ */ jsx(T, { x: 340, y: 158, size: 11, mono: true, children: "shpat_\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022" }),
+            /* @__PURE__ */ jsx(T, { x: 328, y: 202, size: 12, weight: 700, tone: OK, children: "Verified against store \u2713" }),
+            /* @__PURE__ */ jsx(T, { x: 328, y: 228, muted: true, children: "Used for publish previews" })
+          ] })
         ] });
         break;
       case "owner":
-        label = "Visual guide: Assign project owner so their OAuth connections carry the project";
+        label = "Visual guide: Assign the project owner so their OAuth connections carry the project";
         content = /* @__PURE__ */ jsxs(BrowserFrame, { url: "ptechsolutions.net/portal/admin \u203A Setup \u203A People", children: [
-          /* @__PURE__ */ jsx("rect", { x: "38", y: "84", width: "212", height: "136", rx: "10", fill: PANEL, stroke: ACCENT2, strokeWidth: "1.6" }),
-          /* @__PURE__ */ jsx("text", { x: "56", y: "116", fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Client Account" }),
-          /* @__PURE__ */ jsx("text", { x: "56", y: "138", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Select the account owner" }),
-          /* @__PURE__ */ jsx("rect", { x: "56", y: "158", width: "152", height: "32", rx: "6", fill: ACCENT2 }),
-          /* @__PURE__ */ jsx("text", { x: "132", y: "179", textAnchor: "middle", fill: ON_ACCENT, fontSize: "12", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Make owner" }),
-          /* @__PURE__ */ jsx(Badge, { x: "246", y: "86", n: "1" }),
-          /* @__PURE__ */ jsx("line", { x1: "262", y1: "152", x2: "318", y2: "152", stroke: OK, strokeWidth: "2.4" }),
-          /* @__PURE__ */ jsx("polygon", { points: "318,146 330,152 318,158", fill: OK }),
-          /* @__PURE__ */ jsx("rect", { x: "336", y: "84", width: "226", height: "136", rx: "10", fill: PANEL, stroke: OK, strokeWidth: "1.4" }),
-          /* @__PURE__ */ jsx("text", { x: "354", y: "116", fill: OK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: "Owner\u2019s OAuth Keys \u2713" }),
-          /* @__PURE__ */ jsx("text", { x: "354", y: "142", fill: INK, fontSize: "12", fontFamily: "system-ui, sans-serif", children: "\u2022 GitHub App repos" }),
-          /* @__PURE__ */ jsx("text", { x: "354", y: "164", fill: INK, fontSize: "12", fontFamily: "system-ui, sans-serif", children: "\u2022 Cloudflare hosting" }),
-          /* @__PURE__ */ jsx("text", { x: "354", y: "190", fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: "Never mixes client accounts" })
+          /* @__PURE__ */ jsxs(Card, { x: 28, y: 84, w: 236, h: 150, tone: ACCENT2, stroke: 1.6, badge: 1, children: [
+            /* @__PURE__ */ jsx(T, { x: 44, y: 120, size: 14, weight: 700, children: "Client Account" }),
+            /* @__PURE__ */ jsx(T, { x: 44, y: 144, muted: true, children: "Select the account owner" }),
+            /* @__PURE__ */ jsx("rect", { x: "44", y: "158", width: "164", height: "36", rx: "6", fill: ACCENT2 }),
+            /* @__PURE__ */ jsx(T, { x: 126, y: 182, size: 12, weight: 700, tone: ON_ACCENT, anchor: "middle", children: "Make owner" }),
+            /* @__PURE__ */ jsx(T, { x: 44, y: 218, muted: true, children: "OAuth follows this person" })
+          ] }),
+          /* @__PURE__ */ jsx(Arrow, { from: 272, to: 302, y: 159, tone: OK }),
+          /* @__PURE__ */ jsxs(Card, { x: 308, y: 84, w: 264, h: 150, tone: OK, stroke: 1.4, children: [
+            /* @__PURE__ */ jsx(T, { x: 324, y: 120, size: 13, weight: 700, tone: OK, children: "Owner\u2019s OAuth Keys \u2713" }),
+            /* @__PURE__ */ jsx(T, { x: 328, y: 152, size: 11, weight: 700, tone: OK, children: "\u2713" }),
+            /* @__PURE__ */ jsx(T, { x: 340, y: 152, size: 12, children: "GitHub App repos" }),
+            /* @__PURE__ */ jsx(T, { x: 328, y: 174, size: 11, weight: 700, tone: OK, children: "\u2713" }),
+            /* @__PURE__ */ jsx(T, { x: 340, y: 174, size: 12, children: "Cloudflare hosting" }),
+            /* @__PURE__ */ jsx(T, { x: 328, y: 196, size: 11, weight: 700, tone: OK, children: "\u2713" }),
+            /* @__PURE__ */ jsx(T, { x: 340, y: 196, size: 12, children: "App Store Connect" }),
+            /* @__PURE__ */ jsx(T, { x: 324, y: 220, muted: true, children: "Never mixes client accounts" })
+          ] })
         ] });
         break;
       case "ready":
         label = "Visual guide: Project fully onboarded and ready for changes";
-        content = /* @__PURE__ */ jsx(BrowserFrame, { url: `ptechsolutions.net/portal \xB7 ${safeName}`, children: [
-          { x: 28, title: "Code", sub: "GitHub \u2713" },
-          { x: 168, title: "Accounts", sub: "Verified \u2713" },
-          { x: 308, title: "Builds", sub: "Preview \u2713" },
-          { x: 448, title: "Release", sub: "You approve \u2713" }
-        ].map((node, i) => /* @__PURE__ */ jsxs("g", { children: [
-          /* @__PURE__ */ jsx("rect", { x: node.x, y: "98", width: "122", height: "102", rx: "10", fill: OK, fillOpacity: "0.12", stroke: OK, strokeWidth: "1.6" }),
-          /* @__PURE__ */ jsx("text", { x: node.x + 61, y: "140", textAnchor: "middle", fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: node.title }),
-          /* @__PURE__ */ jsx("text", { x: node.x + 61, y: "166", textAnchor: "middle", fill: OK, fontSize: "12", fontWeight: "600", fontFamily: "system-ui, sans-serif", children: node.sub }),
-          i < 3 ? /* @__PURE__ */ jsx("line", { x1: node.x + 122, y1: "149", x2: node.x + 140, y2: "149", stroke: OK, strokeWidth: "2.4" }) : null
-        ] }, node.title)) });
+        content = /* @__PURE__ */ jsxs(BrowserFrame, { url: clip(`ptechsolutions.net/portal \xB7 ${safeName}`, 58), children: [
+          /* @__PURE__ */ jsx(Check, { x: 35, y: 74, r: "9" }),
+          /* @__PURE__ */ jsx(T, { x: 52, y: 79, size: 14, weight: 700, children: "Project ready" }),
+          /* @__PURE__ */ jsx(T, { x: 572, y: 79, size: 11, anchor: "end", muted: true, children: "All four stages connected" }),
+          [
+            { x: 28, title: "Code", sub: "GitHub \u2713" },
+            { x: 170, title: "Accounts", sub: "Verified \u2713" },
+            { x: 312, title: "Builds", sub: "Preview \u2713" },
+            { x: 454, title: "Release", sub: "You approve \u2713" }
+          ].map((node, i) => /* @__PURE__ */ jsxs("g", { children: [
+            /* @__PURE__ */ jsxs(Card, { x: node.x, y: 102, w: 118, h: 100, tone: OK, stroke: 1.4, fill: OK, fillOpacity: "0.09", shadow: false, children: [
+              /* @__PURE__ */ jsx(T, { x: node.x + 59, y: 142, size: 13, weight: 700, anchor: "middle", children: node.title }),
+              /* @__PURE__ */ jsx(T, { x: node.x + 59, y: 166, size: 12, weight: 600, tone: OK, anchor: "middle", children: node.sub })
+            ] }),
+            i < 3 ? /* @__PURE__ */ jsx(Arrow, { from: node.x + 122, to: node.x + 138, y: 152, tone: OK }) : null
+          ] }, node.title)),
+          /* @__PURE__ */ jsx(T, { x: 300, y: 236, size: 11, anchor: "middle", muted: true, children: "Preview first \u2014 you approve every release." })
+        ] });
         break;
       case "solutions":
       default:
         label = "Visual guide: Choose your project type to load the tailored onboarding steps";
-        content = /* @__PURE__ */ jsxs(BrowserFrame, { url: `ptechsolutions.net \xB7 ${safeName}`, children: [
+        content = /* @__PURE__ */ jsxs(BrowserFrame, { url: clip(`ptechsolutions.net/portal \xB7 ${safeName}`, 58), children: [
+          /* @__PURE__ */ jsx(T, { x: 28, y: 76, size: 14, weight: 700, children: "Choose a project type" }),
+          /* @__PURE__ */ jsx(T, { x: 572, y: 76, size: 11, anchor: "end", muted: true, children: "You can add more later" }),
           [
-            { x: 28, y: 72, label: "Website", sub: "GitHub + Cloudflare" },
-            { x: 218, y: 72, label: "iOS app", sub: "ASC + Xcode Cloud" },
-            { x: 408, y: 72, label: "Shopify", sub: "Admin API + Preview" },
-            { x: 28, y: 164, label: "Android", sub: "Play Console + CI" },
-            { x: 218, y: 164, label: "Cross-platform", sub: "Expo EAS + Stores" },
-            { x: 408, y: 164, label: "Cloud / Server", sub: "AWS / GCP / Docker" }
-          ].map((card, i) => /* @__PURE__ */ jsxs("g", { children: [
-            /* @__PURE__ */ jsx("rect", { x: card.x, y: card.y, width: "164", height: "76", rx: "9", fill: PANEL, stroke: i === 1 ? ACCENT2 : BORDER, strokeWidth: i === 1 ? "1.6" : "1.1" }),
-            /* @__PURE__ */ jsx("text", { x: card.x + 16, y: card.y + 32, fill: INK, fontSize: "13", fontWeight: "700", fontFamily: "system-ui, sans-serif", children: card.label }),
-            /* @__PURE__ */ jsx("text", { x: card.x + 16, y: card.y + 54, fill: MUTED, fontSize: "11", fontFamily: "system-ui, sans-serif", children: card.sub })
-          ] }, card.label)),
-          /* @__PURE__ */ jsx(Badge, { x: "378", y: "74", n: "1" })
+            { x: 28, y: 88, title: "Website", sub: "GitHub + Cloudflare" },
+            { x: 215, y: 88, title: "iOS app", sub: "ASC + Xcode Cloud", on: true },
+            { x: 402, y: 88, title: "Shopify", sub: "Admin API + Preview" },
+            { x: 28, y: 176, title: "Android", sub: "Play Console + CI" },
+            { x: 215, y: 176, title: "Cross-platform", sub: "Expo EAS + Stores" },
+            { x: 402, y: 176, title: "Cloud / Server", sub: "AWS / GCP / Docker" }
+          ].map((card) => /* @__PURE__ */ jsxs("g", { children: [
+            /* @__PURE__ */ jsxs(
+              Card,
+              {
+                x: card.x,
+                y: card.y,
+                w: 170,
+                h: 78,
+                tone: card.on ? ACCENT2 : BORDER,
+                stroke: card.on ? 1.6 : 1.1,
+                fill: card.on ? ACCENT2 : PANEL,
+                fillOpacity: card.on ? 0.07 : void 0,
+                shadow: false,
+                children: [
+                  /* @__PURE__ */ jsx(T, { x: card.x + 16, y: card.y + 31, size: 13, weight: 700, children: card.title }),
+                  /* @__PURE__ */ jsx(T, { x: card.x + 16, y: card.y + 53, muted: true, children: card.sub })
+                ]
+              }
+            ),
+            card.on ? /* @__PURE__ */ jsx(Check, { x: card.x + 149, y: card.y + 21, tone: ACCENT2 }) : null
+          ] }, card.title))
         ] });
         break;
     }
@@ -15808,7 +16113,6 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
       this.emit();
     }
   };
-  var stepDot = (state) => state === "done" ? "ok" : state === "error" ? "bad" : state === "warning" || state === "active" ? "warn" : "muted";
   var stepStateLabel = (state, required) => state === "done" ? "done" : state === "skipped" ? "skipped" : state === "error" ? "needs fix" : state === "warning" ? "almost there" : required ? "required" : "optional";
   function ProjectOnboarding({ project, refresh }) {
     const { api, data, notify, setModal: setModal2, reload } = useAdmin();
@@ -15831,16 +16135,45 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     const [enteringIntegration, setEnteringIntegration] = useState(null);
     const [creatingXc, setCreatingXc] = useState(false);
     const chatEndRef = useRef(null);
+    const stepButtons = useRef([]);
     const catalog = data?.catalog;
     const solutionsCatalog = catalog?.solutions?.length ? catalog.solutions : SOLUTION_CATALOG;
     const integrationsCatalog = catalog?.integrations?.length ? catalog.integrations : INTEGRATION_CATALOG;
     const integrationById = new Map(integrationsCatalog.map((i) => [i.id, i]));
     useEffect(() => {
       chatEndRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
-    }, [snap?.messages?.length]);
+    }, [snap?.messages?.length, sending]);
     if (!snap) {
       if (storeState.error) {
-        return /* @__PURE__ */ jsx("section", { className: "aw-project__section aw-onb", children: /* @__PURE__ */ jsx(ErrorNote, { error: storeState.error, onRetry: load }) });
+        return /* @__PURE__ */ jsx("section", { className: "aw-project__section", children: /* @__PURE__ */ jsx("div", { className: "aw-onb aw-onb--error", children: /* @__PURE__ */ jsx(ErrorNote, { error: storeState.error, onRetry: load }) }) });
+      }
+      if (!storeState.loaded) {
+        return /* @__PURE__ */ jsx("section", { className: "aw-project__section", "aria-busy": "true", children: /* @__PURE__ */ jsxs("div", { className: "aw-onb aw-onb--loading", children: [
+          /* @__PURE__ */ jsx("span", { className: "aw-sr-only", role: "status", children: "Loading onboarding guide\u2026" }),
+          /* @__PURE__ */ jsxs("div", { className: "aw-onb__skel", "aria-hidden": "true", children: [
+            /* @__PURE__ */ jsx("span", { className: "aw-onb__skelbar aw-onb__skelbar--title" }),
+            /* @__PURE__ */ jsx("span", { className: "aw-onb__skelbar aw-onb__skelbar--meter" }),
+            /* @__PURE__ */ jsxs("div", { className: "aw-onb__skelrail", children: [
+              /* @__PURE__ */ jsx("span", { className: "aw-onb__skelbar aw-onb__skelbar--pill" }),
+              /* @__PURE__ */ jsx("span", { className: "aw-onb__skelbar aw-onb__skelbar--pill" }),
+              /* @__PURE__ */ jsx("span", { className: "aw-onb__skelbar aw-onb__skelbar--pill" }),
+              /* @__PURE__ */ jsx("span", { className: "aw-onb__skelbar aw-onb__skelbar--pill" })
+            ] }),
+            /* @__PURE__ */ jsxs("div", { className: "aw-onb__skelgrid", children: [
+              /* @__PURE__ */ jsxs("div", { className: "aw-onb__skelpane", children: [
+                /* @__PURE__ */ jsx("span", { className: "aw-onb__skelbar aw-onb__skelbar--short" }),
+                /* @__PURE__ */ jsx("span", { className: "aw-onb__skelbar aw-onb__skelbar--line" }),
+                /* @__PURE__ */ jsx("span", { className: "aw-onb__skelbar aw-onb__skelbar--line" }),
+                /* @__PURE__ */ jsx("span", { className: "aw-onb__skelbar aw-onb__skelbar--short" })
+              ] }),
+              /* @__PURE__ */ jsxs("div", { className: "aw-onb__skelpane", children: [
+                /* @__PURE__ */ jsx("span", { className: "aw-onb__skelbar aw-onb__skelbar--short" }),
+                /* @__PURE__ */ jsx("span", { className: "aw-onb__skelbar aw-onb__skelbar--line" }),
+                /* @__PURE__ */ jsx("span", { className: "aw-onb__skelbar aw-onb__skelbar--line" })
+              ] })
+            ] })
+          ] })
+        ] }) });
       }
       return null;
     }
@@ -15931,7 +16264,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
       }
     };
     if (collapsed) {
-      return /* @__PURE__ */ jsx("section", { className: "aw-project__section aw-onb aw-onb--bar", children: /* @__PURE__ */ jsxs("div", { className: "aw-onb__bar", children: [
+      return /* @__PURE__ */ jsx("section", { className: "aw-project__section", children: /* @__PURE__ */ jsx("div", { className: "aw-onb aw-onb--bar", children: /* @__PURE__ */ jsxs("div", { className: "aw-onb__bar", children: [
         /* @__PURE__ */ jsx(Dot, { state: snap.progress.ready ? "ok" : "warn" }),
         /* @__PURE__ */ jsx("strong", { children: "Onboarding guide" }),
         /* @__PURE__ */ jsx("span", { className: "aw-muted", children: snap.progress.ready ? `Ready \xB7 ${snap.progress.done}/${snap.progress.total} steps complete (${snap.progress.percent}%)` : `${snap.progress.done}/${snap.progress.total} steps complete (${snap.progress.percent}%)` }),
@@ -15939,15 +16272,24 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
           /* @__PURE__ */ jsx(Button, { size: "sm", onClick: () => void patchState({ dismissed: false }), children: "Open guide" }),
           /* @__PURE__ */ jsx(Button, { size: "sm", onClick: () => void copyClientGuideLink(), children: "Copy client link" })
         ] })
-      ] }) });
+      ] }) }) });
     }
     const activeEntry = activeStep?.integrationId ? integrationById.get(activeStep.integrationId) : null;
-    return /* @__PURE__ */ jsxs("section", { className: "aw-project__section aw-onb", "aria-label": "Project onboarding guide", children: [
+    const activeTone = activeStep.state === "done" ? "ok" : activeStep.state === "error" ? "bad" : activeStep.state === "warning" ? "warn" : "dash";
+    const moveStepFocus = (event, index) => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      const last = snap.steps.length - 1;
+      const next = event.key === "Home" ? 0 : event.key === "End" ? last : event.key === "ArrowRight" ? (index + 1) % (last + 1) : (index - 1 + last + 1) % (last + 1);
+      stepButtons.current[next]?.focus();
+      selectStep(snap.steps[next].id);
+    };
+    return /* @__PURE__ */ jsx("section", { className: "aw-project__section", "aria-label": "Project onboarding guide", children: /* @__PURE__ */ jsxs("div", { className: "aw-onb", children: [
       /* @__PURE__ */ jsxs("div", { className: "aw-onb__head", children: [
         /* @__PURE__ */ jsxs("div", { className: "aw-onb__title", children: [
           /* @__PURE__ */ jsx(Dot, { state: snap.progress.ready ? "ok" : "warn" }),
           /* @__PURE__ */ jsx("h3", { children: "Onboarding guide" }),
-          /* @__PURE__ */ jsx(Tag, { tone: snap.progress.ready ? void 0 : "dash", children: snap.progress.ready ? "ready" : `${snap.progress.percent}% complete` }),
+          /* @__PURE__ */ jsx(Tag, { tone: snap.progress.ready ? "ok" : "dash", children: snap.progress.ready ? "ready" : `${snap.progress.percent}% complete` }),
           /* @__PURE__ */ jsxs("span", { className: "aw-muted", children: [
             snap.progress.done,
             " of ",
@@ -15961,20 +16303,42 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
           /* @__PURE__ */ jsx(Button, { size: "sm", onClick: () => void patchState({ dismissed: true }), children: "Collapse" })
         ] })
       ] }),
-      /* @__PURE__ */ jsx("div", { className: "aw-onb__meter", role: "progressbar", "aria-valuenow": snap.progress.percent, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "Onboarding progress", children: /* @__PURE__ */ jsx("span", { className: "aw-onb__meterfill", style: { width: `${snap.progress.percent}%` } }) }),
+      /* @__PURE__ */ jsx(
+        "div",
+        {
+          className: `aw-onb__meter${snap.progress.ready ? " is-ready" : ""}`,
+          role: "progressbar",
+          "aria-valuenow": snap.progress.percent,
+          "aria-valuemin": 0,
+          "aria-valuemax": 100,
+          "aria-valuetext": `${snap.progress.done} of ${snap.progress.total} steps complete`,
+          "aria-label": "Onboarding progress",
+          children: /* @__PURE__ */ jsx("span", { className: "aw-onb__meterfill", style: { width: `${snap.progress.percent}%` } })
+        }
+      ),
       /* @__PURE__ */ jsx("ol", { className: "aw-onb__rail", children: snap.steps.map((step, idx) => {
         const isCurrent = step.id === activeStep?.id;
+        const classes = ["aw-onb__stepbtn"];
+        if (isCurrent) classes.push("is-current");
+        if (step.state === "done") classes.push("is-done");
+        if (step.state === "error") classes.push("is-error");
+        if (step.state === "warning") classes.push("is-warn");
         return /* @__PURE__ */ jsx("li", { children: /* @__PURE__ */ jsxs(
           "button",
           {
             type: "button",
-            className: `aw-onb__stepbtn${isCurrent ? " is-current" : ""}${step.state === "done" ? " is-done" : ""}`,
+            ref: (el) => {
+              stepButtons.current[idx] = el;
+            },
+            className: classes.join(" "),
             "aria-current": isCurrent ? "step" : void 0,
+            "aria-label": `${idx + 1}. ${step.title} \u2014 ${stepStateLabel(step.state, step.required)}`,
+            title: step.title,
             onClick: () => selectStep(step.id),
+            onKeyDown: (event) => moveStepFocus(event, idx),
             children: [
-              /* @__PURE__ */ jsx("span", { className: "aw-onb__stepnum", children: step.state === "done" ? "\u2713" : idx + 1 }),
-              /* @__PURE__ */ jsx("span", { className: "aw-onb__steplabel", children: step.title }),
-              /* @__PURE__ */ jsx(Dot, { state: stepDot(step.state) })
+              /* @__PURE__ */ jsx("span", { className: "aw-onb__stepnum", "aria-hidden": "true", children: step.state === "done" ? "\u2713" : step.state === "error" ? "!" : idx + 1 }),
+              /* @__PURE__ */ jsx("span", { className: "aw-onb__steplabel", children: step.title })
             ]
           }
         ) }, step.id);
@@ -15986,7 +16350,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
               /* @__PURE__ */ jsx("h4", { children: activeStep.title }),
               /* @__PURE__ */ jsx("p", { className: "aw-muted", children: activeStep.summary })
             ] }),
-            /* @__PURE__ */ jsx(Tag, { tone: activeStep.state === "done" ? void 0 : "dash", children: stepStateLabel(activeStep.state, activeStep.required) })
+            /* @__PURE__ */ jsx(Tag, { tone: activeTone, children: stepStateLabel(activeStep.state, activeStep.required) })
           ] }),
           /* @__PURE__ */ jsx("div", { className: "aw-onb__visual", children: /* @__PURE__ */ jsx(OnboardingVisual, { visual: activeStep.visual, projectName: project.name }) }),
           /* @__PURE__ */ jsx("p", { className: activeStep.state === "error" ? "aw-psol__err" : "aw-onb__detail", children: activeStep.detail }),
@@ -16076,7 +16440,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
             ] }) : snap.messages.map((m) => /* @__PURE__ */ jsxs("div", { className: `aw-onb__msg aw-onb__msg--${m.role}`, children: [
               /* @__PURE__ */ jsx("div", { className: "aw-onb__msgmeta", children: /* @__PURE__ */ jsx("span", { children: m.role === "user" ? m.authorName || "You" : "Onboarding guide" }) }),
               /* @__PURE__ */ jsx("p", { className: "aw-onb__msgbody", children: m.body }),
-              m.actions?.length ? /* @__PURE__ */ jsx("div", { className: "aw-onb__msgactions", children: m.actions.map((act, i) => /* @__PURE__ */ jsxs(Tag, { tone: act.ok ? void 0 : "dash", children: [
+              m.actions?.length ? /* @__PURE__ */ jsx("div", { className: "aw-onb__msgactions", children: m.actions.map((act, i) => /* @__PURE__ */ jsxs(Tag, { tone: act.ok ? "ok" : "bad", children: [
                 act.ok ? "\u2713 " : "! ",
                 act.label
               ] }, `${act.tool}-${i}`)) }) : null,
@@ -16086,6 +16450,17 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
                 " \u2192"
               ] }) : null
             ] }, m.id)),
+            sending ? /* @__PURE__ */ jsxs("div", { className: "aw-onb__msg aw-onb__msg--assistant aw-onb__msg--thinking", role: "status", children: [
+              /* @__PURE__ */ jsx("div", { className: "aw-onb__msgmeta", children: /* @__PURE__ */ jsx("span", { children: "Onboarding guide" }) }),
+              /* @__PURE__ */ jsxs("p", { className: "aw-onb__msgbody aw-onb__thinking", children: [
+                /* @__PURE__ */ jsxs("span", { className: "aw-onb__thinkingdots", "aria-hidden": "true", children: [
+                  /* @__PURE__ */ jsx("span", {}),
+                  /* @__PURE__ */ jsx("span", {}),
+                  /* @__PURE__ */ jsx("span", {})
+                ] }),
+                "Thinking\u2026"
+              ] })
+            ] }) : null,
             /* @__PURE__ */ jsx("div", { ref: chatEndRef })
           ] }),
           snap.messages.length > 0 && activeStep.quickQuestions?.length ? /* @__PURE__ */ jsx("div", { className: "aw-onb__chips aw-onb__chips--compact", children: activeStep.quickQuestions.slice(0, 2).map((q) => /* @__PURE__ */ jsx("button", { type: "button", className: "aw-onb__qchip", disabled: sending, onClick: () => void sendChat(q), children: q }, q)) }) : null,
@@ -16139,7 +16514,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
           }
         }
       ) : null
-    ] });
+    ] }) });
   }
 
   // packages/admin-ui/src/project-model.js
