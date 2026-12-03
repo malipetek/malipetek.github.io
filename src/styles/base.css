@@ -62,7 +62,7 @@
   /* Page transitions run this many times slower. The one knob: every page and
      portal transition multiplies its durations by it. 2.5 while they are being
      tuned; 1 is the speed they are meant to ship at. */
-  --vt-slow: 2.5;
+  --vt-slow: 1;
   --dur: 200ms;
 
   /* layout */
