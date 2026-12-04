@@ -220,9 +220,11 @@ export class Storm {
   /* separation (bots keep their distance) */
   private sx!: Float32Array; private sy!: Float32Array; private sz!: Float32Array;
   private cellHead!: Int32Array; private cellNext!: Int32Array;
-  /* flybys: now and then a bot leaves the storm and swoops past the lens */
-  private flyT!: Float32Array; private flyDur!: Float32Array; private flyP!: Float32Array;
-  private nextFly = 2.5;
+  /* near orbits: a few bots ride their own large inclined circle around
+     the eye, a circle that passes just in front of the lens once a lap */
+  private orbOn!: Uint8Array; private orbU!: Float32Array; private orbV!: Float32Array;
+  private orbR!: Float32Array; private orbPh!: Float32Array; private orbW!: Float32Array;
+  private orbReady = false;
   private ray = new THREE.Raycaster();
   private gustPlane = new THREE.Plane();
   private viewProj = new THREE.Matrix4();
@@ -324,6 +326,7 @@ export class Storm {
   }
 
   private layoutCamera() {
+    this.orbReady = false;
     if (!this.camera) return;
     const fov = this.narrow ? 46 : 42;
     const R0 = this.narrow ? 21 : 17.5;
@@ -404,8 +407,13 @@ export class Storm {
     this.th = new Float32Array(n); this.r = new Float32Array(n);
     this.y = new Float32Array(n); this.vr = new Float32Array(n);
     this.vy = new Float32Array(n); this.homeY = new Float32Array(n); this.homeR = new Float32Array(n);
-    this.flyT = new Float32Array(n).fill(-1); this.flyDur = new Float32Array(n).fill(1);
-    this.flyP = new Float32Array(n * 9);
+    this.orbOn = new Uint8Array(n); this.orbU = new Float32Array(n * 3);
+    this.orbV = new Float32Array(n * 3); this.orbR = new Float32Array(n);
+    this.orbPh = new Float32Array(n); this.orbW = new Float32Array(n);
+    // about one bot in forty keeps a near orbit
+    const nOrb = Math.max(6, Math.round(n * 0.018));
+    for (let k = 0; k < nOrb; k++) this.orbOn[(k * 40 + 7) % n] = 1;
+    this.orbReady = false;
     this.phase0 = new Float32Array(n); this.emitAt = new Float32Array(n);
     this.sizeV = new Float32Array(n); this.pen = new Uint8Array(n);
     this.scrim = new Float32Array(n); this.screenGlyph = new Float32Array(n);
@@ -1301,7 +1309,7 @@ export class Storm {
       this.scrim[i] += (scr - this.scrim[i]) * Math.min(1, dt * 7);
 
       // writing: each bot trails code as it flies
-      if (t >= emitAt[i] && this.scrim[i] < 0.4 && this.flyT[i] < 0) {
+      if (t >= emitAt[i] && this.scrim[i] < 0.4 && !this.orbOn[i]) {
         emitAt[i] = t + ((0.3 + Math.random() * 0.5) * (1.3 - 0.45 * arm)) / surgeMul;
         const fx = -sn, fz = cs;
         this.emit(
@@ -1315,7 +1323,7 @@ export class Storm {
     this.windSum = windSum / n;
 
     // the glyphs already written: they spiral on and dry out
-    this.flybys(dt);
+    this.nearOrbits(dt);
     this.stepGlyphs(dt, env);
 
     // bots' matrices: face the direction of travel, roll slightly
@@ -1387,70 +1395,73 @@ export class Storm {
     sg.needsUpdate = true;
   }
 
-  /** Every 1–2.5 s one bot peels off its band and flies a curve that
-      passes a couple of units in front of the camera, off to the side of
-      the portrait and the copy, then settles back into the storm. */
-  private flybys(dt: number) {
-    const n = this.n, t = this.simT;
-    const th = this.th, r = this.r, y = this.y, P = this.flyP;
-    // the camera's frame, in the storm's local space
-    const inv = this.rootInv;
-    const cam = new THREE.Vector3().setFromMatrixPosition(this.camera.matrixWorld).applyMatrix4(inv);
-    const e = this.camera.matrixWorld.elements;
-    const rot = new THREE.Matrix3().setFromMatrix4(inv);
-    const right = new THREE.Vector3(e[0], e[1], e[2]).applyMatrix3(rot).normalize();
-    const up = new THREE.Vector3(e[4], e[5], e[6]).applyMatrix3(rot).normalize();
-    const fwd = new THREE.Vector3(-e[8], -e[9], -e[10]).applyMatrix3(rot).normalize();
-
-    let flying = 0;
-    for (let i = 0; i < n; i++) if (this.flyT[i] >= 0) flying++;
-    if (t > this.nextFly && t > BUILD_MS && flying < 3) {
-      this.nextFly = t + 1 + Math.random() * 1.5;
-      const i = (Math.random() * n) | 0;
-      if (this.flyT[i] < 0 && this.scrim[i] < 0.1) {
-        const x0 = r[i] * Math.cos(th[i]), z0 = r[i] * Math.sin(th[i]);
-        // the near point: 1.6–3 units ahead of the lens, to the storm's
-        // side of the frame (right on desktop), a little high or low
+  /** A few bots ride their own big circles around the eye, each in a
+      plane tilted so the circle passes 2–4 units in front of the lens,
+      off to the storm's side, heading across the upper frame. They are
+      always on that orbit: no scripted swoop, just a lap that comes
+      close once every ~25 s. Orbits are set in world space (the camera
+      does not precess with the storm) and mapped into the storm's frame. */
+  private nearOrbits(dt: number) {
+    const n = this.n;
+    const th = this.th, r = this.r, y = this.y;
+    const U = this.orbU, V = this.orbV;
+    if (!this.orbReady) {
+      this.orbReady = true;
+      const e = this.camera.matrixWorld.elements;
+      const cam = new THREE.Vector3(e[12], e[13], e[14]);
+      const right = new THREE.Vector3(e[0], e[1], e[2]).normalize();
+      const up = new THREE.Vector3(e[4], e[5], e[6]).normalize();
+      for (let i = 0; i < n; i++) {
+        if (!this.orbOn[i]) continue;
+        // the near point: 78–88% of the way from the eye to the lens,
+        // nudged to the storm's side and up, clear of portrait and copy
         const side = this.narrow ? (Math.random() < 0.5 ? -1 : 1) : 1;
-        const near = cam.clone()
-          .addScaledVector(fwd, 1.6 + Math.random() * 1.4)
-          .addScaledVector(right, side * (this.narrow ? 0.5 + Math.random() * 0.5 : 0.95 + Math.random() * 0.7))
-          .addScaledVector(up, (this.narrow ? 0.6 : 0.15) + Math.random() * 0.6);
-        // where it rejoins: its own band, a third of a turn on
-        const a2 = th[i] + 2 + Math.random() * 1.5, r2 = this.homeR[i];
-        const x2 = r2 * Math.cos(a2), y2 = this.homeY[i], z2 = r2 * Math.sin(a2);
-        // quadratic Bézier whose midpoint is the near point
-        const o = i * 9;
-        P[o] = x0; P[o + 1] = y[i]; P[o + 2] = z0;
-        P[o + 3] = 2 * near.x - (x0 + x2) / 2;
-        P[o + 4] = 2 * near.y - (y[i] + y2) / 2;
-        P[o + 5] = 2 * near.z - (z0 + z2) / 2;
-        P[o + 6] = x2; P[o + 7] = y2; P[o + 8] = z2;
-        this.flyT[i] = 0;
-        this.flyDur[i] = 2.4 + Math.random() * 1.2;
+        const q = cam.clone().multiplyScalar(0.78 + Math.random() * 0.1)
+          .addScaledVector(right, side * (this.narrow ? 0.4 + Math.random() * 0.8 : 0.8 + Math.random() * 1.6))
+          .addScaledVector(up, (this.narrow ? 0.8 : 0.3) + Math.random() * 1.1);
+        const R = q.length();
+        const qh = q.clone().divideScalar(R);
+        // it crosses the frame sideways, a little up or down
+        const tdir = right.clone().multiplyScalar(Math.random() < 0.5 ? 1 : -1)
+          .addScaledVector(up, (Math.random() - 0.5) * 0.6);
+        tdir.addScaledVector(qh, -tdir.dot(qh)).normalize();
+        U[i * 3] = qh.x; U[i * 3 + 1] = qh.y; U[i * 3 + 2] = qh.z;
+        V[i * 3] = tdir.x; V[i * 3 + 1] = tdir.y; V[i * 3 + 2] = tdir.z;
+        this.orbR[i] = R;
+        this.orbPh[i] = Math.random() * Math.PI * 2;
+        // about the speed of the storm's own outer band
+        this.orbW[i] = (0.2 + Math.random() * 0.08) * (Math.random() < 0.5 ? 1 : 1);
       }
     }
-
+    const inv = this.rootInv.elements;
     for (let i = 0; i < n; i++) {
-      if (this.flyT[i] < 0) continue;
-      this.flyT[i] += dt / this.flyDur[i];
-      const o = i * 9;
-      if (this.flyT[i] >= 1) {
-        this.flyT[i] = -1;
-        r[i] = Math.hypot(P[o + 6], P[o + 8]); th[i] = Math.atan2(P[o + 8], P[o + 6]); y[i] = P[o + 7];
-        this.vr[i] = 0; this.vy[i] = 0;
-        continue;
-      }
-      // ease in and out, so it swoops rather than shoots
-      const u = this.flyT[i], s = u * u * (3 - 2 * u), q = 1 - s;
-      const x = q * q * P[o] + 2 * q * s * P[o + 3] + s * s * P[o + 6];
-      const yy = q * q * P[o + 1] + 2 * q * s * P[o + 4] + s * s * P[o + 7];
-      const z = q * q * P[o + 2] + 2 * q * s * P[o + 5] + s * s * P[o + 8];
+      if (!this.orbOn[i]) continue;
+      this.orbPh[i] += this.orbW[i] * dt;
+      const c = Math.cos(this.orbPh[i]), sn = Math.sin(this.orbPh[i]), R = this.orbR[i];
+      const o = i * 3;
+      const wx = R * (c * U[o] + sn * V[o]);
+      const wy = R * (c * U[o + 1] + sn * V[o + 1]);
+      const wz = R * (c * U[o + 2] + sn * V[o + 2]);
+      // world → the storm's frame
+      const x = inv[0] * wx + inv[4] * wy + inv[8] * wz + inv[12];
+      const yy = inv[1] * wx + inv[5] * wy + inv[9] * wz + inv[13];
+      const z = inv[2] * wx + inv[6] * wy + inv[10] * wz + inv[14];
       r[i] = Math.hypot(x, z); th[i] = Math.atan2(z, x); y[i] = yy;
       this.vr[i] = 0; this.vy[i] = 0;
-      this.scrim[i] = 0;
-      // it writes as it goes: a sparse trail past the lens
-      if (Math.random() < dt * 4) this.emit(x, yy, z, 0.32 + Math.random() * 0.12);
+      // the copy and the portrait stay clean: fade over either
+      let scr = 0;
+      const m = this.viewProj.elements, ex = this.excl;
+      const cw = m[3] * x + m[7] * yy + m[11] * z + m[15];
+      if (cw > 0.05) {
+        const px = ((m[0] * x + m[4] * yy + m[8] * z + m[12]) / cw * 0.5 + 0.5) * this.w;
+        const py = (0.5 - (m[1] * x + m[5] * yy + m[9] * z + m[13]) / cw * 0.5) * this.h;
+        // a near bot is big on screen: pad the copy box by its own size
+        const pad = clamp(260 / cw, 30, 200);
+        if (ex.on && px > ex.x - pad && px < ex.x + ex.w + pad && py > ex.y - pad && py < ex.y + ex.h + pad) scr = 1;
+        if (Math.hypot(px - this.medalCx, py - this.medalCy) < this.medalPx * 1.25 + pad && cw < m[15]) scr = 1;
+      }
+      this.scrim[i] += (scr - this.scrim[i]) * Math.min(1, dt * 6);
+      if (scr < 0.5 && Math.random() < dt * 2.5) this.emit(x, yy, z, 0.34 + Math.random() * 0.1);
     }
   }
 
