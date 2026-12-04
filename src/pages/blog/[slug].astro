@@ -2,7 +2,6 @@
 import Base from '../../layouts/Base.astro';
 import { getPosts, fmtDate, readMinutes } from '../../lib/posts.js';
 import { render } from 'astro:content';
-import ShowerMixerShowcase from '../../components/ShowerMixerShowcase.tsx';
 
 // Content is bundled at build time — prerender so getStaticPaths applies and
 // the page serves as a static asset instead of crashing in SSR.
@@ -18,10 +17,6 @@ export async function getStaticPaths() {
 
 const { post, prev, next } = Astro.props;
 const { Content } = await render(post);
-const coverDims =
-  post.data.cover === '/projects/recovery-shower-mixer/illustration.jpg'
-    ? { width: 1376, height: 768 }
-    : undefined;
 ---
 
 <Base
@@ -32,8 +27,6 @@ const coverDims =
   type="article"
   image={post.data.cover}
   imageAlt={post.data.coverAlt ?? post.data.title}
-  imageWidth={coverDims?.width}
-  imageHeight={coverDims?.height}
 >
   <article class="entry">
     <a class="entry-back" href="/blog">← Writing</a>
@@ -59,18 +52,10 @@ const coverDims =
           <img
             src={post.data.cover}
             alt={post.data.coverAlt ?? post.data.title}
-            width={coverDims?.width}
-            height={coverDims?.height}
             loading="eager"
             decoding="async"
           />
         </figure>
-      )
-    }
-
-    {
-      post.id === 'zero-electronics-recovery-shower-mixer' && (
-        <ShowerMixerShowcase client:only="react" />
       )
     }
 
