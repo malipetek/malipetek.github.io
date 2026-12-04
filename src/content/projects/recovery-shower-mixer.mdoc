@@ -1,0 +1,40 @@
+---
+title: Zero-Waste Recovery Shower Mixer
+kind: experiment
+tagline: 100% mechanical 5 L wall-retrofit thermostatic mixer with zero cold-startup waste
+status: wip
+cover: /projects/recovery-shower-mixer/hero.png
+links:
+  - label: Engineering Blog Post
+    url: /blog/zero-electronics-recovery-shower-mixer
+year: 2026
+featured: true
+order: 0
+---
+
+Every shower dumps **3 to 6 liters of cold standing pipe water** straight down the drain before warm water arrives. Existing water-saving showers either dump that cold slug anyway (€30 trickle valves) or require €3,000–€6,000 electronic greywater recycling systems with floor demolition, UV lamps, and mains power.
+
+This is a **100% mechanical, zero-electronics drop-in wall retrofit** (`150 mm ± 20 mm` standard S-unions) that captures the initial cold water slug inside a slim 5 L flat-oval 316L stainless bladder vessel, mixes it with arriving 65 °C boiler water via internal vortex baffles and a perforated mid-height exit standpipe, and automatically releases fresh potable water at **38 °C** — with **0.0 L startup waste**, **0.0 L shutdown waste**, and **EN 1111 anti-scald protection**.
+
+## How the Mechanics Work
+
+- **Hot-Line 5 L Flat-Oval 316L Vessel:** Bottom-fed so buoyant 65 °C water rises through the 15 °C cold slug (`-0.8 to +1.3 °C` vertical stratification verified in OpenFOAM 2-phase VOF CFD).
+- **Internal Perforated Exit Standpipe:** Draws mixed water `150 mm` above the bottom inlet through 24 radial diffuser holes, cutting hot/cold short-circuit patches by **14.9×** (from `±5.2 °C` down to `±0.35 °C`).
+- **Balanced Ø18 mm (180 N) Wax Release Spool + Off-the-Shelf EN 1111 Cartridge Downstream:** Eliminates upstream dilution lockup and unbalanced 5 bar hydraulic lockup (`SF = 3.79×` even with `3×` aged limescale seals).
+- **Differential-Pressure Cold-Purge Overflow:** If a long pipe run exceeds 5 L before hot water arrives, a mechanical `ΔP` cartridge bleeds cold excess across `1.5–5.0 bar` mains and locks shut automatically at `38 °C`.
+- **Eco-Finish 30 s Warm Rinse Auto-Empty:** Turning the handle to `FINISH` shuts off wall water while the nitrogen bladder delivers the final ~4.7 L of warm tank water through your shower head — leaving `0.06 L` residual (zero Legionella stagnation, zero shutdown waste).
+- **Dual-Mode & Dual-Fixture Ready:** Flip the left lever to `Regular Bypass` for instant normal mixer operation, and connect both a standard `G1/2` hand shower and an optional `G1/2` overhead rain riser.
+
+## Visualizations & Simulation Evidence
+
+![OpenFOAM 3D VOF thermal cutaway render](/projects/recovery-shower-mixer/openfoam-cutaway.png)
+
+![Front thermostatic controls and 38 °C safety stop](/projects/recovery-shower-mixer/controls-closeup.png)
+
+![OpenFOAM 2-phase VOF cavity-fill thermal mixing curves](/projects/recovery-shower-mixer/openfoam-mixing-analysis.png)
+
+![Perforated exit standpipe and Eco-Finish auto-empty verification](/projects/recovery-shower-mixer/standpipe-reset-analysis.png)
+
+![Thermostatic reliability 18-corner stress test](/projects/recovery-shower-mixer/thermostat-reliability.png)
+
+Read the full engineering breakdown in the [blog post](/blog/zero-electronics-recovery-shower-mixer).

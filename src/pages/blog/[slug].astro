@@ -2,6 +2,7 @@
 import Base from '../../layouts/Base.astro';
 import { getPosts, fmtDate, readMinutes } from '../../lib/posts.js';
 import { render } from 'astro:content';
+import ShowerMixerShowcase from '../../components/ShowerMixerShowcase.tsx';
 
 // Content is bundled at build time — prerender so getStaticPaths applies and
 // the page serves as a static asset instead of crashing in SSR.
@@ -43,6 +44,12 @@ const { Content } = await render(post);
     </header>
 
     {post.data.summary && <p class="entry-lede">{post.data.summary}</p>}
+
+    {
+      post.id === 'zero-electronics-recovery-shower-mixer' && (
+        <ShowerMixerShowcase client:only="react" />
+      )
+    }
 
     <div class="prose entry-body">
       <Content />
