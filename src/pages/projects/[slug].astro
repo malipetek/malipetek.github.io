@@ -2,6 +2,7 @@
 import Base from '../../layouts/Base.astro';
 import { getCollection, render } from 'astro:content';
 import ShowerMixerShowcase from '../../components/ShowerMixerShowcase.tsx';
+import RobovacArmShowcase from '../../components/RobovacArmShowcase.tsx';
 
 // Content is bundled at build time — prerender so getStaticPaths applies and
 // the page serves as a static asset instead of crashing in SSR.
@@ -99,6 +100,12 @@ const STATUS = {
     {
       project.id === 'recovery-shower-mixer' && (
         <ShowerMixerShowcase client:only="react" />
+      )
+    }
+
+    {
+      project.id === 'robovac' && (
+        <RobovacArmShowcase client:only="react" />
       )
     }
 
