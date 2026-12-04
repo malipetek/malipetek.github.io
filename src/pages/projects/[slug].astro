@@ -1,6 +1,7 @@
 ---
 import Base from '../../layouts/Base.astro';
 import { getCollection, render } from 'astro:content';
+import ShowerMixerShowcase from '../../components/ShowerMixerShowcase.tsx';
 
 // Content is bundled at build time — prerender so getStaticPaths applies and
 // the page serves as a static asset instead of crashing in SSR.
@@ -73,13 +74,17 @@ const STATUS = {
     </header>
 
     {
-      project.data.cover && (
-        <img
-          class="project-cover"
-          src={project.data.cover}
-          alt={`${project.data.title} cover`}
-          loading="lazy"
-        />
+      project.id === 'recovery-shower-mixer' ? (
+        <ShowerMixerShowcase client:only="react" />
+      ) : (
+        project.data.cover && (
+          <img
+            class="project-cover"
+            src={project.data.cover}
+            alt={`${project.data.title} cover`}
+            loading="lazy"
+          />
+        )
       )
     }
 
