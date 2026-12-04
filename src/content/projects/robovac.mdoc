@@ -25,10 +25,11 @@ You can scrub through the live CAD unfold simulation above — every gear tooth,
 - **Ultra-Low Stowed Profile:** Folds flat side-by-side inside the `R = 162.5 mm` chassis circle (`max_radius = 157.4 mm`), sitting just **48.64 mm above the deck** (`136.14 mm` total height) so the vacuum can still drive under furniture.
 - **200 g Floor Pick & Lift:** Unfolds collision-free (`yaw → elbow_up → shoulder → elbow_down → grip → lift`) to `z = 1.00 mm` ahead of the bumper (`y = 228.2 mm`), closes serrated twin-rack jaws (`1.0–31.0 mm` mouth), and lifts **200 g** to `50.8 mm` off the floor (`42.5:1` shoulder, `15.3:1` elbow, `4:1` under-deck yaw — all `SF ≥ 1.58` at stall, **163 closed B-Rep bodies, 0 interferences**).
 - **Lidar-Free, Markerless Localisation:** Four height-banded 2.5D log-odds maps (`3–10`, `10–35`, `35–90`, `>90 cm`) built from floor-calibrated monocular depth. A 15-frame spin (`12,000` annealed particles) solves **92–95%** of global relocalisation trials to **1.6–1.9 cm / 0.4° median error**, with live tracking drift held to **2.6–4.3 cm median** over 600–1,200 commands and **3/3 kidnap recoveries**.
-- **Split-Process Browser World & CPU Brain:** A Three.js PBR apartment simulator (CC0 furniture, sun/overcast/night/LED lighting, and `ESP32-CAM` barrel distortion & motion blur) streams raw JPEGs and depth over WebSocket to a CPU-only Python brain (`~44 ms` per decision) — so the brain can never cheat by reading simulator truth.
+- **6-Room Apartment Simulation & Persistent Home Memory (`~93 m²`):** Upgraded from an early 2-room test flat to a full **6-room, `11.5 × 8.1 m` apartment** (living room, kitchen, hallway, office, bedroom, bathroom) with **24 furniture pieces**, CC0 PBR textures, four lighting modes, wide-angle `ESP32-S3-CAM` (`OV2640 160°` deck + `XIAO ESP32-S3 Sense` wrist) optics, a synced mobile app controller, and a persistent home store saving the floorplan, height-banded map (`125` keyframes, `93.3%` coverage), and semantic objects.
+- **On-Device Object Identification (Cactus Mirage 51M):** Runs in a dedicated CPU worker process off the command loop (`brain/vision.py`) to detect and label furniture and household objects around the robot, projecting bounding boxes through monocular depth into house coordinates to build a confirmed **3D/2D semantic object map** (`33` remembered landmarks in the saved 6-room home) without stalling the `~44 ms` control loop.
 - **Decision-Model Supervisor:** Every 80 commands, `Cloudflare/clef-flash` inspects a height-banded bird's-eye reconstruction and three camera views via typed `choice`/`noul` questions (no JSON parsing) to pick the high-level task (`explore`, `pick_up`, `vacuum`, `recharge`, `dock`).
 
-![Full apartment Three.js simulation overview](/projects/robovac/hero-overview.png)
+![Full 6-room apartment Three.js simulation overview (living room, kitchen, hallway, office, bedroom, bathroom)](/projects/robovac/hero-overview.png)
 
 ---
 
@@ -78,14 +79,22 @@ Both the stowed and pick SolidCraft B-Rep assemblies (`163` closed bodies, `0` o
 
 ---
 
-## 2. A Split-Process World So the Brain Cannot Cheat
+## 2. A 6-Room Split-Process World & On-Device Object Recognition (Cactus Mirage)
 
-Early simulation scripts put the physics and the planner in one Python process. That makes it far too easy for a perception bug to hide behind accidental access to ground truth.
+Early simulation scripts put a tiny 2-room box flat and the planner in one Python process. That made it too easy for perception bugs to hide behind accidental access to ground truth — and too small to stress-test multi-room navigation.
 
-We split the system into two programs over a WebSocket:
+We split the system into two programs over a WebSocket and scaled the world up to a full **6-room, `11.5 × 8.1 m` (`~93 m²`) apartment** (living room, kitchen, hallway, office, bedroom, bathroom):
 
-- **The World (`sim_web/`, Three.js):** Renders a full scanned apartment with CC0 Poly Haven furniture, real windows, four lighting modes (`sun`, `overcast`, `night lamps`, `dark LED-only`), and an `ESP32-CAM` lens/exposure model (barrel distortion, gain noise, motion blur during discrete `5 cm` / `24°` moves, and 10% dropped Tuya commands).
-- **The Brain (`brain/`, Python in Docker on a CPU-only laptop):** Receives *only* JPEG frames, monocular depth maps, and bumper/status flags — the exact same wire protocol a real `ESP32-CAM` + `ESPHome` adapter will send. Decisions take `~44 ms` on CPU.
+- **The World (`sim_web/`, Three.js Studio + Mobile App Controller):** Renders 24 CC0 Poly Haven furniture pieces, rugs, real windows, four lighting modes (`sun`, `overcast`, `night lamps`, `dark LED-only`), and real `ESP32-S3-CAM` lens/sensor profiles — led by an **`OV2640 160°` Wide M12** deck camera (`$11`, `11 g`, `2.2×` wider horizontal sweep for faster localisation and landmark recognition) plus a **`XIAO ESP32-S3 Sense`** wrist eye — with barrel distortion, gain noise, motion blur during discrete `5 cm` / `24°` moves, and 10% dropped Tuya commands.
+- **The Brain (`brain/`, Python on a CPU-only host):** Receives *only* JPEG frames, monocular depth maps, and bumper/status flags — the exact same wire protocol a real `ESP32-CAM` + `ESPHome` adapter will send. Navigation and particle tracking stay fast (`~44 ms` per decision), and `brain/home_store.py` persists the learned apartment across runs (floorplan, 4-band map, `125` keyframes at `93.3%` coverage, and remembered objects).
+
+### Identifying objects around the robot with Cactus Mirage (51M)
+
+To understand *what* is in the apartment — chairs, tables, beds, doorways, windows, and clutter — `brain/vision.py` runs **Cactus Mirage**, a **51M-parameter on-device vision model**, on CPU:
+
+- **Off-the-loop worker process:** A Mirage pass takes `~0.5–1.7 s` on CPU (several drive commands' worth), so it runs in its own Python worker process. Whenever the worker is free, the mission hands it the newest front-camera frame and keeps driving; frames that arrive while Mirage is busy are dropped rather than queued so the robot never stalls.
+- **Depth-projected semantic memory:** Each returned bounding box is projected into house coordinates using the frame's monocular depth map and the robot's pose estimate. Sightings taken while the pose is confident are clustered by label (`within 0.60 m`) and promoted to the persistent home map once confirmed on `≥ 2` sightings (`33` mapped landmarks in the 6-room saved home), rendered live as camera boxes, 2D map labels, and 3D scene labels.
+- **Measured boundary between semantics and geometry (`tools/semantic_bench.py`):** We tested whether Mirage labels could also *steer* global relocalisation between similar rooms, and measured that a 51M open-vocabulary model shifts labels across angles (calling the same object `chair`/`bench`/`table`, or describing the outdoor view through a bedroom window as `ocean`/`pier`), preferring the true pose only `55/87` (seed 0) and `43/86` (seed 1) times. Keeping Mirage dedicated to **real-time object identification, semantic home memory, and UI telemetry** while the 4-band height map owns localisation gives the best of both worlds.
 
 ![RoboVac localisation and navigation architecture](/projects/robovac/localisation-stack.png)
 
@@ -97,7 +106,7 @@ One immediate win from adding the camera model: uncalibrated barrel distortion t
 
 ## 3. Localising From Monocular Depth Alone (and the Bug That Hid the Bedroom)
 
-With no lidar and no fiducial markers on the walls, how does a robot know where it is in a two-room flat after being powered on or picked up and moved?
+With no lidar and no fiducial markers on the walls, how does a robot know where it is in a multi-room apartment after being powered on or picked up and moved?
 
 Monocular depth (`img2depth`) has a neat geometric property: a relative range error `e` along a ray shifts a point's height by `e · (z - h_cam)`. Near the camera's own `~10 cm` deck height, skirting boards (`6–10 cm`) and furniture plinths have sub-millimetre height error even under 3% depth error, provided you fit the floor plane first to remove pitch/roll.
 
