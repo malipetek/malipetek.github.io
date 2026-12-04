@@ -61,9 +61,13 @@ export function runEnv(extra) {
   return { ...base, ...extra, DSH_PASS_ENV: names.join(',') };
 }
 
-export function run(cmd, args, { cwd, input, signal, env, finishOn, onLine } = {}) {
+export function run(cmd, args, { cwd, input, signal, env, finishOn, onLine, guard } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { cwd, env: env ?? process.env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const redact = guard?.active && typeof guard.redact === 'function' ? guard.redact : (s) => s;
+    const spawned = guard?.active && typeof guard.wrapSpawn === 'function'
+      ? guard.wrapSpawn(cmd, args, env ?? process.env)
+      : { cmd, args, env: env ?? process.env };
+    const child = spawn(spawned.cmd, spawned.args, { cwd, env: spawned.env, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     // A process that has said its last word but does not exit (dsh after its
@@ -71,14 +75,15 @@ export function run(cmd, args, { cwd, input, signal, env, finishOn, onLine } = {
     let finished = false;
     let pending = '';
     child.stdout.on('data', (d) => {
-      stdout += d;
+      const chunk = String(d);
+      stdout += chunk;
       if (onLine) {
-        pending += d;
+        pending += chunk;
         const lines = pending.split('\n');
         pending = lines.pop();
         for (const line of lines) {
           try {
-            onLine(line);
+            onLine(redact(line));
           } catch {
             /* a step that fails to parse never fails the run */
           }
@@ -89,7 +94,7 @@ export function run(cmd, args, { cwd, input, signal, env, finishOn, onLine } = {
         setTimeout(() => child.kill('SIGTERM'), 3000).unref();
       }
     });
-    child.stderr.on('data', (d) => (stderr += d));
+    child.stderr.on('data', (d) => (stderr += String(d)));
     const kill = () => {
       stderr += '\n[node] stopped';
       child.kill('SIGTERM');
@@ -99,7 +104,7 @@ export function run(cmd, args, { cwd, input, signal, env, finishOn, onLine } = {
     child.on('error', reject);
     child.on('close', (code) => {
       signal?.removeEventListener('abort', kill);
-      resolve({ code: finished && !signal?.aborted ? 0 : code, stdout, stderr });
+      resolve({ code: finished && !signal?.aborted ? 0 : code, stdout: redact(stdout), stderr: redact(stderr) });
     });
     // A child that exits before reading its stdin (a missing binary, a
     // version probe) makes this write fail with EPIPE. Unhandled, that error
@@ -198,7 +203,7 @@ export const CLIENT_TOOLS = [
 /** Ali's own work may run commands — tests, builds — but still not push. */
 export const SYSTEM_TOOLS = [...CLIENT_TOOLS, 'Bash'];
 
-async function claude({ prompt, cwd, system, kind, config, signal, onStep, extraEnv }) {
+async function claude({ prompt, cwd, system, kind, config, signal, onStep, extraEnv, guard }) {
   const tools = kind === 'client' ? config.allowedTools ?? CLIENT_TOOLS : config.systemAllowedTools ?? SYSTEM_TOOLS;
   const args = [
     '-p',
@@ -216,7 +221,7 @@ async function claude({ prompt, cwd, system, kind, config, signal, onStep, extra
     '--max-budget-usd', String(config.maxBudgetUsd ?? 5),
   ];
   if (config.model) args.push('--model', config.model);
-  const res = await run(config.bin ?? 'claude', args, { cwd, input: prompt, signal, env: runEnv(extraEnv), onLine: stepLines('claude', onStep) });
+  const res = await run(config.bin ?? 'claude', args, { cwd, input: prompt, signal, env: runEnv(extraEnv), onLine: stepLines('claude', onStep), guard });
   const result = claudeResult(res.stdout);
   return {
     ok: res.code === 0 && result.is_error !== true,
@@ -271,12 +276,12 @@ async function opencodeAutoFlag(bin) {
   return autoFlags.get(bin);
 }
 
-async function opencode({ prompt, cwd, system, config, signal, onStep, extraEnv }) {
+async function opencode({ prompt, cwd, system, config, signal, onStep, extraEnv, guard }) {
   const args = ['run', '--format', 'json'];
   if (config.auto !== false) args.push(await opencodeAutoFlag(config.bin ?? 'opencode'));
   if (config.model) args.push('-m', config.model);
   args.push(`${system}\n\n${prompt}`);
-  const res = await run(config.bin ?? 'opencode', args, { cwd, signal, env: runEnv(extraEnv), onLine: stepLines('opencode', onStep) });
+  const res = await run(config.bin ?? 'opencode', args, { cwd, signal, env: runEnv(extraEnv), onLine: stepLines('opencode', onStep), guard });
   const texts = [];
   let cost = 0;
   for (const line of res.stdout.split('\n')) {
@@ -477,7 +482,7 @@ function writeOverlay(name, text, config) {
  * the official app's state and the admin build's apart. Unset falls back to the
  * node's own `DSH_HOME`, then the Harness default (~/.dsh).
  */
-async function dsh({ prompt, cwd, system, config, signal, onStep, resumeSessionId, extraEnv }, agent) {
+async function dsh({ prompt, cwd, system, config, signal, onStep, resumeSessionId, extraEnv, guard }, agent) {
   const args = ['--profile', config.profile ?? (agent ? AGENT_PROFILE : 'headless')];
   if (agent) args.push('--patch', writeOverlay(`dsh-agent-${agent}`, dshAgentOverlay(agent, config), config));
   else if (config.provider) args.push('--patch', writeOverlay(`dsh-model-${config.provider}`, dshModelOverlay(config), config));
@@ -494,6 +499,7 @@ async function dsh({ prompt, cwd, system, config, signal, onStep, resumeSessionI
     signal,
     finishOn: /^\{"type":"final"/m,
     onLine: stepLines('dsh', onStep),
+    guard,
   });
   const parsed = parseDshEvents(res.stdout);
   // dsh exits 0 even when the turn ended in an error (a missing adapter, a
@@ -661,8 +667,12 @@ function devinApiKey() {
  * costs a few seconds and buys isolation — the old bridge shared one process
  * and had to grow a stall watchdog to unwedge it.
  */
-async function devin({ prompt, cwd, system, config, signal, onStep, extraEnv }) {
-  const proc = spawn(config.bin ?? 'devin', ['acp'], { cwd, env: runEnv(extraEnv) });
+async function devin({ prompt, cwd, system, config, signal, onStep, extraEnv, guard }) {
+  const redact = guard?.active && typeof guard.redact === 'function' ? guard.redact : (s) => s;
+  const spawned = guard?.active && typeof guard.wrapSpawn === 'function'
+    ? guard.wrapSpawn(config.bin ?? 'devin', ['acp'], runEnv(extraEnv))
+    : { cmd: config.bin ?? 'devin', args: ['acp'], env: runEnv(extraEnv) };
+  const proc = spawn(spawned.cmd, spawned.args, { cwd, env: spawned.env });
   const pending = new Map();
   let nextId = 1;
   let text = '';
@@ -697,11 +707,11 @@ async function devin({ prompt, cwd, system, config, signal, onStep, extraEnv }) 
       send({ id: msg.id, result: null }); // unknown request: answer rather than stall the agent
     } else if (msg.method === 'session/update') {
       const u = msg.params?.update;
-      if (u?.sessionUpdate === 'agent_message_chunk') text += u.content?.text ?? '';
+      if (u?.sessionUpdate === 'agent_message_chunk') text += redact(u.content?.text ?? '');
       // Tool calls make the live step log; text arrives token by token, so it
       // stays out of the log and lands in the report.
       else if (u?.sessionUpdate === 'tool_call' && onStep) {
-        const title = String(u.title ?? u.kind ?? 'tool').trim();
+        const title = redact(String(u.title ?? u.kind ?? 'tool').trim());
         if (title) onStep({ kind: 'tool', text: title.slice(0, 300) });
       }
     }
@@ -738,9 +748,9 @@ async function devin({ prompt, cwd, system, config, signal, onStep, extraEnv }) 
     if (config.model) await call('session/set_config_option', { sessionId, configId: 'model', value: config.model });
     const reply = await call('session/prompt', { sessionId, prompt: [{ type: 'text', text: `${system}\n\n${prompt}` }] });
     if (reply.error) throw new Error(reply.error.message);
-    return { ok: true, text: text.trim() || '(no output)', model: config.model };
+    return { ok: true, text: redact(text.trim()) || '(no output)', model: config.model };
   } catch (error) {
-    return { ok: false, text: `${text.trim() ? `${text.trim()}\n\n` : ''}devin: ${error.message}` };
+    return { ok: false, text: redact(`${text.trim() ? `${text.trim()}\n\n` : ''}devin: ${error.message}`) };
   } finally {
     clearInterval(watchdog);
     signal?.removeEventListener('abort', stop);

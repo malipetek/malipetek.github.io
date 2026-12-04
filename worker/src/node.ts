@@ -678,15 +678,34 @@ node.get('/node/runs/:runId/credentials', async (c) => {
   if (rows.length && !hasVaultKey(c.env)) return c.json({ error: 'secrets_unavailable' }, 503);
   const stored = new Map(rows.map((row) => [row.name, row.value_enc]));
   const env: Record<string, string> = {};
-  const integrations: { id: string; label: string; names: string[] }[] = [];
+  const sensitive = new Set<string>();
+  const integrations: {
+    id: string;
+    label: string;
+    names: string[];
+    fields: { name: string; label: string; secret: boolean; multiline?: boolean }[];
+  }[] = [];
   try {
     for (const entry of wanted) {
-      const present = entry.fields.map((field) => field.name).filter((name) => stored.has(name));
-      if (!present.length) continue;
+      const presentFields = entry.fields.filter((field) => stored.has(field.name));
+      if (!presentFields.length) continue;
       // A sealed value is bound to its project and name. One row that cannot
       // be opened fails the whole fetch rather than handing out a partial set.
-      for (const name of present) env[name] = await openProjectSecret(c.env, project.id, name, stored.get(name)!);
-      integrations.push({ id: entry.id, label: entry.label, names: present });
+      for (const field of presentFields) {
+        env[field.name] = await openProjectSecret(c.env, project.id, field.name, stored.get(field.name)!);
+        if (field.secret) sensitive.add(field.name);
+      }
+      integrations.push({
+        id: entry.id,
+        label: entry.label,
+        names: presentFields.map((field) => field.name),
+        fields: presentFields.map((field) => ({
+          name: field.name,
+          label: field.label,
+          secret: field.secret,
+          ...(field.multiline ? { multiline: true } : {}),
+        })),
+      });
     }
   } catch {
     return c.json({ error: 'secrets_unavailable' }, 503);
@@ -714,9 +733,18 @@ node.get('/node/runs/:runId/credentials', async (c) => {
     if (access) {
       env.CLOUDFLARE_API_TOKEN = access;
       env.CLOUDFLARE_ACCOUNT_ID = target.accountId;
+      sensitive.add('CLOUDFLARE_API_TOKEN');
       const others = integrations.filter((entry) => entry.id !== 'cloudflare');
       integrations.length = 0;
-      integrations.push(...others, { id: 'cloudflare', label: "Cloudflare (the client's connected account)", names: ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID'] });
+      integrations.push(...others, {
+        id: 'cloudflare',
+        label: "Cloudflare (the client's connected account)",
+        names: ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID'],
+        fields: [
+          { name: 'CLOUDFLARE_API_TOKEN', label: 'API token', secret: true },
+          { name: 'CLOUDFLARE_ACCOUNT_ID', label: 'Account ID', secret: false },
+        ],
+      });
       Object.assign(env, deployTargetEnv(target));
     } else {
       cloudflareAbsent = project.owner_user_id
@@ -728,7 +756,7 @@ node.get('/node/runs/:runId/credentials', async (c) => {
     .bind(project.id, runId, nodeId, JSON.stringify(integrations.map((entry) => entry.id)), now())
     .run();
   c.header('Cache-Control', 'no-store');
-  return c.json({ env, integrations, ...(cloudflareAbsent ? { cloudflare: cloudflareAbsent } : {}) });
+  return c.json({ env, integrations, sensitive: [...sensitive], ...(cloudflareAbsent ? { cloudflare: cloudflareAbsent } : {}) });
 });
 node.get('/node/tickets/:ticketId/files/:fileId', async (c) => {
   const ticketId = Number(c.req.param('ticketId'));

@@ -12,7 +12,11 @@ test('the prompt names the client accounts and the rules, never values', () => {
   assert.match(text, /Never print, echo, log or commit them/);
   assert.match(text, /explicitly approves/);
   assert.doesNotMatch(text, /super-secret/);
+  assert.doesNotMatch(text, /Varlock guards this run/);
   assert.equal(credentialSection([]), '');
+
+  const guarded = credentialSection(integrations, { varlock: true });
+  assert.match(guarded, /Varlock guards this run/);
 });
 
 test('credentials go into the child environment only, named for the Harness', () => {

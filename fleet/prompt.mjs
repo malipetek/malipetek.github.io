@@ -160,7 +160,7 @@ export function deploySection(env = {}) {
   ].join('\n');
 }
 
-export function credentialSection(integrations = []) {
+export function credentialSection(integrations = [], { varlock = false } = {}) {
   if (!integrations.length) return '';
   const list = integrations.map((i) => `- ${i.label}: ${i.names.map((n) => `$${n}`).join(', ')}`).join('\n');
   return [
@@ -170,6 +170,7 @@ export function credentialSection(integrations = []) {
     'Rules:',
     "- Use them only for this ticket's project.",
     '- Never print, echo, log or commit them, and never write them into files in this repository (not even .env). Pass them to tools through the environment.',
+    ...(varlock ? ['- Varlock guards this run: sensitive values are redacted from stdout/stderr, and the repository and commits are scanned before commit/push (any leaked secret fails the run).'] : []),
     '- Prefer read-only actions unless the ticket asks for a change.',
     '- AWS, Google Cloud and servers: do not delete resources, scale up, buy anything or change billing unless the ticket explicitly approves it. Describe such steps in your result instead.',
     '- App Store and Google Play: submit a build for review only when the ticket says to submit.',

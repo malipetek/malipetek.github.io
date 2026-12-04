@@ -47,6 +47,7 @@ import { health } from './health.mjs';
 import { buildFollowUp, buildPrompt, connectorProxySection, credentialSection, deploySection, factorySection } from './prompt.mjs';
 import { connectorProxyEnv } from './connector-proxy.mjs';
 import { capture } from './shot.mjs';
+import { createCredentialGuard } from './varlock.mjs';
 
 const VERSION = '2.11.0';
 const HEARTBEAT_MS = 30_000;
@@ -163,6 +164,10 @@ function loadConfig() {
     },
     // Executors this node offers. Defaults to whichever binaries are on PATH.
     enabledExecutors: raw.node?.executors,
+    // Optional path to the `varlock` binary (or `false` to use the built-in fallback),
+    // and whether to refuse runs with client credentials when `varlock` is absent.
+    varlockBin: raw.varlockBin,
+    requireVarlock: raw.requireVarlock === true || process.env.PTECH_REQUIRE_VARLOCK === '1',
     // Services the health report checks: [{ name, process | launchd | systemd }].
     watch: node.watch,
   };
@@ -698,7 +703,7 @@ async function git(cwd, ...args) {
  * @returns {{ env: Record<string,string>, integrations: {id:string,label:string,names:string[]}[] }}
  */
 export async function fetchCredentials(config, claim, ticket, fetchImpl = fetch, say = log) {
-  const none = { env: {}, integrations: [] };
+  const none = { env: {}, integrations: [], sensitive: [] };
   if (!claim?.runId) return none;
   try {
     const res = await fetchImpl(`${config.endpoint}/node/runs/${claim.runId}/credentials?nodeId=${encodeURIComponent(config.nodeId)}`, {
@@ -725,11 +730,14 @@ export async function fetchCredentials(config, claim, ticket, fetchImpl = fetch,
     const integrations = Array.isArray(data?.integrations)
       ? data.integrations.filter((i) => i && typeof i.label === 'string' && Array.isArray(i.names))
       : [];
+    const sensitive = Array.isArray(data?.sensitive)
+      ? data.sensitive.filter((name) => typeof name === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(name))
+      : undefined;
     if (integrations.length) say(`#${ticket?.id} credentials: ${integrations.map((i) => i.id).join(', ')} (${Object.keys(env).length} vars)`);
     // A deploy target without the owner's live Cloudflare grant: the run goes
     // on without the credential, and the log says why.
     if (typeof data?.cloudflare === 'string' && data.cloudflare) say(`#${ticket?.id} credentials: no Cloudflare (${data.cloudflare})`);
-    return { env, integrations };
+    return { env, integrations, ...(sensitive ? { sensitive } : {}) };
   } catch (error) {
     say(`#${ticket?.id} credentials: unavailable (${error.message})`);
     return none;
@@ -928,7 +936,7 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
   // through the mediated connector proxy instead, authenticated with the
   // run's own ephemeral token — the one credential the executor may hold.
   const denyRaw = claim.denyUntrustedCredentials === true || process.env.DENY_UNTRUSTED_NODE_CREDENTIALS === '1';
-  let credentials = { env: {}, integrations: [] };
+  let credentials = { env: {}, integrations: [], sensitive: [] };
   let mediated = false;
   if (denyRaw) {
     mediated = true;
@@ -937,7 +945,7 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
     credentials = await fetchCredentials(config, claim, ticket);
     if (credentials.denied === true) {
       mediated = true;
-      credentials = { env: {}, integrations: [] };
+      credentials = { env: {}, integrations: [], sensitive: [] };
       steps.push('node', 'Client credentials are isolated on this run — mediated connector-proxy mode');
     }
   }
@@ -946,169 +954,225 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
     if (proxyEnv) {
       // Only the ephemeral rtk_ reaches the child, never the node's ntk_.
       credentials.env = { ...credentials.env, ...proxyEnv };
+      credentials.sensitive = [...new Set([...(credentials.sensitive ?? []), 'PTECH_RUN_TOKEN'])];
     } else {
       steps.push('error', 'Mediated mode needs a run token; this server mints none — the run goes on without client accounts');
     }
   }
   if (credentials.integrations.length) steps.push('node', `Client accounts: ${credentials.integrations.map((i) => i.label).join(', ')}`);
-  const accounts = credentialSection(credentials.integrations);
-  const deploy = deploySection(credentials.env);
-  const proxy = connectorProxySection(mediated && Boolean(connectorProxyEnv(config, claim)));
-  const factory = factorySection(ticket);
-  const prompt = [buildPrompt(ticket, attached.messages, previousRuns, checkout), factory, accounts, deploy, proxy].filter(Boolean).join('\n\n');
-  // A rerun continues the ticket's own conversation when it can, so one ticket
-  // is one thread in the sidebar rather than one per run.
-  const resume = resumableSession(config, previousRuns, dir);
-  if (resume) steps.push('node', `Continuing the conversation of run ${resume.runId}`);
-  // An unpinned ticket goes to Flash unless the router reads it as hard work.
-  // A rerun that continues a conversation stays with that conversation's agent.
-  let first = executor;
-  if (claim.auto && resume && available.includes(resume.executor)) first = resume.executor;
-  else if (claim.auto && config.router && available.includes('dsh-go') && available.includes('dsh-claude') && !signal.aborted) {
-    const { route, why } = await routeTask(prompt, config.executors['dsh-go'], signal);
-    first = route === 'opus' ? 'dsh-claude' : 'dsh-go';
-    steps.push('node', `Router: ${route === 'opus' ? 'Opus' : 'Flash'}${why ? ` — ${why}` : ''}`);
-    log(`#${ticket.id} routed to ${first}: ${why}`);
-  }
-  const exhausted = new Set();
-  const limited = [];
-  let result;
-  let used = first;
-  for (const name of fallbackChain(first, available, ticket.kind)) {
-    if (!EXECUTORS[name] || exhausted.has(ACCOUNT[name] ?? name)) continue;
-    if (name !== used) log(`#${ticket.id} falling back to ${name}`);
-    used = name;
-    steps.push('node', `Running ${name}`);
-    const exConfig = config.executors[name] ?? {};
-    const resumeSessionId = resume && resume.executor === name ? resume.sessionId : undefined;
-    result = await EXECUTORS[name]({
-      prompt: resumeSessionId ? [buildFollowUp(ticket, attached.messages, previousRuns, checkout), factory, accounts, proxy].filter(Boolean).join('\n\n') : prompt,
-      extraEnv: credentials.env,
-      resumeSessionId,
-      cwd: dir,
-      // The sidebar names a session after its system prompt's first line. Make
-      // that line this ticket and run, so four runs of one ticket are four
-      // different names instead of four identical "You are working unattended…".
-      system: `${ticket.kind === 'client' ? 'Ticket' : 'Task'} #${ticket.id} — ${ticket.title}\n\n${ticket.kind === 'client' ? CLIENT_SYSTEM : SYSTEM_SYSTEM}`,
-      kind: ticket.kind,
-      // The client's budget caps the run: never more than what is left of it.
-      config:
-        typeof claim.maxBudgetUsd === 'number'
-          ? { ...exConfig, maxBudgetUsd: Math.min(exConfig.maxBudgetUsd ?? Infinity, claim.maxBudgetUsd) }
-          : exConfig,
-      signal,
-      onStep: (step) => steps.push(step.kind, step.text),
-    });
-    if (result.ok || signal.aborted || !isQuotaError(result.text)) break;
-    steps.push('node', `${name} hit a usage limit: ${lastLine(result.text).slice(0, 200)}`);
-    exhausted.add(ACCOUNT[name] ?? name);
-    limited.push(`${name}: ${lastLine(result.text).slice(0, 200)}`);
-    log(`#${ticket.id} ${name} hit a usage limit`);
-  }
-  const fellBack = limited.length ? `Usage limit, fell back:\n${limited.map((l) => `- ${l}`).join('\n')}\n\n` : '';
 
-  // The verify gate: a command from this machine's config, never from the brief.
-  let verify = '';
-  let verifyReport = null;
-  let verified = true;
-  if (project.verify && !signal.aborted) {
-    const res = await run('/bin/sh', ['-c', project.verify], { cwd: dir, env: childEnv(), signal });
-    verified = res.code === 0;
-    const output = (res.stdout + res.stderr).trim().slice(-4000);
-    verify = `\n\nVerify \`${project.verify}\`: ${verified ? 'passed' : `FAILED (exit ${res.code})`}\n${output.slice(-1500)}`;
-    // Structured too: the pre-review trusts a boolean, not a sentence.
-    verifyReport = { command: project.verify, ok: verified, exitCode: res.code, output };
-    steps.push(verified ? 'node' : 'error', `Verify \`${project.verify}\` ${verified ? 'passed' : `failed (exit ${res.code})`}`);
-  }
-
-  restoreAgentSettings(parked);
-  if (attached.dir) rmSync(attached.dir, { recursive: true, force: true });
-  // The agent is asked to commit its own work, so the index can be clean and
-  // HEAD moved. Stage whatever it left behind, commit that too, then judge the
-  // run by whether HEAD moved at all — not by what is staged.
-  await git(dir, 'add', '-A');
-  const staged = (await run('git', ['diff', '--cached', '--quiet'], { cwd: dir })).code !== 0;
-  if (staged) {
-    await git(dir, 'commit', '-m', `${prefix} #${ticket.id}: ${ticket.title}`, '-m', `Generated by malipetek.dev node ${config.nodeId} (${used}), run ${claim.runId ?? '?'}.`);
-  }
-  const head = await git(dir, 'rev-parse', 'HEAD');
-  const changed = head !== base;
-
-  // Share a good run's work: its own branch for the next run on any node, and
-  // the branch the project's policy names — its main line, a preview branch —
-  // for whoever reads it. A run with nothing new still tries the named branch,
-  // so approving a ticket again lands work an earlier run committed.
-  const ok = result.ok && verified && !signal.aborted;
-  const pushTo = pushTarget(project, config.push, ticket.kind);
-  const share = ok
-    ? await shareWork(config, repo, dir, {
-        branch,
-        shared,
-        remote,
-        start,
-        runId: claim.runId,
-        runToken: claim.runToken,
-        pushTo,
-        changed,
-        hostedPreview: Boolean(claim.site),
-      })
-    : { to: null, why: '' };
-  const commit = changed || share.to === 'origin' ? head : '';
-  if (share.to === 'origin') log(`#${ticket.id} pushed to origin ${share.ref} (${commit.slice(0, 8)})`);
-  else if (share.to === 'bundle') log(`#${ticket.id} saved as a portal bundle (${commit.slice(0, 8)})`);
-  else if (ok && changed) log(`#${ticket.id} not shared: ${share.why}`);
-  if (share.why) log(`#${ticket.id} push note: ${share.why}`);
-  if (share.to === 'origin') steps.push('node', changed ? `Pushed ${share.ref} (${commit.slice(0, 8)})` : `No changes; ${share.ref} already has ${commit.slice(0, 8)}`);
-  else if (share.to === 'bundle') steps.push('node', `Saved as a portal bundle (${commit.slice(0, 8)})`);
-  if (share.why) steps.push('error', `Push: ${share.why}`);
-  const diffStat = changed ? await git(dir, 'diff', '--stat', `${base}..HEAD`) : '';
-  const diff = changed ? await git(dir, 'diff', `${base}..HEAD`) : '';
-  // A hosted site: the work goes to the preview branch, and the built output
-  // becomes the preview deploy so the client can look at it right away.
-  let previewNote = '';
-  let afterShot = null;
-  if (claim.site && ok && changed) {
-    const pushed = await netGit(dir, ['push', 'origin', '+HEAD:refs/heads/preview']);
-    if (pushed.code !== 0) steps.push('error', `Preview branch push failed: ${lastLine(pushed.stderr)}`);
-    else steps.push('node', 'Preview branch updated');
-    const built = await buildAndDeploy(config, claim, dir, head, steps);
-    previewNote = built.note ?? '';
-    if (built.previewUrl) {
-      afterShot = await capture(built.previewUrl);
-      if (afterShot) steps.push('node', 'Preview photographed (after)');
+  // Guard client-supplied credentials with a per-run out-of-tree Varlock
+  // schema (never writing secret values to disk): redact stdout/stderr during
+  // execution and scan worktree + commits before anything leaves the node.
+  const guard = createCredentialGuard(credentials, { baseDir: config.worktreeRoot, config });
+  try {
+    if (guard.active && config.requireVarlock && guard.mode !== 'varlock') {
+      restoreAgentSettings(parked);
+      if (attached.dir) rmSync(attached.dir, { recursive: true, force: true });
+      const msg = 'Varlock is required to run with client credentials on this node, but the varlock binary was not found.';
+      steps.push('error', msg);
+      log(`#${ticket.id} refused: ${msg}`);
+      return { ok: false, summary: `${msg}\n\n— ${executor} on ${config.nodeId} · no file changes\nLocal worktree: ${dir}`, executor };
     }
-  }
-  const cost = typeof result.costUsd === 'number' ? ` · $${result.costUsd.toFixed(2)}` : '';
-  const turns = result.turns ? ` · ${result.turns} turns` : '';
-  // A Harness run's conversation goes to the portal before the result does:
-  // the result closes the run, and the Worker refuses an upload after that.
-  // A run handed back on shutdown reports nothing, so it uploads nothing.
-  const hasSession = DSH_FAMILY.includes(used) && typeof result.sessionId === 'string' && result.sessionId;
-  const session =
-    hasSession && signal.reason !== SHUTDOWN ? await uploadSession(config, claim.runId, result.sessionId, ticket.id, claim.runToken) : undefined;
+    if (guard.active) {
+      steps.push(
+        'node',
+        guard.mode === 'varlock'
+          ? `Client secrets guarded by Varlock (${guard.sensitiveNames.length} sensitive)`
+          : `Client secrets guarded by built-in redactor/scanner (varlock binary not found)`,
+      );
+      log(`#${ticket.id} credential guard: ${guard.mode} (${guard.sensitiveNames.length} sensitive)`);
+    }
 
-  // Before the result closes the run, so the server still accepts them.
-  if (beforeShot || afterShot) {
-    await api(config, 'POST', `/node/runs/${claim.runId}/screenshots`, {
-      ...(beforeShot ? { before: beforeShot } : {}),
-      ...(afterShot ? { after: afterShot } : {}),
-    }, runTokenFor(config, claim)).catch((error) => log(`#${ticket.id} screenshots not saved: ${error.message}`));
-  }
+    const accounts = credentialSection(credentials.integrations, { varlock: guard.mode === 'varlock' });
+    const deploy = deploySection(credentials.env);
+    const proxy = connectorProxySection(mediated && Boolean(connectorProxyEnv(config, claim)));
+    const factory = factorySection(ticket);
+    const prompt = [buildPrompt(ticket, attached.messages, previousRuns, checkout), factory, accounts, deploy, proxy].filter(Boolean).join('\n\n');
+    // A rerun continues the ticket's own conversation when it can, so one ticket
+    // is one thread in the sidebar rather than one per run.
+    const resume = resumableSession(config, previousRuns, dir);
+    if (resume) steps.push('node', `Continuing the conversation of run ${resume.runId}`);
+    // An unpinned ticket goes to Flash unless the router reads it as hard work.
+    // A rerun that continues a conversation stays with that conversation's agent.
+    let first = executor;
+    if (claim.auto && resume && available.includes(resume.executor)) first = resume.executor;
+    else if (claim.auto && config.router && available.includes('dsh-go') && available.includes('dsh-claude') && !signal.aborted) {
+      const { route, why } = await routeTask(prompt, config.executors['dsh-go'], signal);
+      first = route === 'opus' ? 'dsh-claude' : 'dsh-go';
+      steps.push('node', `Router: ${route === 'opus' ? 'Opus' : 'Flash'}${why ? ` — ${why}` : ''}`);
+      log(`#${ticket.id} routed to ${first}: ${why}`);
+    }
+    const exhausted = new Set();
+    const limited = [];
+    let result;
+    let used = first;
+    for (const name of fallbackChain(first, available, ticket.kind)) {
+      if (!EXECUTORS[name] || exhausted.has(ACCOUNT[name] ?? name)) continue;
+      if (name !== used) log(`#${ticket.id} falling back to ${name}`);
+      used = name;
+      steps.push('node', `Running ${name}`);
+      const exConfig = config.executors[name] ?? {};
+      const resumeSessionId = resume && resume.executor === name ? resume.sessionId : undefined;
+      result = await EXECUTORS[name]({
+        prompt: resumeSessionId ? [buildFollowUp(ticket, attached.messages, previousRuns, checkout), factory, accounts, proxy].filter(Boolean).join('\n\n') : prompt,
+        extraEnv: credentials.env,
+        guard,
+        resumeSessionId,
+        cwd: dir,
+        // The sidebar names a session after its system prompt's first line. Make
+        // that line this ticket and run, so four runs of one ticket are four
+        // different names instead of four identical "You are working unattended…".
+        system: `${ticket.kind === 'client' ? 'Ticket' : 'Task'} #${ticket.id} — ${ticket.title}\n\n${ticket.kind === 'client' ? CLIENT_SYSTEM : SYSTEM_SYSTEM}`,
+        kind: ticket.kind,
+        // The client's budget caps the run: never more than what is left of it.
+        config:
+          typeof claim.maxBudgetUsd === 'number'
+            ? { ...exConfig, maxBudgetUsd: Math.min(exConfig.maxBudgetUsd ?? Infinity, claim.maxBudgetUsd) }
+            : exConfig,
+        signal,
+        onStep: (step) => steps.push(step.kind, guard.redact(step.text)),
+      });
+      if (result.ok || signal.aborted || !isQuotaError(result.text)) break;
+      const limitLine = guard.redact(lastLine(result.text).slice(0, 200));
+      steps.push('node', `${name} hit a usage limit: ${limitLine}`);
+      exhausted.add(ACCOUNT[name] ?? name);
+      limited.push(`${name}: ${limitLine}`);
+      log(`#${ticket.id} ${name} hit a usage limit`);
+    }
+    const fellBack = limited.length ? `Usage limit, fell back:\n${limited.map((l) => `- ${l}`).join('\n')}\n\n` : '';
 
-  return {
-    ok,
-    summary: `${signal.aborted ? `Stopped: ${signal.reason ?? 'cancelled'}.\n\n` : ''}${fellBack}${result.text}${verify}\n\n— ${used} on ${config.nodeId}${turns}${cost}${changed ? '' : ' · no file changes'}${share.why ? `\nPush: ${share.why}` : ''}${previewNote ? `\nSite: ${previewNote}` : ''}\nLocal worktree: ${dir}`,
-    branch: changed ? branch : undefined,
-    ...(commit ? { commit } : {}),
-    ...(share.to ? { sharedTo: share.to, ...(share.to === 'origin' ? { sharedRef: shared } : {}) } : {}),
-    diffStat,
-    diff,
-    costUsd: result.costUsd,
-    executor: used,
-    model: result.model,
-    ...(verifyReport ? { verify: verifyReport } : {}),
-    ...session,
-  };
+    // The verify gate: a command from this machine's config, never from the brief.
+    let verify = '';
+    let verifyReport = null;
+    let verified = true;
+    if (project.verify && !signal.aborted) {
+      const res = await run('/bin/sh', ['-c', project.verify], { cwd: dir, env: childEnv(), signal });
+      verified = res.code === 0;
+      const output = guard.redact((res.stdout + res.stderr).trim()).slice(-4000);
+      verify = `\n\nVerify \`${project.verify}\`: ${verified ? 'passed' : `FAILED (exit ${res.code})`}\n${output.slice(-1500)}`;
+      // Structured too: the pre-review trusts a boolean, not a sentence.
+      verifyReport = { command: project.verify, ok: verified, exitCode: res.code, output };
+      steps.push(verified ? 'node' : 'error', `Verify \`${project.verify}\` ${verified ? 'passed' : `failed (exit ${res.code})`}`);
+    }
+
+    restoreAgentSettings(parked);
+    if (attached.dir) rmSync(attached.dir, { recursive: true, force: true });
+
+    // Pre-commit / pre-push secret leak scan: if any client credential appears
+    // in the worktree or in commits the agent already made, block commit, push,
+    // bundle upload, and preview deploy.
+    let leakNote = '';
+    let leakBlocked = false;
+    if (guard.active && !signal.aborted) {
+      const leakScan = await guard.scanWorktree(dir, { base });
+      if (!leakScan.ok) {
+        leakBlocked = true;
+        leakNote = `\n\nSecret leak check (${leakScan.engine}): BLOCKED commit and push.\n${leakScan.detail}`;
+        steps.push('error', `Secret leak check failed (${leakScan.engine}) — blocked commit and push`);
+        log(`#${ticket.id} blocked by ${leakScan.engine} secret leak scan`);
+      } else {
+        steps.push('node', `Secret leak check passed (${leakScan.engine})`);
+      }
+    }
+
+    // The agent is asked to commit its own work, so the index can be clean and
+    // HEAD moved. Stage whatever it left behind, commit that too, then judge the
+    // run by whether HEAD moved at all — not by what is staged.
+    if (!leakBlocked) {
+      await git(dir, 'add', '-A');
+      const staged = (await run('git', ['diff', '--cached', '--quiet'], { cwd: dir })).code !== 0;
+      if (staged) {
+        await git(dir, 'commit', '-m', `${prefix} #${ticket.id}: ${ticket.title}`, '-m', `Generated by malipetek.dev node ${config.nodeId} (${used}), run ${claim.runId ?? '?'}.`);
+      }
+    }
+    const head = await git(dir, 'rev-parse', 'HEAD');
+    const changed = !leakBlocked && head !== base;
+
+    // Share a good run's work: its own branch for the next run on any node, and
+    // the branch the project's policy names — its main line, a preview branch —
+    // for whoever reads it. A run with nothing new still tries the named branch,
+    // so approving a ticket again lands work an earlier run committed.
+    const ok = result.ok && verified && !leakBlocked && !signal.aborted;
+    const pushTo = pushTarget(project, config.push, ticket.kind);
+    const share = ok
+      ? await shareWork(config, repo, dir, {
+          branch,
+          shared,
+          remote,
+          start,
+          runId: claim.runId,
+          runToken: claim.runToken,
+          pushTo,
+          changed,
+          hostedPreview: Boolean(claim.site),
+        })
+      : { to: null, why: '' };
+    const commit = changed || share.to === 'origin' ? head : '';
+    if (share.to === 'origin') log(`#${ticket.id} pushed to origin ${share.ref} (${commit.slice(0, 8)})`);
+    else if (share.to === 'bundle') log(`#${ticket.id} saved as a portal bundle (${commit.slice(0, 8)})`);
+    else if (ok && changed) log(`#${ticket.id} not shared: ${share.why}`);
+    if (share.why) log(`#${ticket.id} push note: ${share.why}`);
+    if (share.to === 'origin') steps.push('node', changed ? `Pushed ${share.ref} (${commit.slice(0, 8)})` : `No changes; ${share.ref} already has ${commit.slice(0, 8)}`);
+    else if (share.to === 'bundle') steps.push('node', `Saved as a portal bundle (${commit.slice(0, 8)})`);
+    if (share.why) steps.push('error', `Push: ${share.why}`);
+    const diffStat = changed ? guard.redact(await git(dir, 'diff', '--stat', `${base}..HEAD`)) : '';
+    const diff = changed ? guard.redact(await git(dir, 'diff', `${base}..HEAD`)) : '';
+    // A hosted site: the work goes to the preview branch, and the built output
+    // becomes the preview deploy so the client can look at it right away.
+    let previewNote = '';
+    let afterShot = null;
+    if (claim.site && ok && changed) {
+      const pushed = await netGit(dir, ['push', 'origin', '+HEAD:refs/heads/preview']);
+      if (pushed.code !== 0) steps.push('error', `Preview branch push failed: ${lastLine(pushed.stderr)}`);
+      else steps.push('node', 'Preview branch updated');
+      const built = await buildAndDeploy(config, claim, dir, head, steps);
+      previewNote = built.note ?? '';
+      if (built.previewUrl) {
+        afterShot = await capture(built.previewUrl);
+        if (afterShot) steps.push('node', 'Preview photographed (after)');
+      }
+    }
+    const cost = typeof result.costUsd === 'number' ? ` · $${result.costUsd.toFixed(2)}` : '';
+    const turns = result.turns ? ` · ${result.turns} turns` : '';
+    // A Harness run's conversation goes to the portal before the result does:
+    // the result closes the run, and the Worker refuses an upload after that.
+    // A run handed back on shutdown or blocked for leaking a client secret
+    // uploads nothing.
+    const hasSession = DSH_FAMILY.includes(used) && typeof result.sessionId === 'string' && result.sessionId;
+    const session =
+      hasSession && !leakBlocked && signal.reason !== SHUTDOWN
+        ? await uploadSession(config, claim.runId, result.sessionId, ticket.id, claim.runToken)
+        : undefined;
+
+    // Before the result closes the run, so the server still accepts them.
+    if (beforeShot || afterShot) {
+      await api(config, 'POST', `/node/runs/${claim.runId}/screenshots`, {
+        ...(beforeShot ? { before: beforeShot } : {}),
+        ...(afterShot ? { after: afterShot } : {}),
+      }, runTokenFor(config, claim)).catch((error) => log(`#${ticket.id} screenshots not saved: ${error.message}`));
+    }
+
+    const safeText = guard.redact(result.text);
+    return {
+      ok,
+      summary: guard.redact(
+        `${signal.aborted ? `Stopped: ${signal.reason ?? 'cancelled'}.\n\n` : ''}${fellBack}${safeText}${verify}${leakNote}\n\n— ${used} on ${config.nodeId}${turns}${cost}${changed ? '' : ' · no file changes'}${share.why ? `\nPush: ${share.why}` : ''}${previewNote ? `\nSite: ${previewNote}` : ''}\nLocal worktree: ${dir}`,
+      ),
+      branch: changed ? branch : undefined,
+      ...(commit ? { commit } : {}),
+      ...(share.to ? { sharedTo: share.to, ...(share.to === 'origin' ? { sharedRef: shared } : {}) } : {}),
+      diffStat,
+      diff,
+      costUsd: result.costUsd,
+      executor: used,
+      model: result.model,
+      ...(verifyReport ? { verify: verifyReport } : {}),
+      ...session,
+    };
+  } finally {
+    guard.dispose();
+  }
 }
 
 /* ————— carrying work between runs and nodes ————— */

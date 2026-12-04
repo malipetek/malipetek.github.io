@@ -44,7 +44,12 @@ test('a running run of the calling node gets only its project solution credentia
   const body = await res.json() as any;
   assert.deepEqual(body.env, { SHOPIFY_STORE_DOMAIN: 'acme.myshopify.com', SHOPIFY_ADMIN_TOKEN: 'shpat_secret' });
   assert.equal(body.env.AWS_SECRET_ACCESS_KEY, undefined);
+  assert.deepEqual(body.sensitive, ['SHOPIFY_ADMIN_TOKEN']);
   assert.deepEqual(body.integrations.map((i: any) => i.id), ['shopify']);
+  assert.deepEqual(body.integrations[0].fields, [
+    { name: 'SHOPIFY_STORE_DOMAIN', label: 'Store domain', secret: false },
+    { name: 'SHOPIFY_ADMIN_TOKEN', label: 'Admin API access token', secret: true },
+  ]);
   const audit = sql.prepare('SELECT project_id, run_id, node_id, integrations FROM credential_access').all() as any[];
   assert.equal(audit.length, 1);
   assert.deepEqual({ ...audit[0] }, { project_id: 'a', run_id: 1, node_id: 'mac', integrations: '["shopify"]' });
@@ -82,6 +87,7 @@ test('a run deploys with the project owner’s grant, never another user’s', a
   // deploy target beside them, and no reason for its absence.
   assert.equal(body.env.CLOUDFLARE_API_TOKEN, 'cf-owner-token');
   assert.equal(body.env.CLOUDFLARE_ACCOUNT_ID, ACCOUNT);
+  assert.deepEqual(body.sensitive, ['SHOPIFY_ADMIN_TOKEN', 'CLOUDFLARE_API_TOKEN']);
   assert.deepEqual(body.integrations.map((i: any) => i.id), ['shopify', 'cloudflare']);
   assert.equal(body.env.PTECH_DEPLOY_NAME, 'petekkoleji');
   assert.equal(body.cloudflare, undefined);
