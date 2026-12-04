@@ -207,7 +207,7 @@ A single schema keeps the per-request token cost to one tool.
 
 ## Files it writes
 
-Everything lands in `/Users/malipetek/.dsh/projects-manager/`:
+Everything lands in `~/.dsh/projects-manager/`:
 
 | File | Purpose |
 | --- | --- |
@@ -229,8 +229,8 @@ Constants live at the top of each half and some are mirrored:
 
 | Constant | File | Value |
 | --- | --- | --- |
-| `PROJECTS_ROOT` | `index.js` | `/Users/malipetek/Documents/Documents/Projects` |
-| `STATE_DIR` | `index.js` | `/Users/malipetek/.dsh/projects-manager` |
+| `PROJECTS_ROOT` | `index.js` | `~/Documents/Documents/Projects` |
+| `STATE_DIR` | `index.js` | `~/.dsh/projects-manager` |
 | `NEEDS_PATH` | `client.js` | `needs.json` beside the index — change both together |
 | `RESCAN_INTERVAL_MS` | `index.js` | `300000` (5 min) |
 | `HISTORY_DAYS` | `index.js` | `180` |
@@ -248,9 +248,9 @@ The reminder banner's dismissal is browser-local.
 ## Install
 
 ```sh
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" \
-  plugin --profile desktop add \
-  /Users/malipetek/Documents/deepseek-harness/default-workspace/dsh-projects-manager
+git clone https://github.com/malipetek/malipetek.github.io.git
+cd malipetek.github.io
+dsh plugin --profile desktop add "link:$PWD/packages/dsh-projects-manager"
 ```
 
 Enable the Schedule bundle by listing `@deepseek-ai/dsh-experimental-schedule-bundle`

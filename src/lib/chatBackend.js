@@ -243,7 +243,7 @@ export async function sendHandoff({ email, message, summary }) {
 const FACTS = {
   who: 'Muhammet Ali Petek — full-stack dev since 2017, now a one-person contracting service. An agent does the typing; I approve the request and check the result.',
   how: 'You send a request, I approve it, an AI agent builds it in a sealed copy of your project, and I check it before anything ships. You follow it in one thread at /portal.',
-  cost: 'You pay for the time I actually spend, by the second, at $100 an hour, plus what the AI run cost with no markup. A change the agent finishes on its own is a minute or two of my time. You pick how closely I look and can set a budget.',
+  cost: 'You pay for the time I actually spend, by the second, plus what the AI run cost with no markup. A change the agent finishes on its own is a minute or two of my time. You pick how closely I look and can set a budget.',
   aiCode: 'Yes. An agent does the typing. I approve every request before it starts and check the result before it ships; you choose how closely. That is the point, not the fine print.',
   serverless: 'What I build runs serverless. No server to patch or resize, and a traffic spike is not a migration project.',
   stack: 'Serverless-first, simple and cheap tools, whatever the project already uses. Years of Shopify and Node before that; the work record has the details.',

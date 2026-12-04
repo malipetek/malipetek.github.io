@@ -837,7 +837,7 @@
   "board.zoomIn": "Zoom in",
   "board.zoomOut": "Zoom out",
   "board.reset": "Reset the view",
-  "offer.define": "Vibe contracting: you describe the change in plain words, an AI agent builds it, and a developer who answers for the result signs off before it ships. Billed by the minute, not by the project.",
+  "offer.define": "Vibe contracting: you describe the change in plain words, an AI agent builds it, and a developer who answers for the result signs off before it ships. Billed by the second, not by the project.",
   "offer.contrast": "Vibe coding is you and an AI. Vibe contracting is an AI and a developer who signs for its work.",
   "offer.byo": "Already pay for ChatGPT or Claude? Connect it to your account and it can make the change itself, on a preview. I review it, and you pay only for my review minutes.",
   "card.refresh": "Refresh",

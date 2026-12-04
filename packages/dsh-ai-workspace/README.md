@@ -222,7 +222,7 @@ need.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `projectsRoot` | `/Users/malipetek/Documents/Documents/Projects` | Folder scanned one level deep for project configs. |
+| `projectsRoot` | `~/Documents/Documents/Projects` | Folder scanned one level deep for project configs. |
 | `projects` | `[]` | Extra absolute project roots outside `projectsRoot`. |
 | `autoDiscover` | `true` | Scan `projectsRoot` at all. |
 | `autoStart` | `false` | Start the processes when the plugin mounts. |
@@ -242,7 +242,7 @@ you trust the discovered configs.
 - id: ai-workspace
   name: '@malipetek/dsh-ai-workspace'
   config:
-    projectsRoot: /Users/malipetek/Documents/Documents/Projects
+    projectsRoot: ~/Documents/Documents/Projects
     projects: []
     autoStart: true
     flushMs: 1000
@@ -330,8 +330,9 @@ server to find out what happened.
 ## Install
 
 ```sh
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" \
-  plugin --profile desktop add /Users/malipetek/Documents/deepseek-harness/default-workspace/dsh-ai-workspace
+git clone https://github.com/malipetek/malipetek.github.io.git
+cd malipetek.github.io
+dsh plugin --profile desktop add "link:$PWD/packages/dsh-ai-workspace"
 ```
 
 **Restart the app** after changing either half. The profile composes configuration

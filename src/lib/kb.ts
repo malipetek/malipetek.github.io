@@ -215,3 +215,15 @@ export function fmtDate(value: string): string {
   if (Number.isNaN(date.getTime())) return value;
   return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 }
+
+/** A KB timestamp as ms UTC — null when the column is empty or malformed.
+ *  D1 hands back "YYYY-MM-DD HH:MM:SS" in UTC; ISO strings are left alone. */
+export function kbDate(value: string | null | undefined): number | null {
+  const raw = (value ?? '').trim();
+  if (!raw) return null;
+  let iso = raw.includes(' ') ? raw.replace(' ', 'T') : raw;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) iso = `${iso}T00:00:00Z`;
+  else if (!/(?:Z|[+-]\d{2}:?\d{2})$/.test(iso)) iso = `${iso}Z`;
+  const at = new Date(iso).getTime();
+  return Number.isNaN(at) ? null : at;
+}

@@ -5,23 +5,23 @@ date: 2023-03-10
 summary: "VGA display config kept resetting on every reboot. X11 conf sections made it persist."
 ---
 
-I was having this aanoying issue after moving to xfce from cinnamon, in which I had to adjust display everytime I reboot.
+I was having this annoying issue after moving to XFCE from Cinnamon, in which I had to adjust the display every time I rebooted.
 
-I had similar issue on cinnamon as well actually, I solved that one with a bash script using `xrandr` but later after I upgraded to linux mint 20, script was not necessary actually.
+I had a similar issue on Cinnamon as well actually, I solved that one with a bash script using `xrandr` but later after I upgraded to Linux Mint 20, the script was not necessary.
 
-However after moving to XFCE that script also started throwing errors and was not effective.
+However, after moving to XFCE that script also started throwing errors and was not effective.
 
-While searching on the internet about the issue I came across this X11 conf setups.
+While searching on the internet about the issue I came across these X11 conf setups.
 
 [X11 Conf Docs](https://www.x.org/releases/current/doc/man/man5/xorg.conf.5.xhtml#heading12)
 
-[Question Which led me to it](https://superuser.com/questions/438699/adding-dual-monitor-settings-to-xorg-conf-d)
+[Question which led me to it](https://superuser.com/questions/438699/adding-dual-monitor-settings-to-xorg-conf-d)
 
-It is basically you can add some settings inside files like this `/etc/X11/xorg.conf.d/xxx.conf`
+Basically, you can add some settings inside files like this `/etc/X11/xorg.conf.d/xxx.conf`
 
-I saw somewhere they were adding `40-DVI.conf`, I decided to go with `40-vga-monitor.conf` with not much confidence actually. I guess file name is not important as long as you add correct section syntax inside.
+I saw somewhere they were adding `40-DVI.conf`, I decided to go with `40-vga-monitor.conf` with not much confidence actually. I guess file name is not important as long as you add the correct section syntax inside.
 
-For my case the display I wanted to keep at a setup was called `VGA1` sometimes it is called `VGA-1` you can look that up from running this command
+For my case the display I wanted to keep in a setup was called `VGA1` sometimes it is called `VGA-1` you can look that up by running this command
 ```bash
 xrandr
 ```
@@ -57,7 +57,7 @@ VGA1 connected 1368x768+1368+0 (normal left inverted right x axis y axis) 0mm x 
 VIRTUAL1 disconnected (normal left inverted right x axis y axis)
 ```
 
-So following docs I added this lines to `40-vga-monitor.conf` I created at the `/etc/X11/xorg.conf.d/` directory:
+So, following the docs, I added these lines to `40-vga-monitor.conf` I created at the `/etc/X11/xorg.conf.d/` directory:
 
 ```bash
 Section "Monitor"
@@ -68,11 +68,11 @@ Section "Monitor"
 EndSection
 ```
 
-If you dont know your Modeline you can run 
+If you don't know your Modeline you can run 
 ```bash
 cvt 1366 768
 ```
 
-Copy modeline line and remove `hsync` and `vsync`.
+Copy the modeline line and remove `hsync` and `vsync`.
 
-You can reach me if you have similar setup and stuck on minor details.
+You can reach me if you have a similar setup and are stuck on minor details.

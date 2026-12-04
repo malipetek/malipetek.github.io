@@ -1,6 +1,6 @@
 ---
 import Base from '../../layouts/Base.astro';
-import { getPlugin, renderReadme } from '../../lib/plugins';
+import { getPlugin, pluginRelease, renderReadme } from '../../lib/plugins';
 
 // Live npm numbers, so this page must not be baked at build time.
 export const prerender = false;
@@ -13,21 +13,13 @@ if (!plugin) {
 
 const body = plugin ? renderReadme(plugin.readme, plugin.slug) : '';
 
-const stateWord = plugin
-  ? plugin.npm.published
-    ? 'published'
-    : plugin.npm.checked
-      ? 'unpublished'
-      : 'registry unreachable'
-  : '';
+const release = plugin
+  ? pluginRelease(plugin)
+  : { published: false, label: null, version: null };
 
-const stateTone = plugin ? (plugin.npm.published ? 'on' : plugin.npm.checked ? 'off' : 'unknown') : 'off';
-
-const version = plugin
-  ? plugin.npm.published
-    ? (plugin.npm.version ?? '—')
-    : '—'
-  : '—';
+const stateWord = release.label ?? 'published';
+const stateTone = release.published ? 'on' : 'off';
+const version = release.version;
 ---
 
 {
@@ -63,12 +55,19 @@ const version = plugin
           <h1 class="plugin-title">{plugin.title}</h1>
           <p class="plugin-pkg">{plugin.name}</p>
           <p class="plugin-meta">
-            <span>{version}</span>
+            {version && <span>v{version}</span>}
             <span>{plugin.npm.license ?? 'MIT'}</span>
             <span class:list={['plugin-state', `plugin-state--${stateTone}`]}>{stateWord}</span>
-            <a href={plugin.npmUrl}>npm</a>
+            {plugin.npm.published && <a href={plugin.npmUrl}>npm</a>}
             <a href={plugin.repoUrl}>source</a>
           </p>
+          {!release.published && (
+            <p class="plugin-actions">
+              <a class="plugin-primary" href={plugin.repoUrl}>
+                Read the source
+              </a>
+            </p>
+          )}
           <button
             class="plugin-copy"
             type="button"
@@ -88,8 +87,8 @@ const version = plugin
         {!plugin.npm.published && (
           <p class="plugin-note">
             {plugin.npm.checked
-              ? 'Not on npm yet. The name is reserved for the first release, so this command will work once it is.'
-              : 'The npm registry could not be reached, so the numbers are missing rather than zero.'}
+              ? 'Not on npm yet. The install command uses a clone of this repository.'
+              : 'The npm registry could not be reached. The install command uses a clone of this repository.'}
           </p>
         )}
 
@@ -176,7 +175,6 @@ const version = plugin
     font-size: 11px;
     font-weight: 500;
     letter-spacing: 0.14em;
-    text-transform: uppercase;
     color: var(--ink-soft);
   }
 
@@ -200,6 +198,28 @@ const version = plugin
 
   .plugin-state--unknown::before {
     background: var(--orange);
+  }
+
+  .plugin-actions {
+    margin: 1.2rem 0 0;
+  }
+
+  .plugin-primary {
+    display: inline-block;
+    padding: 0.55rem 0.85rem;
+    border: 1px solid var(--ink);
+    background: var(--ink);
+    color: var(--paper);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    text-decoration: none;
+  }
+
+  .plugin-primary:hover {
+    background: var(--paper);
+    color: var(--ink);
   }
 
   .plugin-copy {
@@ -271,6 +291,7 @@ const version = plugin
 
   .plugin-back a:focus-visible,
   .plugin-meta a:focus-visible,
+  .plugin-primary:focus-visible,
   .plugin-copy:focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: 3px;

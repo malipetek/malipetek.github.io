@@ -1,0 +1,193 @@
+/* ————————————————————————————————————————————————
+   THE RIVER, AS A GIT GRAPH — five branch inks, one trunk.
+
+   Lane colours are shared by the homepage's git-graph river and every index
+   page's track strip, so a branch reads in the same ink wherever it appears.
+   They are vivid and saturated — the way GitKraken and Fork paint lanes —
+   pulled just enough toward readable so a thin 2.5px line and a white pill
+   label both hold. Plugins keeps the signal orange, the one accent the
+   covers already spend everywhere; the trunk runs slate, close to ink but
+   clearly not a branch.
+   ———————————————————————————————————————————————— */
+
+:root {
+  --lane-plugins: #f4571e;
+  --lane-kb: #0da08d;
+  --lane-clients: #7c5ce8;
+  --lane-products: #35a35c;
+  --lane-writing: #2f7ade;
+  --trunk: #6a7180;
+}
+
+:root[data-theme='dark'] {
+  --lane-plugins: #ff7a45;
+  --lane-kb: #2fd2ba;
+  --lane-clients: #a68bff;
+  --lane-products: #55c878;
+  --lane-writing: #6aa4ff;
+  --trunk: #a2aabb;
+}
+
+/* ————— the lane kicker: a page's track named in its ink ————— */
+
+/* An index page marks its own lane by setting --lane on its section head
+   (style="--lane:var(--lane-kb)"); the kicker sets in that ink and gains a
+   small dot, like the commit marker it is. The ink is pulled toward the
+   site's ink — a 11px label needs the contrast more than the pure hue. */
+.lane-head .sect-kicker {
+  color: color-mix(in srgb, var(--lane) 72%, var(--ink));
+}
+
+.lane-head .sect-kicker::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 0.55rem;
+  vertical-align: 0.06em;
+  border-radius: 50%;
+  background: var(--lane);
+}
+
+/* ————— the track strip: this lane's branch over time, as a head graphic ————— */
+
+/* A thin cut of the graph: the track's own axis (first item → now) rendered
+   from src/lib/river.ts's buildStrip. The chart takes the whole row — it is
+   the point of the block — and the caption sits under it as a rounded pill,
+   like a branch tag. Decorative-but-real: the caption carries the same facts
+   as text, so the SVG itself stays out of the accessibility tree. */
+.track-strip {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.4rem;
+  margin: 0 0 clamp(1.8rem, 4vw, 2.6rem);
+  padding-top: clamp(0.9rem, 2vw, 1.3rem);
+  border-bottom: 1px solid var(--rule);
+}
+
+.track-strip-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  color: var(--ink);
+}
+
+/* Career spans behind the line. Overlaps stack, so the years with several
+   chapters running at once read darker — that is the story of the strip. */
+.ts-span {
+  fill: color-mix(in srgb, var(--ink) 6%, transparent);
+  stroke: var(--rule-strong);
+  stroke-width: 0.8;
+  rx: 3;
+}
+
+.ts-span--own {
+  fill: color-mix(in srgb, var(--lane-plugins) 6%, transparent);
+}
+
+/* The little hook the branch enters on — it came off a trunk somewhere
+   left of the frame. */
+.ts-hook {
+  fill: none;
+  stroke: color-mix(in srgb, var(--lane) 55%, transparent);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+/* The branch itself: one clean line in the lane's ink. */
+.ts-branch {
+  fill: none;
+  stroke: var(--lane);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+}
+
+/* Client work never stops: the branch runs dashed, as on the graph. */
+.ts-branch--clients {
+  stroke-dasharray: 5 7;
+}
+
+.ts-tick {
+  stroke: var(--rule);
+  stroke-width: 1;
+  stroke-dasharray: 2 4;
+}
+
+.ts-yr {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  fill: var(--ink-faint);
+}
+
+.ts-now {
+  stroke: var(--orange);
+  stroke-width: 1.5;
+  stroke-dasharray: 1 4;
+}
+
+/* Commits: rings in the lane's ink, paper at the centre; the newest is
+   filled — the branch's HEAD. A merged dot says its count in a little pill
+   of ink-free type beside it. */
+.ts-dot {
+  fill: var(--bone);
+  stroke: var(--lane);
+  stroke-width: 2;
+  transition: r calc(200ms * var(--vt-slow, 1)) var(--ease);
+}
+
+.ts-dot--head {
+  fill: var(--lane);
+}
+
+a:hover .ts-dot,
+a:focus-visible .ts-dot {
+  r: 4.6;
+}
+
+a:focus-visible {
+  outline: none;
+}
+
+.ts-n {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  fill: var(--lane);
+}
+
+/* The tip: the branch ends in a small orange bead — now is always the
+   right-hand edge. */
+.ts-bead {
+  fill: var(--orange);
+}
+
+/* The caption: the same facts the strip draws, said in words, set in a
+   rounded pill like a branch tag at the right edge. */
+.track-strip-cap {
+  justify-self: end;
+  margin: 0;
+  padding: 0.3rem 0.8rem;
+  border: 1px solid var(--rule-strong);
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.55;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-soft);
+  max-width: 72ch;
+}
+
+@media (max-width: 640px) {
+  .track-strip-cap {
+    justify-self: start;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ts-dot {
+    transition: none;
+  }
+}

@@ -1,23 +1,43 @@
 ---
 import Base from '../../layouts/Base.astro';
-import { getPlugins } from '../../lib/plugins';
+import TrackStrip from '../../components/TrackStrip.astro';
+import { getPlugins, PLUGIN_BORN, pluginRelease } from '../../lib/plugins';
+import { coverSvg } from '../../lib/covers';
+import '../../styles/covers.css';
+import { LANES, type RiverItem } from '../../lib/river';
+import { kbDate } from '../../lib/kb';
 
 // Prerender is off: the npm numbers are fetched per request and cached at the
 // edge, so a release shows up here without a redeploy.
 export const prerender = false;
 
 const plugins = await getPlugins();
+const cards = plugins.map((plugin) => ({ plugin, release: pluginRelease(plugin) }));
 
-/** The registry's verdict, with the existing published/checked logic intact. */
-function stateWord(p: (typeof plugins)[number]) {
-  if (p.npm.published) return 'published';
-  return p.npm.checked ? 'unpublished' : 'registry unreachable';
-}
-
-function stateTone(p: (typeof plugins)[number]) {
-  if (p.npm.published) return 'on';
-  return p.npm.checked ? 'off' : 'unknown';
-}
+/* This track's marks on the strip: a package appears the day it first
+   landed in the repo (PLUGIN_BORN). Undated packages stay on the shelf
+   below — the strip never invents a date. */
+const stripItems: RiverItem[] = plugins.flatMap((p) => {
+  const at = kbDate(PLUGIN_BORN[p.slug] ?? null);
+  if (!at) return [];
+  return [
+    {
+      id: `plugin-${p.slug}`,
+      lane: 'plugins',
+      at,
+      title: p.title,
+      href: `/plugins/${p.slug}`,
+      kind: 'plugin',
+      blurb: '',
+      iso: new Date(at).toLocaleDateString('en-GB', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+        timeZone: 'UTC',
+      }),
+    },
+  ];
+});
 ---
 
 <Base
@@ -26,36 +46,46 @@ function stateTone(p: (typeof plugins)[number]) {
   description="Plugins for DeepSeek Harness: a projects panel, momentum tracking, managed dev processes, and action cards."
   current="/plugins"
 >
-  <header class="sect-head plugin-pagehead">
+  <header class="sect-head plugin-pagehead lane-head" style="--lane:var(--lane-plugins)">
     <p class="sect-kicker">01 / Harness plugins</p>
     <h1 class="sect-title">DeepSeek Harness plugins</h1>
     <p class="sect-note">
-      Packages I built for my own DeepSeek Harness and kept: install one by name and the harness
-      wires up both halves.
+      Packages I built for my own DeepSeek Harness and kept. Published ones install by name.
+      Previews install from source.
     </p>
   </header>
 
-  <ol class="plugin-rows">
+  <TrackStrip lane={LANES.find((l) => l.id === 'plugins')!} items={stripItems} unit="packages" />
+
+  <ol class="plugin-grid">
     {
-      plugins.map((p) => (
-        <li class="plugin-row">
-          <div class="plugin-row-main">
-            <h2 class="plugin-row-name">
+      cards.map(({ plugin: p, release }) => (
+        <li class="pcard cover">
+          <a class="pcard-art" href={`/plugins/${p.slug}`} tabindex="-1" aria-hidden="true">
+            <span
+              class="cover-art"
+              set:html={coverSvg({ kind: 'plugin', seed: p.slug, version: release.version ?? undefined })}
+            />
+          </a>
+          <div class="cover-cap pcard-cap">
+            <p class="cover-meta">
+              {release.version ? `v${release.version} · ` : ''}
+              <span class:list={['plugin-state', release.published ? 'plugin-state--on' : 'plugin-state--off']}>
+                {release.label ?? 'published'}
+              </span>
+            </p>
+            <h2 class="cover-title pcard-name">
               <a class="plugin-name" href={`/plugins/${p.slug}`}>
-                {p.name}
+                {p.title}
               </a>
             </h2>
             {p.blurb && <p class="plugin-blurb">{p.blurb}</p>}
-            <p class="plugin-install">
-              <span class="plugin-label">Install</span>
-              <code>{p.install}</code>
-            </p>
-          </div>
-          <div class="plugin-row-meta">
-            <p class="plugin-version">{p.npm.published ? (p.npm.version ?? '—') : '—'}</p>
-            <p class:list={['plugin-state', `plugin-state--${stateTone(p)}`]}>
-              {stateWord(p)}
-            </p>
+            {release.published && (
+              <p class="plugin-install">
+                <span class="plugin-label">Install</span>
+                <code>{p.install}</code>
+              </p>
+            )}
             <button
               class="plugin-copy"
               type="button"
@@ -64,7 +94,7 @@ function stateTone(p: (typeof plugins)[number]) {
               title="A prompt you can hand an agent to install and configure this plugin"
               aria-label={`Copy agent instructions for ${p.name}`}
             >
-              <span aria-hidden="true">copy</span>
+              <span aria-hidden="true">copy agent instructions</span>
             </button>
           </div>
         </li>
@@ -73,8 +103,8 @@ function stateTone(p: (typeof plugins)[number]) {
   </ol>
 
   <p class="plugin-foot">
-    Each package keeps its README on npm, its source at
-    <a href="https://github.com/malipetek/malipetek.github.io/tree/master/packages">github.com/malipetek</a>,
+    Published packages keep their READMEs on npm. Every package keeps its source at
+    <a href="https://github.com/malipetek/malipetek.github.io/tree/master/packages">github.com/malipetek</a>
     and its long-form docs on its own page here.
   </p>
 </Base>
@@ -100,7 +130,7 @@ function stateTone(p: (typeof plugins)[number]) {
     font-weight: 500;
     letter-spacing: 0.14em;
     text-transform: uppercase;
-    color: var(--ink-soft);
+    /* The ink itself comes from river.css: the head names this page's lane. */
   }
 
   .sect-head.plugin-pagehead .sect-title {
@@ -108,10 +138,10 @@ function stateTone(p: (typeof plugins)[number]) {
     max-width: 20ch;
     margin: 0 0 1rem;
     font-family: var(--font-display);
-    font-weight: 600;
-    font-size: clamp(2.6rem, 7.2vw, 6.2rem);
-    line-height: 0.94;
-    letter-spacing: -0.028em;
+    font-weight: 620;
+    font-size: clamp(2rem, 3vw, 2.75rem);
+    line-height: 1.06;
+    letter-spacing: normal;
   }
 
   .sect-head.plugin-pagehead .sect-note {
@@ -126,70 +156,75 @@ function stateTone(p: (typeof plugins)[number]) {
     color: var(--ink-soft);
   }
 
-  /* Rows, not cards: package name, blurb and install on the left; the
-     registry's verdict on the right. */
-  .plugin-rows {
+  /* The shelf as a grid of plates: each package its own tiled cover. */
+  .plugin-grid {
     list-style: none;
     margin: clamp(2rem, 4vw, 3rem) 0 0;
     padding: 0;
-    border-top: 1px solid var(--rule-strong);
-  }
-
-  .plugin-row {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 0.5rem clamp(1.5rem, 4vw, 4rem);
-    padding: 1.25rem 0;
-    border-bottom: 1px solid var(--rule);
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    gap: clamp(1.8rem, 3.4vw, 2.6rem) clamp(1rem, 2.2vw, 1.6rem);
   }
 
-  .plugin-row-main {
+  .pcard {
     min-width: 0;
   }
 
-  .plugin-row-name {
+  /* The art is a second link target for the title's own link; keep it out of
+     the tab order so a keyboard walk hits the card once. */
+  .pcard-art {
+    display: block;
+    text-decoration: none;
+  }
+
+  .pcard-cap {
+    padding-top: 0.7rem;
+  }
+
+  .pcard-name {
     margin: 0;
-    font-family: var(--font-mono);
-    font-size: 14px;
-    font-weight: 500;
-    line-height: 1.4;
-    letter-spacing: 0.02em;
+    font-size: 17px;
   }
 
   .plugin-name {
     color: var(--ink);
     text-decoration: none;
-    border-bottom: 1px solid var(--rule-strong);
-    padding-bottom: 0.1rem;
   }
 
-  .plugin-name:hover {
-    border-bottom-color: var(--ink);
+  .pcard:hover .plugin-name,
+  .plugin-name:focus-visible {
+    text-decoration: underline;
+    text-decoration-color: var(--orange);
+    text-decoration-thickness: 2px;
+    text-underline-offset: 3px;
   }
 
   .plugin-blurb {
-    margin: 0.45rem 0 0;
-    max-width: 66ch;
+    margin: 0.35rem 0 0;
     font-family: var(--font-body);
-    font-size: 16.5px;
-    line-height: 1.5;
+    font-size: 14.5px;
+    line-height: 1.45;
     color: var(--ink-soft);
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
 
   .plugin-install {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
-    gap: 0.4rem 0.6rem;
-    margin: 0.6rem 0 0;
+    gap: 0.25rem 0.5rem;
+    margin: 0.55rem 0 0;
     font-family: var(--font-mono);
-    font-size: 12.5px;
+    font-size: 11.5px;
     letter-spacing: 0.02em;
     color: var(--ink-soft);
   }
 
   .plugin-label {
-    font-size: 11px;
+    font-size: 10px;
     font-weight: 500;
     letter-spacing: 0.14em;
     text-transform: uppercase;
@@ -200,36 +235,8 @@ function stateTone(p: (typeof plugins)[number]) {
     overflow-wrap: anywhere;
   }
 
-  .plugin-row-meta {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    gap: 0.3rem;
-    text-align: right;
-    font-family: var(--font-mono);
-    font-size: 12.5px;
-    letter-spacing: 0.02em;
-  }
-
-  .plugin-version,
   .plugin-state {
-    margin: 0;
-  }
-
-  .plugin-state {
-    font-size: 11px;
-    font-weight: 500;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    color: var(--ink-soft);
-  }
-
-  .plugin-state--on {
-    color: var(--ink);
-  }
-
-  .plugin-state--unknown {
-    color: var(--ink-soft);
+    font-size: 10.5px;
   }
 
   .plugin-state::before {
@@ -237,7 +244,7 @@ function stateTone(p: (typeof plugins)[number]) {
     display: inline-block;
     width: 5px;
     height: 5px;
-    margin-right: 0.4rem;
+    margin-right: 0.35rem;
     vertical-align: 0.1em;
     background: currentColor;
   }
@@ -247,7 +254,8 @@ function stateTone(p: (typeof plugins)[number]) {
   }
 
   .plugin-copy {
-    margin-top: 0.55rem;
+    margin-top: 0.6rem;
+    align-self: flex-start;
     opacity: 0;
     transition: opacity var(--dur) var(--ease);
     padding: 0 0 0.1rem;
@@ -256,15 +264,15 @@ function stateTone(p: (typeof plugins)[number]) {
     background: none;
     color: var(--ink-soft);
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: 10.5px;
     letter-spacing: 0.08em;
     text-transform: uppercase;
     cursor: pointer;
   }
 
-  /* Quiet by default: ten identical calls to action outshout the data.
-     Reachable by keyboard, shown on row hover, always visible on touch. */
-  .plugin-row:hover .plugin-copy,
+  /* Quiet by default: a grid of identical calls to action outshouts the data.
+     Reachable by keyboard, shown on card hover, always visible on touch. */
+  .pcard:hover .plugin-copy,
   .plugin-copy:focus-visible,
   .plugin-copy[data-copied='true'] {
     opacity: 1;
@@ -282,14 +290,8 @@ function stateTone(p: (typeof plugins)[number]) {
     border-bottom-color: var(--ink);
   }
 
-  .plugin-name:focus-visible,
-  .plugin-copy:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: 3px;
-  }
-
   .plugin-foot {
-    margin: clamp(1.5rem, 3vw, 2rem) 0 0;
+    margin: clamp(2rem, 4vw, 2.75rem) 0 0;
     max-width: 68ch;
     font-family: var(--font-body);
     font-size: 15px;
@@ -297,23 +299,9 @@ function stateTone(p: (typeof plugins)[number]) {
     color: var(--ink-soft);
   }
 
-  @media (max-width: 46rem) {
-    .plugin-row {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 0.9rem;
-    }
-
-    .plugin-row-meta {
-      flex-direction: row;
-      flex-wrap: wrap;
-      align-items: baseline;
-      justify-content: flex-start;
-      gap: 0.4rem 1rem;
-      text-align: left;
-    }
-
+  @media (prefers-reduced-motion: reduce) {
     .plugin-copy {
-      margin-top: 0;
+      transition: none;
     }
   }
 </style>

@@ -30,7 +30,7 @@ Rather than swap the app's picker (which would replace the macOS folder chooser
 with the in-app dialog app-wide), the Host half builds the list itself:
 
 1. `index.js` scans the folder with Node, writes one JSON line per project to
-   `/Users/malipetek/.dsh/projects-panel/index.jsonl`, and keeps it fresh from a
+   `~/.dsh/projects-panel/index.jsonl`, and keeps it fresh from a
    folder watch plus a five-minute re-scan.
 2. `client.js` reads that file through the existing session-scoped file Remote
    (`remote.workspaceFiles.read`) and renders it.
@@ -44,8 +44,8 @@ Constants live at the top of each file and some are mirrored in both:
 
 | Constant | File | Value |
 | --- | --- | --- |
-| `PROJECTS_ROOT` | both | `/Users/malipetek/Documents/Documents/Projects` |
-| `INDEX_PATH` | `index.js` | `/Users/malipetek/.dsh/projects-panel/index.jsonl` |
+| `PROJECTS_ROOT` | both | `~/Documents/Documents/Projects` |
+| `INDEX_PATH` | `index.js` | `~/.dsh/projects-panel/index.jsonl` |
 | `INDEX_PATH` | `client.js` | same absolute literal — change both together |
 | `RESCAN_INTERVAL_MS` | `index.js` | `300000` (5 min) |
 | `STALE_DAYS` | `client.js` | `90` |
@@ -61,8 +61,9 @@ per-browser and survive reloads. Nothing is written into the projects folder.
 ## Install
 
 ```sh
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" \
-  plugin --profile desktop add /Users/malipetek/Documents/deepseek-harness/default-workspace/dsh-projects-panel
+git clone https://github.com/malipetek/malipetek.github.io.git
+cd malipetek.github.io
+dsh plugin --profile desktop add "link:$PWD/packages/dsh-projects-panel"
 ```
 
 Then select the Projects row in the sidebar. **Restart the app** after changing

@@ -1,6 +1,9 @@
 ---
 import Base from '../../layouts/Base.astro';
+import Cover from '../../components/Cover.astro';
+import TrackStrip from '../../components/TrackStrip.astro';
 import { getCollection } from 'astro:content';
+import { LANES, type RiverItem } from '../../lib/river';
 
 // The editor's `order` first, then the year.
 const projects = (await getCollection('projects')).sort(
@@ -20,6 +23,24 @@ const STATUS = {
   archived: 'Archived',
   wip: 'Work in progress',
 };
+
+/* This track's marks on the strip: a year is the only date a project
+   carries, so each product sits at midsummer of its year. */
+const stripItems: RiverItem[] = projects.flatMap((p) => {
+  if (!p.data.year) return [];
+  return [
+    {
+      id: `project-${p.id}`,
+      lane: 'products',
+      at: Date.UTC(p.data.year, 5, 15),
+      title: p.data.title,
+      href: `/projects/${p.id}`,
+      kind: `${KIND[p.data.kind] ?? p.data.kind} · ${STATUS[p.data.status]}`,
+      blurb: p.data.tagline ?? '',
+      iso: String(p.data.year),
+    },
+  ];
+});
 ---
 
 <Base
@@ -28,38 +49,47 @@ const STATUS = {
   description="Apps, games and tools built over the years: what they are, what state they are in, and where to use them."
   current="/projects"
 >
-  <header class="sect-head">
+  <header class="sect-head lane-head" style="--lane:var(--lane-products)">
     <p class="sect-kicker">04 / Products</p>
     <h1 class="sect-title page-title">Products</h1>
     <p class="sect-note">Apps, games and tools I made and still run.</p>
   </header>
 
+  <TrackStrip lane={LANES.find((l) => l.id === 'products')!} items={stripItems} unit="products" />
+
   {
     projects.length > 0 ? (
-      <ol class="project-rows">
+      <ol class="proj-grid">
         {projects.map((p) => (
-          <li class="project-row">
-            <div class="project-row-main">
-              <a class="project-row-title" href={`/projects/${p.id}`}>
-                {p.data.title}
-              </a>
-              {p.data.tagline && (
-                <p class="project-row-tagline">{p.data.tagline}</p>
+          <li class="proj-card cover">
+            <a class="proj-art" href={`/projects/${p.id}`} tabindex="-1" aria-hidden="true">
+              <Cover kind="project" seed={p.id} sub={p.data.kind} />
+            </a>
+            <div class="cover-cap proj-cap">
+              <p class="cover-meta">
+                {KIND[p.data.kind]} ·{' '}
+                <span class="proj-status" data-status={p.data.status}>
+                  {STATUS[p.data.status]}
+                </span>
+                {p.data.year ? ` · ${p.data.year}` : ''}
+              </p>
+              <h2 class="cover-title proj-name">
+                <a class="box-title" href={`/projects/${p.id}`}>
+                  {p.data.title}
+                </a>
+              </h2>
+              {p.data.tagline && <p class="proj-tagline">{p.data.tagline}</p>}
+              {p.data.links.length > 0 && (
+                <p class="proj-links">
+                  {p.data.links.map((l) => (
+                    <a href={l.url}>
+                      {l.label}
+                      <span aria-hidden="true"> ↗</span>
+                    </a>
+                  ))}
+                </p>
               )}
             </div>
-            <p class="project-row-kind">{KIND[p.data.kind]}</p>
-            <p class="project-row-status" data-status={p.data.status}>
-              {STATUS[p.data.status]}
-            </p>
-            <p class="project-row-year">{p.data.year ?? ''}</p>
-            <p class="project-row-links">
-              {p.data.links.map((l) => (
-                <a href={l.url}>
-                  {l.label}
-                  <span aria-hidden="true"> ↗</span>
-                </a>
-              ))}
-            </p>
           </li>
         ))}
       </ol>
@@ -71,122 +101,91 @@ const STATUS = {
 
 <style>
   .page-title {
-    font-size: clamp(2.6rem, 7.2vw, 6.2rem);
-    line-height: 0.94;
-    letter-spacing: -0.028em;
+    font-weight: 620;
+    font-size: clamp(2rem, 3vw, 2.75rem);
+    line-height: 1.06;
+    letter-spacing: normal;
   }
 
-  .project-rows {
+  /* Three products, three big plates — the bolder covers of the run. */
+  .proj-grid {
     list-style: none;
-    margin: 0;
+    margin: clamp(2rem, 4vw, 3rem) 0 0;
     padding: 0;
-    border-bottom: 1px solid var(--rule);
-  }
-
-  .project-row {
-    --row-pad: clamp(0.4rem, 1.2vw, 0.8rem);
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 7.5rem 8rem 4.5rem 5.5rem;
-    align-items: baseline;
-    gap: 0.35rem clamp(0.9rem, 2.6vw, 2rem);
-    padding: 1.15rem var(--row-pad);
-    margin-inline: calc(-1 * var(--row-pad));
-    border-top: 1px solid var(--rule);
-    transition: background var(--dur) var(--ease);
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: clamp(1.8rem, 3.4vw, 2.6rem) clamp(1rem, 2.2vw, 1.6rem);
   }
 
-  /* The section head's rule is the list's top rule; a second one would double it. */
-  .project-rows > li:first-child .project-row {
-    border-top: 0;
-  }
-
-  .project-row-main {
-    display: grid;
-    gap: 0.25rem;
+  .proj-card {
     min-width: 0;
   }
 
-  .project-row-title {
-    font-family: var(--font-body);
-    font-size: 20px;
+  .proj-art {
+    display: block;
+    text-decoration: none;
+  }
+
+  .proj-cap {
+    padding-top: 0.75rem;
+  }
+
+  .proj-name {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: clamp(1.3rem, 2vw, 1.55rem);
     font-weight: 600;
-    line-height: 1.25;
-    letter-spacing: -0.01em;
+    line-height: 1.1;
+    letter-spacing: -0.018em;
+  }
+
+  .box-title {
     color: var(--ink);
     text-decoration: none;
   }
 
-  .project-row-title:hover {
+  .proj-card:hover .box-title,
+  .box-title:focus-visible {
     text-decoration: underline;
     text-decoration-color: var(--orange);
     text-decoration-thickness: 2px;
     text-underline-offset: 4px;
   }
 
-  .project-row-tagline {
-    margin: 0;
+  .proj-tagline {
+    margin: 0.3rem 0 0;
     font-family: var(--font-body);
     font-size: 15px;
     line-height: 1.5;
     color: var(--ink-soft);
-    max-width: 68ch;
+    max-width: 52ch;
   }
 
-  .project-row-kind,
-  .project-row-year,
-  .project-row-status,
-  .project-row-links {
-    margin: 0;
-    font-family: var(--font-mono);
-    line-height: 1.4;
-  }
-
-  .project-row-kind {
-    font-size: 12px;
-    letter-spacing: 0.02em;
-    color: var(--ink-soft);
-  }
-
-  .project-row-status {
-    font-size: 11px;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-    color: var(--ink-soft);
-    white-space: nowrap;
-  }
-
-  .project-row-status[data-status='live'] {
+  .proj-status[data-status='live'] {
     color: var(--ink);
   }
 
-  .project-row-status[data-status='live']::before {
+  .proj-status[data-status='live']::before {
     content: '';
     display: inline-block;
     width: 5px;
     height: 5px;
-    margin-right: 0.45rem;
+    margin-right: 0.4rem;
     vertical-align: 0.15em;
     background: var(--orange);
   }
 
-  .project-row-year {
-    font-size: 12.5px;
-    font-variant-numeric: tabular-nums;
-    color: var(--ink-soft);
-    text-align: right;
-  }
-
-  .project-row-links {
+  .proj-links {
     display: flex;
     flex-wrap: wrap;
     gap: 0.2rem 0.9rem;
-    justify-content: flex-end;
+    margin: 0.55rem 0 0;
+    font-family: var(--font-mono);
     font-size: 11.5px;
     letter-spacing: 0.02em;
-    white-space: nowrap;
   }
 
-  .project-row-links a {
+  .proj-links a {
     color: var(--ink);
     text-decoration: none;
     border-bottom: 1px solid var(--rule-strong);
@@ -194,44 +193,12 @@ const STATUS = {
     transition: border-color var(--dur) var(--ease);
   }
 
-  .project-row-links a:hover {
+  .proj-links a:hover {
     border-bottom-color: var(--orange);
   }
 
-  .project-row:hover {
-    background: var(--paper);
-  }
-
-  /* Narrow: the metadata becomes one wrapped line under the title instead of
-     columns that cannot line up on a phone. */
-  @media (max-width: 760px) {
-    .project-row {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: baseline;
-      gap: 0.35rem 0.9rem;
-    }
-
-    .project-row-main {
-      flex: 1 1 100%;
-    }
-
-    .project-row-year {
-      text-align: left;
-    }
-
-    .project-row-links {
-      margin-left: auto;
-    }
-
-    .project-row-title {
-      font-size: 19px;
-    }
-  }
-
   @media (prefers-reduced-motion: reduce) {
-    .project-row,
-    .project-row-links a {
+    .proj-links a {
       transition: none;
     }
   }

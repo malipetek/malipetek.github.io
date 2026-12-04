@@ -6,9 +6,9 @@ summary: "Props spreading in Svelte destroys and recreates elements at hydration
 ---
 
 ## Preface
-I am writing a Shopify theme using [liquivelte](https://liquivelte.js.org) which is in essence liquid rendered html being hydrated with svelte.
+I am writing a Shopify theme using [liquivelte](https://liquivelte.js.org) which is, in essence, Liquid-rendered HTML being hydrated with Svelte.
 
-I have added support for the [image_tag filter](https://shopify.dev/docs/api/liquid/filters/image_tag) which outputs a `img` tag so it is not a input output case for svelte side. Normally how I handle liquid filter conterpart on svelte side is like this. Let's say there is a image_url filter 
+I have added support for the [image_tag filter](https://shopify.dev/docs/api/liquid/filters/image_tag) which outputs an `img` tag so it is not an input-output case for the Svelte side. Normally how I handle Liquid filter counterparts on the Svelte side is like this. Let's say there is an image_url filter 
 ```liquivelte
 <img src="{{- somevalue | image_url: width: 300 -}}" >
 ```
@@ -17,8 +17,8 @@ liquivelte converts it to
 <img src="{ liquid.image_url(somevalue, {width: 300}) }">
 ```
 
-This is fine for input output case scenarios. However `image_tag` is different. One might say this is a more complex filter. Then I moved forward with adding an exception for `image_tag` and it became like this.
-Lets say we have a image tag expression:
+This is fine for input-output cases. However `image_tag` is different. One might say this is a more complex filter. Then I moved forward with adding an exception for `image_tag` and it became like this.
+Let's say we have an image tag expression:
 ```liquivelte
 <div class="image-container">
   {{- product.images[0] | image_url: width: 300 | image_tag }}
@@ -31,30 +31,30 @@ It would output
 </div>
 ```
 
-I thought why not, lets add `image_tag` filter as a utility function and spread props that come out of it. I did not see what was coming.
+I thought why not, let's add `image_tag` filter as a utility function and spread props that come out of it. I did not see what was coming.
 
 ## The Problem
-I realized images are loading correctly, however there was a flashing. Images would reload. This is a no no, this means large layout shifts, this means bad UX. But what was wrong, I checked network panel for single image and it was loading exactly same image 2 times. Here is I am comparing 2 urls thinking it got to be different.
-![image url comparison](/link-comparison.jpg)
+I realized images are loading correctly, however there was flashing. Images would reload. This is a no-no, this means large layout shifts, this means bad UX. But what was wrong, I checked the network panel for a single image and it was loading exactly the same image twice. Here I am comparing 2 URLs thinking they had to be different.
+![image URL comparison](/link-comparison.jpg)
 
-I went to svelte issues and spent some time on this [better hydration issue](https://github.com/sveltejs/svelte/issues/4308) but I was thinking "this is about iframes and stuff, images are so essential for web it would be much more fuss it this was happening on images all the time". Then I went back to trustworthy devtools to find my way around. Started debugging and added a `debugger;` statement at the end of image statement as an inline script. That would stop html parsing at that point so I know at that point initial image is there. At this point I went to "elements" panel and added (DOM breakpoints)[https://developer.chrome.com/docs/devtools/javascript/breakpoints/#dom] to the element itself to find out which function is replacing or modifying the element.
-![ss of adding dom breakpoints](/debugger.jpg)
+I went to Svelte issues and spent some time on this [better hydration issue](https://github.com/sveltejs/svelte/issues/4308) but I was thinking "this is about iframes and stuff, images are so essential for the web it would be much more fuss if this was happening on images all the time". Then I went back to trustworthy DevTools to find my way around. Started debugging and added a `debugger;` statement at the end of the image statement as an inline script. That would stop HTML parsing at that point so I know at that point the initial image is there. At this point I went to "Elements" panel and added [DOM breakpoints](https://developer.chrome.com/docs/devtools/javascript/breakpoints/#dom) to the element itself to find out which function is replacing or modifying the element.
+![Screenshot of adding DOM breakpoints](/debugger.jpg)
 
-Indeed I found the function who replaces the node and adds a new one. It is a core svelte function called `claim_element_base`.
+Indeed I found the function that replaces the node and adds a new one. It is a core Svelte function called `claim_element_base`.
 ![function with name claim_element_base](/attributes.jpg) 
 
-This function is checking if existing element has attributes of the svelte counterpart of that element. If it does not have an attribute it mark it for removal. 
+This function is checking if the existing element has the attributes of the Svelte counterpart of that element. If it does not have an attribute it marks it for removal. 
 
-This is what gpt has to say about it:
-![gpts word on the function](/gpt_exp.jpg)
+This is what GPT has to say about it:
+![GPT's word on the function](/gpt_exp.jpg)
 
 ## Conclusion
-At the end of the day answer to question of this article is; if you use props spreading in svelte, your elements will get destroyed and re-created when hydrating. I now converted the conversion logic to use attributes one by one and it works like a charm.
+At the end of the day, the answer to this article's question is: if you use props spreading in Svelte, your elements will get destroyed and re-created when hydrating. I now converted the conversion logic to use attributes one by one and it works like a charm.
 
-When there is a expression in liquid side with image tag I convert it to 
+When there is an expression on the Liquid side with an image tag I convert it to 
 ```svelte
 <div>
-  <img src="{liquid.image_url(product.images[0], {width: 300}), {} ) }" srcset="..." alt="..." />
+  <img src="{liquid.image_url(product.images[0], {width: 300})}" srcset="..." alt="..." />
 </div>
 ```
 
@@ -66,14 +66,14 @@ instead of prop spreading like this:
 ```
 
 ## Outro
-I am not someone with obsession to address layout shift issues. Layout shifts are unacceptable in todays more and more competitive web development industry. They are the one of best known UX spoilers and we should eliminate them at whichever cost I believe.
+I am not someone with an obsession to address layout shift issues. Layout shifts are unacceptable in today's more and more competitive web development industry. They are one of the best known UX spoilers and we should eliminate them at whatever cost I believe.
 
-Doing so it more and more easy nowadays. With the death of IE and browser vendors adopting improvements faster than ever, you should at least ship code with [`aspect-ratio` css property](https://developer.mozilla.org/en-US/docs/Web/CSS/aspect-ratio) to ensure thing do not jump around when page is loading or styles are applying consecutively.
+Doing so is easier and easier nowadays. With the death of IE and browser vendors adopting improvements faster than ever, you should at least ship code with [`aspect-ratio` CSS property](https://developer.mozilla.org/en-US/docs/Web/CSS/aspect-ratio) to ensure things do not jump around when the page is loading or styles are applied consecutively.
 
 ### Related Topics
 If you care I would suggest learning these concepts for a performance competitive or UX acceptable web page.
 - [Critical CSS (above the fold styles)](https://web.dev/extract-critical-css/)
-- [Apect-ratio](https://caniuse.com/mdn-css_properties_aspect-ratio)
+- [Aspect-ratio](https://caniuse.com/mdn-css_properties_aspect-ratio)
 - [Object-fit](https://caniuse.com/object-fit)
 - [Lazy loading images](https://web.dev/native-lazy-loading/)
 - [Using responsive images (srcset)](https://developer.mozilla.org/en-US/docs/Learn/HTML/Multimedia_and_embedding/Responsive_images)
@@ -82,4 +82,4 @@ If you care I would suggest learning these concepts for a performance competitiv
 - [Optimizing third-party scripts](https://web.dev/optimize-third-party-javascript/)
 - [Code splitting](https://webpack.js.org/guides/code-splitting/)
 - [Preloading in general](https://www.smashingmagazine.com/2016/02/preload-what-is-it-good-for/)
-- [Prefetching url(when using client side routing)](https://css-tricks.com/prerender-on-hover/)
+- [Prefetching URLs (when using client-side routing)](https://css-tricks.com/prerender-on-hover/)

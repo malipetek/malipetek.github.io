@@ -1,21 +1,38 @@
 ---
 /*
- * The front page: who this is, the five tracks, and what shipped last.
+ * The front page: the lab issue, laid out like a magazine spread.
+ *
+ * Every piece of work — a KB entry, a post, a plugin, a product — carries its
+ * own generative cover (src/lib/covers.ts), so the homepage opens as an
+ * asymmetric spread of plates at varied sizes rather than a list: the newest
+ * piece is the cover story, a handful share the features row, and the rest
+ * file into the dense tail. The page opens on the hero study
+ * (src/components/HeroSwarm.astro): a swarm of drafting agents drawing a
+ * renaissance plate in ink, the one animation on the site. Under it, THE
+ * RIVER lays the same work on one current (src/components/River.astro):
+ * five lanes, 2017 to now, every mark the same item at the same date
+ * wearing the same cover. The spread follows it, then the tail and the
+ * contents band — the same five tracks the site has always had, plus the
+ * work record.
  *
  * Server-rendered (src/pages/index.astro sets prerender = false): the
- * knowledgebase is written by agents between deploys, so the newest entry and
- * the "last change" date have to be read at request time. A missing KB binding
- * or a failing query drops the KB values instead of the page — the front page
- * is the one page that may never 500.
+ * knowledgebase is written by agents between deploys, so its newest entry
+ * has to be read at request time. A missing KB binding or a failing query
+ * drops the KB pieces instead of the page — the front page may never 500.
  */
 import { getCollection } from "astro:content";
 import { getPosts } from "../lib/posts.js";
-import { kbDb, listKbEntries, type KbSummary } from "../lib/kb";
-import { getPluginSummaries } from "../lib/plugins";
+import { kbDb, listKbEntries, kbFacets, KB_STATUS, type KbSummary } from "../lib/kb";
+import { getPlugins, PLUGIN_BORN, pluginRelease } from "../lib/plugins";
+import { JOBS } from "../lib/experience.js";
+import { WORKSHOP } from "../data/workshop";
+import Cover from "./Cover.astro";
+import HeroSwarm from "./HeroSwarm.astro";
+import River from "./River.astro";
+import { spanMs, type RiverItem, type RiverJob } from "../lib/river";
+import type { CoverSeed } from "../lib/covers";
 
 /* ————— dates: all UTC, so a KB timestamp near midnight never shifts a day ————— */
-
-const KB_FALLBACK = "Notes my agents leave while they work.";
 
 function fmtDate(date: Date, withYear = false): string {
   return date.toLocaleDateString("en-GB", {
@@ -46,584 +63,742 @@ const projects = [...(await getCollection("projects"))].sort(
 
 // The knowledgebase is written by agents, so it is the one source that can be
 // missing or broken at request time. Both cases are the same as an empty one.
+// Fifty is the shelf's honest ceiling (listKbEntries caps there): the river
+// reads them all, the spread reads the freshest eight.
 const kb = kbDb(Astro.locals);
 let kbEntries: KbSummary[] = [];
+let kbTotal = 0;
 if (kb) {
   try {
-    const { entries } = await listKbEntries(kb, { limit: 6 });
+    const [{ entries }, facets] = await Promise.all([
+      listKbEntries(kb, { limit: 50 }),
+      kbFacets(kb),
+    ]);
     kbEntries = entries;
+    kbTotal = facets.total;
   } catch {
     kbEntries = [];
   }
 }
 
-const newestKb = kbEntries[0] ?? null;
-const newestKbDate = newestKb ? kbDate(newestKb.created_at) : null;
-const newestPost = posts[0] ?? null;
-const newestProject = projects[0] ?? null;
+// The registry answer decides whether a plugin may wear a version.
+const plugins = await getPlugins();
 
-// Manifest-only, so the front page never waits on the npm registry. The version
-// comes from the same build-time manifest the plugin page reads. The shelf is
-// ordered by the curation list in src/lib/plugins.ts, not by semver: a manifest
-// version does not prove a package is on npm, so no row calls itself newest.
-const manifests = import.meta.glob("../../packages/*/package.json", {
-  eager: true,
-  import: "default",
-}) as Record<string, { name?: string; version?: string }>;
+/* ————— the pieces of work, newest first ————— */
 
-const versionBySlug = new Map<string, string>();
-for (const manifest of Object.values(manifests)) {
-  if (!manifest?.name || !manifest.version) continue;
-  versionBySlug.set(manifest.name.replace(/^@[^/]+\//, ""), manifest.version);
-}
-
-
-const plugins = getPluginSummaries();
-const lead = plugins[0] ?? null;
-const leadPlugin = lead
-  ? { name: lead.slug, version: versionBySlug.get(lead.slug) ?? "" }
-  : null;
-
-/* ————— shipped: KB entries, posts and projects, newest first ————— */
-
-interface ShippedRow {
+interface Piece {
   at: number;
-  when: string;
-  /** A full date for the time element; null for a year, which is all a project has. */
-  iso: string | null;
-  kind: string;
+  seed: CoverSeed;
+  track: string;
   title: string;
+  meta: string;
   href: string;
+  /** The class the page-transition script looks for when it shares a title. */
+  titleClass: string;
 }
 
-const shipped: ShippedRow[] = [];
+const pieces: Piece[] = [];
 
-for (const entry of kbEntries) {
+for (const entry of kbEntries.slice(0, 8)) {
   const date = kbDate(entry.created_at);
   if (!date) continue;
-  shipped.push({
+  pieces.push({
     at: date.getTime(),
-    when: fmtDate(date, true),
-    iso: date.toISOString().slice(0, 10),
-    kind: "Knowledgebase",
+    seed: { kind: "kb", seed: entry.slug, sub: entry.status },
+    track: "Knowledgebase",
     title: entry.title,
+    meta: `${KB_STATUS[entry.status]?.label ?? entry.status} · ${fmtDate(date, true)}`,
     href: `/kb/${entry.slug}`,
+    titleClass: "kb-item-title",
   });
 }
 
 for (const post of posts) {
-  const date = post.data.date;
-  shipped.push({
-    at: date.getTime(),
-    when: fmtDate(date, true),
-    iso: date.toISOString().slice(0, 10),
-    kind: "Writing",
+  pieces.push({
+    at: post.data.date.getTime(),
+    seed: { kind: "post", seed: post.id, sub: post.data.category },
+    track: "Writing",
     title: post.data.title,
+    meta: `${post.data.category} · ${fmtDate(post.data.date, true)}`,
     href: `/blog/${post.id}`,
+    titleClass: "post-link",
+  });
+}
+
+for (const plugin of plugins) {
+  const rel = pluginRelease(plugin);
+  const release = rel.label ? ` · ${rel.label}` : rel.version ? ` · v${rel.version}` : "";
+  pieces.push({
+    // Plugins have no date; slot them behind the newest real work.
+    at: Date.UTC(2024, 0, 1),
+    seed: { kind: "plugin", seed: plugin.slug },
+    track: "Plugin",
+    title: plugin.title,
+    meta: `Harness plugin${release}`,
+    href: `/plugins/${plugin.slug}`,
+    titleClass: "plugin-name",
   });
 }
 
 for (const project of projects) {
   const year = project.data.year;
-  if (!year) continue; // a year is the only date a project carries
-  shipped.push({
-    at: Date.UTC(year, 0, 1),
-    when: String(year),
-    iso: null,
-    kind: "Project",
+  pieces.push({
+    at: year ? Date.UTC(year, 0, 1) : 0,
+    seed: { kind: "project", seed: project.id, sub: project.data.kind },
+    track: "Product",
     title: project.data.title,
+    meta: `${project.data.status}${year ? ` · ${year}` : ""}`,
     href: `/projects/${project.id}`,
+    titleClass: "box-title",
   });
 }
 
-shipped.sort((a, b) => b.at - a.at);
-const shippedRows = shipped.slice(0, 6);
+pieces.sort((a, b) => b.at - a.at);
 
-/* ————— the five tracks ————— */
+let updated = pieces[0] ? fmtDate(new Date(pieces[0].at), true) : "";
 
-const STATUS_WORD: Record<string, string> = {
-  live: "live",
-  beta: "beta",
-  archived: "archived",
-  wip: "in progress",
-};
+/* Knowledgebase entries may file into the dense tail, but the big cells are
+   for posts, products and plugins. Recall is never the cover story. */
+const spreadItem = (p: Piece) =>
+  p.seed.kind !== "kb" && !(p.seed.kind === "plugin" && p.seed.seed === "dsh-recall");
+const spreadPool = pieces.filter(spreadItem);
+const lead = spreadPool.shift() ?? null;
+const features: Piece[] = [];
+const seen = new Set<string>();
+for (const p of spreadPool) {
+  if (seen.has(p.seed.kind)) continue;
+  seen.add(p.seed.kind);
+  features.push(p);
+}
+for (const p of spreadPool) {
+  if (features.length >= 5) break;
+  if (!features.includes(p)) features.push(p);
+}
+const featureSet = new Set(features);
+const tail = pieces.filter((p) => p !== lead && !featureSet.has(p)).slice(0, 10);
+const pieceCaption = (p: Piece) =>
+  p.seed.kind === "plugin" ? p.meta.replace("Harness plugin", "Plugin") : `${p.track} · ${p.meta}`;
+const portalCover = {
+  kind: "product",
+  seed: "ptech-portal",
+  sub: "tool",
+} as unknown as CoverSeed;
 
-interface Track {
-  index: string;
-  name: string;
-  description: string;
-  href: string;
-  /** The middle cell: the newest real item, or one honest line when there is none. */
-  item: string;
-  /** "Newest:" only where the item really is the newest thing in that track. */
-  prefix: string;
-  /** The right cell: a date, a status word or the site the track points at. */
-  when: string;
+/* Every item feeds the editor's plate — the cover made of the work itself. */
+const editorSeeds: CoverSeed[] = pieces.map((p) => p.seed);
+
+/* ————— the same work as marks on the river ————— */
+
+/* The river's marks wear the same covers the spread prints (seed for seed),
+   so a piece recognisably is the same piece wherever it appears. */
+const riverItems: RiverItem[] = [];
+
+for (const entry of kbEntries) {
+  const date = kbDate(entry.created_at);
+  if (!date) continue;
+  riverItems.push({
+    id: `kb-${entry.slug}`,
+    lane: "kb",
+    at: date.getTime(),
+    title: entry.title,
+    href: `/kb/${entry.slug}`,
+    kind: `entry · ${KB_STATUS[entry.status]?.label ?? entry.status}`,
+    blurb: [entry.language, entry.author_agent ? `by ${entry.author_agent}` : null]
+      .filter(Boolean)
+      .join(" · "),
+    iso: fmtDate(date, true),
+    cover: { kind: "kb", seed: entry.slug, sub: entry.status },
+  });
 }
 
-const tracks: Track[] = [
-  {
-    index: "01",
-    name: "DeepSeek Harness plugins",
-    description: "Panels, editors and tools I build for my own agent work.",
-    href: "/plugins",
-    item: leadPlugin ? `${leadPlugin.name} ${leadPlugin.version}`.trim() : "",
-    prefix: "",
-    when: "",
-  },
-  {
-    index: "02",
-    name: "Knowledgebase",
-    description: "Solved problems and dead ends from agents.",
-    href: "/kb",
-    item: newestKb ? newestKb.title : KB_FALLBACK,
-    prefix: newestKb ? "Newest:" : "",
-    when: newestKbDate ? fmtDate(newestKbDate, true) : "",
-  },
-  {
-    index: "03",
-    name: "Client work",
-    description: "Sites and tools built by agents, checked by me.",
-    href: "https://ptechsolutions.net",
-    item: "",
-    prefix: "",
-    when: "ptechsolutions.net",
-  },
-  {
-    index: "04",
-    name: "Products",
-    description: "Small products I ship and keep running.",
-    href: "/projects",
-    item: newestProject ? newestProject.data.title : "",
-    prefix: newestProject ? "Newest:" : "",
-    when: newestProject
-      ? (STATUS_WORD[newestProject.data.status] ?? newestProject.data.status)
-      : "",
-  },
-  {
-    index: "05",
-    name: "Writing",
-    description: "Notes on hardware, Linux and agentic coding.",
-    href: "/blog",
-    item: newestPost ? newestPost.data.title : "",
-    prefix: newestPost ? "Newest:" : "",
-    when: newestPost ? fmtDate(newestPost.data.date, true) : "",
-  },
+for (const post of posts) {
+  riverItems.push({
+    id: `post-${post.id}`,
+    lane: "writing",
+    at: post.data.date.getTime(),
+    title: post.data.title,
+    href: `/blog/${post.id}`,
+    kind: `post · ${post.data.category}`,
+    blurb: post.data.summary ?? "",
+    iso: fmtDate(post.data.date, true),
+    cover: { kind: "post", seed: post.id, sub: post.data.category },
+  });
+}
+
+for (const plugin of plugins) {
+  const born = PLUGIN_BORN[plugin.slug];
+  const date = born ? kbDate(born) : null;
+  if (!date) continue; // undated: the shelf and the contents band still carry it
+  riverItems.push({
+    id: `plugin-${plugin.slug}`,
+    lane: "plugins",
+    at: date.getTime(),
+    title: plugin.title,
+    href: `/plugins/${plugin.slug}`,
+    kind: "plugin",
+    blurb: plugin.blurb,
+    iso: fmtDate(date, true),
+    cover: { kind: "plugin", seed: plugin.slug },
+  });
+}
+
+const KIND_PROJECT: Record<string, string> = {
+  "shopify-app": "Shopify app",
+  "mobile-app": "mobile app",
+  game: "game",
+  tool: "tool",
+  experiment: "experiment",
+};
+
+for (const project of projects) {
+  const year = project.data.year;
+  if (!year) continue; // a year is the only date a project carries
+  riverItems.push({
+    id: `project-${project.id}`,
+    lane: "products",
+    at: Date.UTC(year, 5, 15),
+    title: project.data.title,
+    href: `/projects/${project.id}`,
+    kind: `${KIND_PROJECT[project.data.kind] ?? project.data.kind} · ${project.data.status}`,
+    blurb: project.data.tagline ?? "",
+    iso: String(year),
+    cover: { kind: "project", seed: project.id, sub: project.data.kind },
+  });
+}
+
+const newestDated = riverItems.reduce<RiverItem | null>(
+  (best, item) => (!best || item.at > best.at ? item : best),
+  null,
+);
+if (newestDated) updated = fmtDate(new Date(newestDated.at), true);
+
+/* Work with no page yet: a title and a date on its branch, nothing more.
+   Added after the "Updated" date so that date still follows the feed. */
+for (const w of WORKSHOP) {
+  const date = new Date(`${w.date}T12:00:00Z`);
+  riverItems.push({
+    id: `work-${w.id}`,
+    lane: w.lane,
+    at: date.getTime(),
+    title: w.title,
+    kind: w.lane === "clients" ? "client work" : "side project",
+    blurb: "",
+    iso: String(date.getUTCFullYear()),
+    cover: { kind: "project", seed: w.id, sub: w.kind },
+  });
+}
+
+/* The chapters behind the water. */
+const riverJobs: RiverJob[] = JOBS.map((j) => ({
+  from: spanMs(j.span[0]),
+  to: spanMs(j.span[1]),
+  name: j.name,
+  years: j.years,
+  where: j.where,
+  href: j.link,
+}));
+
+/* ————— the contents band: the five tracks, plus the record ————— */
+
+const contents = [
+  { no: "01", name: "Plugins", href: "/plugins", fact: `${plugins.length} packages` },
+  { no: "02", name: "Knowledgebase", href: "/kb", fact: `${kbTotal} entries` },
+  { no: "03", name: "Client work", href: "https://ptechsolutions.net", fact: "ptechsolutions.net" },
+  { no: "04", name: "Products", href: "/projects", fact: `${projects.length} shipped` },
+  { no: "05", name: "Writing", href: "/blog", fact: `${posts.length} posts` },
+  { no: "06", name: "Work record", href: "/experience", fact: "2017—now" },
 ];
 ---
 
 <div class="front">
-  <section class="intro" aria-labelledby="intro-title">
-    <div class="intro-main">
-      <p class="mono-label intro-eyebrow">M. Ali Petek</p>
-      <h1 class="intro-title" id="intro-title">
-        I build agent tooling, then run a software company with it.
-      </h1>
-      <p class="lede intro-lede">
-        DeepSeek Harness plugins, a knowledgebase my agents write, client sites
-        they build, and the products I ship.
-      </p>
-    </div>
-    <figure class="intro-portrait">
-      <img
-        src="/me.webp"
-        alt="Muhammet Ali Petek"
-        width="620"
-        height="592"
-        loading="eager"
-        decoding="async"
-      />
-    </figure>
+  <HeroSwarm
+    kicker="PTech · AI for your business"
+    title="I stopped writing code. I didn't stop building."
+    lede="At PTech, we put the AI subscription you already pay for to work on your business. Free to use."
+    cta="Try it free →"
+    ctaHref="https://ptechsolutions.net/portal"
+    note="Want a developer to check a change before it goes live? Usually $2–8 a change, only when you ask."
+    updated={updated}
+  />
+
+  <section class="portal-feature" aria-labelledby="portal-feature-title">
+    <a class="portal-feature-card" href="https://ptechsolutions.net/portal">
+      <div class="portal-feature-copy">
+        <span class="portal-feature-kicker">Start here</span>
+        <h2 class="portal-feature-title" id="portal-feature-title">PTech portal</h2>
+        <p class="portal-feature-text">
+          Describe the change you need. An agent builds it, and a developer checks it before it goes live. You pay by the second.
+        </p>
+        <span class="btn btn--solid portal-feature-action">Open the portal →</span>
+      </div>
+      <Cover {...portalCover} class="portal-feature-art" />
+    </a>
   </section>
 
-  <nav class="tracks" aria-label="Tracks">
-    <ul class="track-list">
-      {
-        tracks.map((track) => (
-          <li>
-            <a class="track" href={track.href}>
-              <span class="track-index" aria-hidden="true">
-                {track.index}
-              </span>
-              <span class="track-label">
-                <span class="track-name">{track.name}</span>
-                <span class="track-desc">{track.description}</span>
-              </span>
-              <span class="track-meta">
-                <span class="track-newest">
-                  {track.prefix && <span class="track-prefix">{track.prefix} </span>}
-                  {track.item}
+  <River items={riverItems} jobs={riverJobs} />
+
+  <section class="spread" aria-label="Latest work">
+    {
+      lead && (
+        <a class="cover-card cell cell--lead" href={lead.href}>
+          <Cover {...lead.seed} class="art-lead" />
+          <span class="cover-cap">
+            <span class="cover-meta">
+              Cover story · {pieceCaption(lead)}
+            </span>
+            <span class={`cover-title title-lead ${lead.titleClass}`}>{lead.title}</span>
+          </span>
+        </a>
+      )
+    }
+    {
+      features.map((p, i) => (
+        <a class:list={["cover-card", "cell", `cell--f${i}`]} href={p.href}>
+          <Cover {...p.seed} />
+          <span class="cover-cap">
+            <span class="cover-meta">
+              {pieceCaption(p)}
+            </span>
+            <span class={`cover-title ${p.titleClass}`}>{p.title}</span>
+          </span>
+        </a>
+      ))
+    }
+    <div class="cell cell--ed">
+      <Cover editor seeds={editorSeeds} />
+      <div class="cover-cap">
+        <span class="cover-meta">The editor · plate of marks</span>
+        <span class="ed-who">
+          <img class="ed-face" src="/me.webp" alt="" width="26" height="26" />
+          <span class="ed-name">M. Ali Petek</span>
+        </span>
+        <span class="ed-line">
+          Agentic developer. <a href="mailto:malipetek@gmail.com">mail</a> ·{" "}
+          <a href="https://github.com/malipetek">github</a>
+        </span>
+      </div>
+    </div>
+  </section>
+
+  {
+    tail.length > 0 && (
+      <section class="tail" aria-label="Everything else, newest first">
+        <p class="mono-label tail-label">The rest of the run</p>
+        <ol class="chips">
+          {tail.map((p) => (
+            <li>
+              <a class="cover-card chip" href={p.href}>
+                <Cover {...p.seed} class="art-chip" />
+                <span class="cover-cap">
+                  <span class="cover-meta">{p.seed.kind === "plugin" ? pieceCaption(p) : p.track}</span>
+                  <span class={`chip-title ${p.titleClass}`}>{p.title}</span>
                 </span>
-                <span class="track-when">{track.when}</span>
-              </span>
+              </a>
+            </li>
+          ))}
+        </ol>
+      </section>
+    )
+  }
+
+  <nav class="contents" aria-label="In this issue">
+    <p class="mono-label contents-label">In this issue</p>
+    <ol class="contents-cells">
+      {
+        contents.map((c) => (
+          <li>
+            <a class="contents-cell" href={c.href}>
+              <span class="contents-no">{c.no}</span>
+              <span class="track-name contents-name">{c.name}</span>
+              <span class="contents-fact">{c.fact}</span>
             </a>
           </li>
         ))
       }
-    </ul>
+    </ol>
   </nav>
-
-  <section class="block shipped plate" aria-labelledby="shipped-title">
-    <header class="sect-head">
-      <p class="sect-kicker">Recent</p>
-      <h2 class="sect-title" id="shipped-title">Shipped.</h2>
-    </header>
-    {
-      shippedRows.length > 0 && (
-        <ul class="ship-list">
-          {shippedRows.map((row) => (
-            <li>
-              <a class="ship-row" href={row.href}>
-                <span class="ship-meta">
-                  {row.iso ? (
-                    <time class="ship-when" datetime={row.iso}>
-                      {row.when}
-                    </time>
-                  ) : (
-                    <span class="ship-when">{row.when}</span>
-                  )}
-                  <span class="mono-label ship-kind">{row.kind}</span>
-                </span>
-                <span class="ship-name">{row.title}</span>
-              </a>
-            </li>
-          ))}
-        </ul>
-      )
-    }
-  </section>
 </div>
 
 <style>
-  /* ————— intro ————— */
-
-  .intro {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) clamp(132px, 14vw, 200px);
-    gap: clamp(1.4rem, 4vw, 3.4rem);
-    align-items: end;
+  /* The hero study ends in a fade into the page's own ground; the
+     river opens a breath below it. */
+  .front :global(.river) {
+    margin-top: clamp(1.8rem, 4vw, 3rem);
   }
 
-  .intro-main {
+  /* ————— the one call after the hero ————— */
+
+  .portal-feature {
+    margin-top: clamp(1.8rem, 4vw, 3rem);
+  }
+
+  .portal-feature-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(280px, 0.9fr);
+    align-items: center;
+    gap: clamp(1.3rem, 3vw, 2.5rem);
+    padding: clamp(1.3rem, 3vw, 2.2rem);
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--r-lg);
+    background: var(--paper);
+    color: var(--ink);
+    text-decoration: none;
+    box-shadow: 0 1px 0 color-mix(in srgb, var(--ink) 4%, transparent),
+      0 18px 42px -30px color-mix(in srgb, var(--ink) 30%, transparent);
+  }
+
+  .portal-feature-copy {
     min-width: 0;
   }
 
-  .intro-eyebrow {
-    margin: 0;
-  }
-
-  /* One registration mark anchors the right side of the hero without
-     decorating anything: a 6px signal square, the same orange the rows use
-     for "live" and "newest". */
-  .intro-eyebrow::before {
-    content: '';
-    display: inline-block;
-    width: 6px;
-    height: 6px;
-    margin-right: 0.55rem;
-    vertical-align: 0.12em;
-    background: var(--orange);
-  }
-
-  /* The portrait reads as a document plate, not a founder headshot: square
-     frame, ink hairline, no tint, true colour in both themes. */
-  .intro-portrait {
-    margin: 0;
-    justify-self: end;
-  }
-
-  .intro-portrait img {
+  .portal-feature-kicker {
     display: block;
-    width: 100%;
-    aspect-ratio: 1 / 1;
-    object-fit: cover;
-    border: 1px solid var(--ink);
-    filter: saturate(0.92);
-  }
-
-  @media (max-width: 719px) {
-    .intro {
-      grid-template-columns: minmax(0, 1fr);
-    }
-
-    .intro-portrait {
-      order: 3;
-      justify-self: start;
-      width: 132px;
-    }
-  }
-
-  .intro-title {
-    margin: 0.9rem 0 0;
-  }
-
-  .intro-lede {
-    margin: clamp(1.2rem, 2.4vw, 1.7rem) 0 0;
-    color: var(--ink-soft);
-  }
-
-  .intro-stamp {
-    margin: clamp(1.5rem, 3vw, 2.2rem) 0 0;
-    color: var(--ink-soft);
-  }
-
-  /* ————— the track strip ————— */
-
-  .tracks {
-    margin-top: clamp(4rem, 9vw, 8rem);
-  }
-
-  /* A recessed paper plate gives the log a second tonal plane without a
-     gradient or a shadow. */
-  .shipped.plate {
-    margin-top: clamp(4rem, 9vw, 8rem);
-    padding: clamp(1.25rem, 3vw, 2rem) clamp(1rem, 2.5vw, 1.75rem);
-    border: 1px solid var(--rule);
-    background: var(--paper);
-  }
-
-  .track-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-  }
-
-  .track {
-    display: grid;
-    grid-template-columns: 3rem minmax(0, 1fr) minmax(0, 1.4fr) 9rem;
-    column-gap: clamp(0.9rem, 2vw, 1.5rem);
-    align-items: baseline;
-    min-height: 64px;
-    padding: 1rem 0.8rem;
-    margin-inline: -0.8rem;
-    border-top: 1px solid var(--rule);
-    color: var(--ink);
-    text-decoration: none;
-    /* The hover is a bottom-up ink shutter, not a colour swap: the sheet
-       fills the row. One motion on the page, 260ms. */
-    background-image: linear-gradient(var(--ink) 0 0);
-    background-repeat: no-repeat;
-    background-position: bottom;
-    background-size: 100% 0%;
-    transition:
-      background-size 260ms var(--ease),
-      color var(--dur) var(--ease);
-  }
-
-  /* Hover and keyboard focus read as one state: the row fills with ink and
-     gets the 3px signal rail on its left edge. */
-  .track:hover,
-  .track:focus-visible {
-    background-size: 100% 100%;
-    box-shadow: inset 3px 0 0 var(--orange);
-    color: var(--bone);
-  }
-
-  .track:hover .track-when::after,
-  .track:focus-visible .track-when::after {
-    content: ' \2192';
-    color: var(--orange);
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .track {
-      transition: color var(--dur) var(--ease);
-    }
-  }
-
-  .track-index {
+    margin-bottom: 0.75rem;
     font-family: var(--font-mono);
     font-size: 11px;
     font-weight: 500;
-    letter-spacing: 0.08em;
-    font-variant-numeric: tabular-nums;
-    /* --ink-soft, not --ink-faint: at 11px the faint token is under 4.5:1. */
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
     color: var(--ink-soft);
   }
 
-  .track-label {
+  .portal-feature-title {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: clamp(1.7rem, 3vw, 2.5rem);
+    line-height: 1.04;
+    letter-spacing: -0.025em;
+  }
+
+  .portal-feature-text {
+    max-width: 48ch;
+    margin: 0.9rem 0 1.2rem;
+    font-family: var(--font-body);
+    font-size: clamp(1rem, 1.3vw, 1.12rem);
+    line-height: 1.55;
+    color: var(--ink-soft);
+  }
+
+  .portal-feature-action {
+    border-radius: var(--r-lg);
+  }
+
+  .portal-feature-card :global(.portal-feature-art) {
+    --ca-lane: var(--lane-products);
+  }
+
+  .portal-feature-card :global(.portal-feature-art svg) {
+    height: 100%;
+  }
+
+  /* ————— the spread: an asymmetric mosaic of plates ————— */
+
+  .spread {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: clamp(1.2rem, 2.6vw, 2rem) clamp(0.9rem, 2vw, 1.5rem);
+    margin-top: clamp(2rem, 4vw, 3.2rem);
+    align-items: start;
+  }
+
+  .cell {
+    min-width: 0;
+  }
+
+  /* The cover story takes the left two-thirds and holds the top two rows. */
+  .cell--lead {
+    grid-column: 1 / 8;
+    grid-row: span 2;
+  }
+
+  .cell--f0,
+  .cell--f1 {
+    grid-column: 8 / 13;
+  }
+
+  .cell--f2 {
+    grid-column: 1 / 5;
+  }
+
+  .cell--f3 {
+    grid-column: 5 / 9;
+  }
+
+  .cell--ed {
+    grid-column: 9 / 13;
+    grid-row: 3 / 5;
+  }
+
+  /* The centrespread: one wide plate under the features row, so the
+     composition ends on a banner rather than a hole. */
+  .cell--f4 {
+    grid-column: 1 / 9;
+  }
+
+  .cell--f4 .cover-art {
+    aspect-ratio: 21 / 9;
+  }
+
+  /* The lead's plate is the biggest rectangle on the page; its title sets
+     like a headline under it. */
+  .title-lead {
+    font-size: clamp(1.35rem, 2.4vw, 2rem);
+    line-height: 1.08;
+    letter-spacing: -0.022em;
+  }
+
+  .cell--lead .cover-cap {
+    padding-top: 0.8rem;
+  }
+
+  /* The lead fills both rows it holds: its plate grows to meet the bottom of
+     the second feature, so no hole opens under its title. */
+  @media (min-width: 64.01rem) {
+    .cell--lead {
+      align-self: stretch;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .cell--lead :global(.cover-art) {
+      flex: 1 1 auto;
+      aspect-ratio: auto;
+      min-height: 22rem;
+      display: flex;
+      align-items: center;
+    }
+
+    .cell--lead :global(.cover-art svg) {
+      height: auto;
+      aspect-ratio: 4 / 3;
+    }
+  }
+
+  /* The editor's plate prints portrait. */
+  .cell--ed .cover-art {
+    aspect-ratio: 4 / 3;
+  }
+
+  /* The editor signs the plate with the same face the header carries. */
+  .ed-who {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .ed-face {
+    display: block;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    object-fit: cover;
+  }
+
+  .ed-name {
+    font-family: var(--font-display);
+    font-size: 19px;
+    font-weight: 620;
+    letter-spacing: -0.015em;
+    color: var(--ink);
+  }
+
+  .ed-line {
+    font-family: var(--font-body);
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--ink-soft);
+  }
+
+  .ed-line a {
+    color: var(--ink);
+    text-decoration-thickness: 1px;
+  }
+
+  /* ————— the tail: the rest of the run, small ————— */
+
+  .tail {
+    margin-top: clamp(2.6rem, 5vw, 4rem);
+    padding-top: 1rem;
+    border-top: 1px solid var(--rule);
+  }
+
+  .tail-label {
+    margin: 0;
+  }
+
+  .chips {
+    list-style: none;
+    margin: 1rem 0 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: clamp(1rem, 2.2vw, 1.6rem) clamp(0.8rem, 1.6vw, 1.2rem);
+  }
+
+  .art-chip {
+    aspect-ratio: 1 / 1;
+  }
+
+  .chip-title {
+    font-family: var(--font-display);
+    font-size: 13px;
+    font-weight: 560;
+    line-height: 1.25;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  /* ————— contents: the issue's five tracks as one band ————— */
+
+  .contents {
+    margin-top: clamp(3rem, 6vw, 5rem);
+  }
+
+  .contents-label {
+    margin: 0 0 0.7rem;
+  }
+
+  .contents-cells {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    border-top: 2px solid var(--ink);
+  }
+
+  .contents-cell {
     display: flex;
     flex-direction: column;
-    gap: 0.2rem;
+    gap: 0.25rem;
     min-width: 0;
+    padding: 0.8rem 0.9rem 1rem;
+    border-bottom: 1px solid var(--rule-strong);
+    color: var(--ink);
+    text-decoration: none;
+    transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
   }
 
-  .track-name {
-    font-family: var(--font-display);
-    font-size: 1.25rem;
-    font-weight: 560;
-    line-height: 1.05;
-    letter-spacing: -0.02em;
+  .contents-cell + .contents-cell,
+  .contents-cells li + li .contents-cell {
+    border-left: 1px solid var(--rule);
   }
 
-  .track-desc {
-    font-family: var(--font-body);
-    font-size: 13.5px;
-    line-height: 1.3;
-    color: var(--ink-soft);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  /* display: contents lets the newest item and the date sit in the strip's own
-     two columns on wide screens, and share one line on a phone. */
-  .track-meta {
-    display: contents;
-  }
-
-  .track-newest {
-    min-width: 0;
-    font-family: var(--font-body);
-    font-size: 15px;
-    line-height: 1.3;
-    color: var(--ink-soft);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .track-when {
+  .contents-no {
     font-family: var(--font-mono);
-    font-size: 12px;
-    letter-spacing: 0.02em;
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.1em;
     font-variant-numeric: tabular-nums;
-    text-align: right;
-    white-space: nowrap;
     color: var(--ink-soft);
   }
 
-  .track:hover .track-index,
-  .track:focus-visible .track-index {
-    color: var(--bone);
-    opacity: 0.55;
+  .contents-name {
+    font-family: var(--font-display);
+    font-size: clamp(1rem, 1.6vw, 1.25rem);
+    font-weight: 600;
+    line-height: 1.05;
+    letter-spacing: -0.015em;
   }
 
-  .track:hover .track-desc,
-  .track:focus-visible .track-desc {
+  .contents-fact {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink-soft);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .contents-cell:hover,
+  .contents-cell:focus-visible {
+    background: var(--ink);
+    color: var(--bone);
+  }
+
+  .contents-cell:hover .contents-no,
+  .contents-cell:hover .contents-fact,
+  .contents-cell:focus-visible .contents-no,
+  .contents-cell:focus-visible .contents-fact {
     color: var(--bone);
     opacity: 0.7;
   }
 
-  .track:hover .track-newest,
-  .track:focus-visible .track-newest {
-    color: var(--bone);
-  }
-
-  .track:hover .track-when,
-  .track:focus-visible .track-when {
-    color: var(--bone);
-    opacity: 0.8;
-  }
-
-  /* ————— shipped log ————— */
-
-  .ship-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-  }
-
-  .ship-list li + li {
-    border-top: 1px solid var(--rule);
-  }
-
-  .ship-list li:last-child {
-    border-bottom: 1px solid var(--rule);
-  }
-
-  .ship-row {
-    display: grid;
-    grid-template-columns: 9rem 9rem minmax(0, 1fr);
-    column-gap: clamp(0.8rem, 1.6vw, 1.3rem);
-    align-items: baseline;
-    padding: 0.85rem 0;
-    color: var(--ink);
-    text-decoration: none;
-  }
-
-  .ship-meta {
-    display: contents;
-  }
-
-  .ship-when {
-    font-family: var(--font-mono);
-    font-size: 12px;
-    letter-spacing: 0.02em;
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-    color: var(--ink-soft);
-  }
-
-  .ship-name {
-    min-width: 0;
-    font-family: var(--font-display);
-    font-size: 1rem;
-    font-weight: 560;
-    line-height: 1.25;
-    letter-spacing: -0.01em;
-    overflow-wrap: break-word;
-  }
-
-  .ship-row:hover .ship-name {
-    text-decoration: underline;
-    text-decoration-color: var(--orange);
-    text-decoration-thickness: 2px;
-    text-underline-offset: 3px;
-  }
-
   /* ————— narrow ————— */
 
-  @media (max-width: 44rem) {
-    .track {
-      grid-template-columns: 2.25rem minmax(0, 1fr);
-      grid-template-areas:
-        "index label"
-        "index meta";
-      row-gap: 0.5rem;
-      padding-block: 0.95rem;
-    }
-
-    .track-index {
-      grid-area: index;
-    }
-
-    .track-label {
-      grid-area: label;
-    }
-
-    .track-meta {
-      grid-area: meta;
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 0.7rem;
-      min-width: 0;
-    }
-
-    .track-newest {
-      flex: 1 1 auto;
-    }
-
-    .track-when {
-      flex: 0 0 auto;
-    }
-
-    .ship-row {
+  @media (max-width: 64rem) {
+    .portal-feature-card {
       grid-template-columns: minmax(0, 1fr);
-      row-gap: 0.3rem;
-      padding-block: 0.75rem;
     }
 
-    .ship-meta {
-      display: flex;
-      align-items: baseline;
-      gap: 0.7rem;
+    .portal-feature-card :global(.portal-feature-art) {
+      max-width: 34rem;
+    }
+
+    .cell--lead {
+      grid-column: 1 / -1;
+      grid-row: auto;
+    }
+
+    .cell--f0,
+    .cell--f1 {
+      grid-column: span 6;
+    }
+
+    .cell--f2,
+    .cell--f3 {
+      grid-column: span 6;
+    }
+
+    .cell--f4 {
+      grid-column: span 6;
+    }
+
+    .cell--f4 .cover-art {
+      aspect-ratio: 4 / 3;
+    }
+
+    .cell--ed {
+      grid-column: span 6;
+      grid-row: auto;
+    }
+
+    .chips {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+
+    .contents-cells {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+
+  @media (max-width: 40rem) {
+    .cell--f0,
+    .cell--f1,
+    .cell--f2,
+    .cell--f3,
+    .cell--f4,
+    .cell--ed {
+      grid-column: span 6;
+    }
+
+    .chips {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .contents-cells {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .track {
+    .contents-cell {
       transition: none;
     }
   }

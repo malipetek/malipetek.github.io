@@ -1,0 +1,110 @@
+---
+/*
+ * The track strip: one branch of the graph, thin, as an index page's head
+ * graphic. The geometry comes from buildStrip in src/lib/river.ts — the same
+ * axis logic the homepage's river uses, cut to the track's own life (first
+ * item to now) — so each index page opens with a branch of the same history
+ * the homepage shows whole.
+ *
+ * The dots are real commits at their real dates: a ring for an ordinary one,
+ * filled at the tip; where several would sit on one another they merge into
+ * one dot that links to the newest of them and says how many it stands for.
+ * The little hook at the left edge is the fork: this branch came off the
+ * trunk somewhere upstream. The caption under the strip carries the same
+ * facts as text (the SVG stays out of the accessibility tree; the grid below
+ * is where every item is reachable to everyone).
+ */
+import {
+  buildStrip,
+  type LaneDef,
+  type RiverItem,
+  type RiverJob,
+} from '../lib/river';
+import '../styles/river.css';
+
+interface Props {
+  /** The page's own lane: its ink, its density, its strip height. */
+  lane: LaneDef;
+  items: RiverItem[];
+  /** Career spans behind the line (the work record's strip). */
+  jobs?: RiverJob[];
+  /** The caption's counting word: "entries", "posts", "packages", "chapters". */
+  unit: string;
+}
+
+const { lane, items, jobs = [], unit } = Astro.props;
+const G = buildStrip(lane, items, jobs);
+const cy = G.cy;
+const lastMark = G.marks.at(-1);
+
+const dated = items.filter((i) => i.at > 0).sort((a, b) => a.at - b.at);
+const fmt = (t: number) =>
+  new Date(t).toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+
+/* The caption says what the strip draws. Client work is a running branch,
+   not a set of dated items: its line is the running chapters. */
+const caption = dated.length
+  ? `${items.length} ${unit} · first ${fmt(dated[0].at)} · latest ${fmt(dated.at(-1)!.at)}`
+  : jobs.length
+    ? `${jobs.length} ${unit} · 2017 → now · one branch the whole way`
+    : `${unit} · nothing dated yet — the branch stays flat until the work starts`;
+
+/** A merged dot links to its newest item and names every one it stands for. */
+const dotTitle = (m: { items: RiverItem[] }) =>
+  m.items.length > 1
+    ? `${m.items.length} here, newest: ${m.items.at(-1)!.title} (${m.items.at(-1)!.iso})`
+    : `${m.items[0].title} · ${m.items[0].iso}`;
+---
+
+<div class="track-strip" style={`--lane:var(--lane-${lane.id})`}>
+  <svg
+    class="track-strip-svg"
+    viewBox={`0 0 ${G.width} ${G.height}`}
+    style={`aspect-ratio:${G.width}/${G.height}`}
+    aria-hidden="true"
+    focusable="false"
+  >
+    {
+      G.spans.map((s) => (
+        <rect class:list={['ts-span', s.own && 'ts-span--own']} x={s.x} y={12} width={s.w} height={G.height - 34} />
+      ))
+    }
+    {G.ticks.map((t) => (
+      <line class="ts-tick" x1={t.x} y1={10} x2={t.x} y2={G.height - 17} />
+    ))}
+    <path class="ts-hook" d={`M -2 ${cy + 15} Q 12 ${cy + 13} 22 ${cy}`} />
+    <path class:list={['ts-branch', `ts-branch--${lane.id}`]} d={G.branch} />
+    <line class="ts-now" x1={G.nowX} y1={10} x2={G.nowX} y2={G.height - 17} />
+    {
+      G.marks.map((m) => {
+        const newest = m.items.at(-1)!;
+        const head = m === lastMark;
+        return (
+          <a href={newest.href} tabindex="-1">
+            <title>{dotTitle(m)}</title>
+            <circle class:list={['ts-dot', head && 'ts-dot--head']} cx={m.x} cy={cy} r={m.items.length > 1 ? 3.8 : 3.2} />
+            {m.items.length > 1 && (
+              <text class="ts-n" x={m.x + 7} y={cy + 3}>
+                ×{m.items.length}
+              </text>
+            )}
+          </a>
+        );
+      })
+    }
+    <circle class="ts-bead" cx={G.nowX} cy={cy} r={2.6} />
+    {
+      G.ticks.map((t) => (
+        <text class="ts-yr" x={t.x} y={G.height - 4} text-anchor={t.x === 0 ? 'start' : 'middle'}>
+          {t.yy}
+        </text>
+      ))
+    }
+  </svg>
+  <p class="track-strip-cap">{caption}</p>
+</div>

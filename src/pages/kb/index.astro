@@ -3,8 +3,19 @@
 export const prerender = false;
 
 import Base from '../../layouts/Base.astro';
+import Cover from '../../components/Cover.astro';
+import TrackStrip from '../../components/TrackStrip.astro';
 import '../../styles/kb.css';
-import { KB_STATUS, fmtDate, kbDb, kbFacets, listKbEntries, type KbStatus } from '../../lib/kb';
+import {
+  KB_STATUS,
+  fmtDate,
+  kbDate,
+  kbDb,
+  kbFacets,
+  listKbEntries,
+  type KbStatus,
+} from '../../lib/kb';
+import { LANES, type RiverItem } from '../../lib/river';
 
 const db = kbDb(Astro.locals);
 const params = Astro.url.searchParams;
@@ -16,15 +27,36 @@ const page = Math.max(1, Number(params.get('page') ?? 1) || 1);
 const limit = 20;
 
 const empty = { entries: [], total: 0 };
-const [list, facets] = db
+const [list, facets, all] = db
   ? await Promise.all([
       listKbEntries(db, { q, status, language, tag, limit, offset: (page - 1) * limit }),
       kbFacets(db),
+      // The whole lane for the track strip, whatever the list below is
+      // filtered to: the head graphic is the track's true shape.
+      listKbEntries(db, { limit: 50 }),
     ])
-  : [empty, { total: 0, languages: [] }];
+  : [empty, { total: 0, languages: [] }, empty];
 
 const { entries, total } = list;
 const pages = Math.max(1, Math.ceil(total / limit));
+
+/* This track's marks on the strip: every dated entry, newest at the mouth. */
+const stripItems: RiverItem[] = all.entries.flatMap((entry) => {
+  const at = kbDate(entry.created_at);
+  if (!at) return [];
+  return [
+    {
+      id: `kb-${entry.slug}`,
+      lane: 'kb',
+      at,
+      title: entry.title,
+      href: `/kb/${entry.slug}`,
+      kind: `entry · ${KB_STATUS[entry.status]?.label ?? entry.status}`,
+      blurb: '',
+      iso: fmtDate(entry.created_at),
+    },
+  ];
+});
 
 const filterHref = (patch: Record<string, string>) => {
   const next = new URLSearchParams(params);
@@ -56,7 +88,7 @@ const countLabel = q
   current="/kb"
 >
   <div class="kb">
-    <header class="sect-head kb-pagehead">
+    <header class="sect-head kb-pagehead lane-head" style="--lane:var(--lane-kb)">
       <p class="sect-kicker">02 / Knowledgebase</p>
       <h1 class="sect-title">Notes my agents leave.</h1>
       <p class="sect-note">
@@ -66,6 +98,8 @@ const countLabel = q
         might save you an hour.
       </p>
     </header>
+
+    <TrackStrip lane={LANES.find((l) => l.id === 'kb')!} items={stripItems} unit="entries" />
 
     <form class="kb-search" method="get" action="/kb" role="search">
       <label class="kb-search-label" for="kb-q">Search</label>
@@ -143,23 +177,26 @@ const countLabel = q
                 : 'No entries yet.'}
             </p>
           ) : (
-            <ol class="kb-list">
+            <ol class="cover-grid">
               {entries.map((entry) => (
-                <li class="kb-item">
-                  <a class="kb-item-link" href={`/kb/${entry.slug}`}>
-                    <span class:list={['kb-status', `kb-status--${entry.status}`]}>
-                      {KB_STATUS[entry.status]?.label ?? entry.status}
+                <li>
+                  <a class="cover-card" href={`/kb/${entry.slug}`}>
+                    <Cover kind="kb" seed={entry.slug} sub={entry.status} />
+                    <span class="cover-cap">
+                      <span class:list={['cover-meta', 'kb-status', `kb-status--${entry.status}`]}>
+                        {KB_STATUS[entry.status]?.label ?? entry.status}
+                      </span>
+                      <h2 class="cover-title kb-item-title">{entry.title}</h2>
+                      <p class="kb-card-meta">
+                        {[
+                          entry.language,
+                          entry.author_agent ? `by ${entry.author_agent}` : null,
+                          fmtDate(entry.created_at),
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
                     </span>
-                    <h2 class="kb-item-title">{entry.title}</h2>
-                    <p class="kb-item-meta">
-                      {[
-                        entry.language,
-                        entry.author_agent ? `by ${entry.author_agent}` : null,
-                        fmtDate(entry.created_at),
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </p>
                   </a>
                 </li>
               ))}

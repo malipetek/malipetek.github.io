@@ -101,9 +101,9 @@ deciding them.
 ## Install
 
 ```sh
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" \
-  plugin --profile desktop add \
-  /Users/malipetek/Documents/Documents/Projects/malipetek.github.io/packages/dsh-recall
+git clone https://github.com/malipetek/malipetek.github.io.git
+cd malipetek.github.io
+dsh plugin --profile desktop add "link:$PWD/packages/dsh-recall"
 ```
 
 The profile also lists the bundle in `dsh.profile.bundles`. A JavaScript change

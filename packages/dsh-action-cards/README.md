@@ -185,7 +185,7 @@ proposal would clobber a file.
 | --- | --- | --- |
 | `STATE_DIR` | `index.js` | `$DSH_HOME/action-cards` (`DSH_HOME`, else `~/.dsh`) |
 | `STORE_PATH` | `index.js` | `$STATE_DIR/actions.json` |
-| `DEFAULT_STORE_PATH` | `client.js` | `/Users/malipetek/.dsh/action-cards/actions.json` |
+| `DEFAULT_STORE_PATH` | `client.js` | `~/.dsh/action-cards/actions.json` |
 | `MAX_STEPS` | both | `8` |
 | `MAX_FIELDS` | both | `24` |
 | `MAX_FIELD_CHARS` | both | `20000` |
@@ -206,8 +206,9 @@ literal — change `DEFAULT_STORE_PATH` to match. `DSH_ACTION_CARDS_DIR` overrid
 ## Install
 
 ```sh
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" \
-  plugin --profile desktop add ~/Documents/Documents/Projects/malipetek.github.io/packages/dsh-action-cards
+git clone https://github.com/malipetek/malipetek.github.io.git
+cd malipetek.github.io
+dsh plugin --profile desktop add "link:$PWD/packages/dsh-action-cards"
 ```
 
 Then enable the `@malipetek/dsh-action-cards` bundle in Settings → Plugins and
@@ -220,7 +221,7 @@ Then enable the `@malipetek/dsh-action-cards` bundle in Settings → Plugins and
 it is the only copy that matters — edit it here.
 
 A second copy exists inside the agent workspace at
-`~/Documents/deepseek-harness/default-workspace/dsh-action-cards`, kept
+`path/to/agent-workspace/dsh-action-cards`, kept
 byte-identical by [`dev-sync.sh`](dev-sync.sh):
 
 ```sh
