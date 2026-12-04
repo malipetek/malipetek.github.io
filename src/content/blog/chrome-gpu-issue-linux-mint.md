@@ -5,29 +5,29 @@ date: 2023-03-10
 summary: "Chrome would not render maximized on Mint + XFCE. The fix was a 20-intel.conf I had to dig out of archive.org."
 ---
 
-I was using **Linux Mint** with **Cinnamon** for quite a while. I got tired of cinnamon crashing often and chrome devtools was slow too. I was unable to open lets say 6-8 devtools. It would make my system so slow it bothered me. I remember it was better when I was using windows actually.
+I was using **Linux Mint** with **Cinnamon** for quite a while. I got tired of Cinnamon crashing often and Chrome DevTools being slow too. I was unable to open, let's say, 6-8 DevTools windows. It would make my system so slow it bothered me. I remember it was better when I was using Windows actually.
 
 
-First I transitioned to XFCE for desktop environment, hoping it would be better since it is known for its lightweightness.
+First I transitioned to the XFCE desktop environment, hoping it would be better since it is known for its lightweightness.
 
-Then I went ahead and enabled all hardware acceleration flag in **Chrome**. However there was an issue, **Chrome** would not render when it is maximized or sometimes when I opened a second window with maximization.
+Then I went ahead and enabled all hardware acceleration flags in **Chrome**. However, there was an issue: **Chrome** would not render when it was maximized, or sometimes when I opened a second maximized window.
 
-I have MESA drivers on my system so I should be able to use my intel HD4000 ( Ivy Bridge ) GPU for OPENGL.
+I have Mesa drivers on my system so I should be able to use my Intel HD4000 (Ivy Bridge) GPU for OpenGL.
 
-First I tought maybe my MESA installation was not correct.
+First I thought maybe my Mesa installation was not correct.
 
-I tried uninstalling existing libdrm package. It actually removed many other packages, **never do it**.
+I tried uninstalling the existing libdrm package. It actually removed many other packages, **never do it**.
 
-Finally I understood issue was this thing called X11, I dont even know what it is exactly. But it is something like a software bridge between lower gpu libraries and your window manager.
+Finally, I understood the issue was this thing called X11, I don't even know what it is exactly. But it is something like a software bridge between lower-level GPU libraries and your window manager.
 
-Simply by trial and error and googling everything comes to my mind, I finally found this article.
+Simply by trial and error and googling everything that came to my mind, I finally found this article.
 
 [https://www.techzim.co.zw/2017/06/tuning-intel-graphics-card-ubuntu-16-04/](https://www.techzim.co.zw/2017/06/tuning-intel-graphics-card-ubuntu-16-04/)
 
 
-However file contents was not visible.
+However, the file contents were not visible.
 
-I went to archive.org and found previous version.
+I went to archive.org and found the previous version.
 [Previous Version](https://web.archive.org/web/20191019025026/https://www.techzim.co.zw/2017/06/tuning-intel-graphics-card-ubuntu-16-04/)
 
 On my system I did not have `20-intel.conf` in my `/usr/share/X11/xorg.conf.d/` directory. So I created one:
@@ -38,7 +38,7 @@ And I opened the file:
 
 `sudo gedit /usr/share/X11/xorg.conf.d/20-intel.conf`
 
-Pasted content saved and rebooted.
+Pasted the content, saved, and rebooted.
 
 ```
 Section "Device"
@@ -52,5 +52,5 @@ Section "Device"
 EndSection
 ```
 
-Just like this now I can run desktop and browser with gpu support(hardware acceleration).
+Just like that, now I can run the desktop and browser with GPU support (hardware acceleration).
 

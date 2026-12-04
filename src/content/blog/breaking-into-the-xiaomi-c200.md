@@ -5,7 +5,7 @@ date: 2026-10-16
 summary: "I wanted a local camera for my robot, with no cloud. The C200 had other ideas. Dumping, patching and reflashing its SPI flash, and the four bugs that cost me the most time."
 ---
 
-I have an Eufy RoboVac 35C I am slowly turning into something fully local — ESPHome, no vendor app, no cloud. It needs eyes. I had a Xiaomi C200 (MJSXJ14CM) sitting in a drawer, and it seemed like a free camera.
+I have a Eufy RoboVac 35C I am slowly turning into something fully local — ESPHome, no vendor app, no cloud. It needs eyes. I had a Xiaomi C200 (MJSXJ14CM) sitting in a drawer, and it seemed like a free camera.
 
 It is not free. It is a 16 MB flash chip, an Ingenic T31, and a lesson in reading your tools instead of trusting them.
 
