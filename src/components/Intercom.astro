@@ -96,7 +96,7 @@ const availabilityText = AVAILABILITY[availability] ?? AVAILABILITY.limited;
                 id="intercom-note"
                 type="text"
                 name="note"
-                placeholder="Write a note…"
+                placeholder="Ask a question…"
                 autocomplete="off"
                 maxlength="500"
                 data-note
@@ -694,7 +694,7 @@ const availabilityText = AVAILABILITY[availability] ?? AVAILABILITY.limited;
         composer.hidden = false;
         input.disabled = false;
         sendBtn.disabled = false;
-        input.placeholder = "Write a note…";
+        input.placeholder = isPage ? "Ask a question…" : "Write a note…";
         if (suggestions) suggestions.hidden = false;
         fallback?.classList.remove("is-alert");
         root.classList.remove("is-live");
