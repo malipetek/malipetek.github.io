@@ -23,20 +23,28 @@ export async function adminOperation(body, signal, fetcher = globalThis.fetch) {
 }
 
 /**
- * Start the chat for a ticket no local run opened, in its own folder. No
- * prompt goes out: the conversation opens on the ticket's activity, and the
- * composer is locked until the repo is pulled.
- * @returns {Promise<string>} the session id.
+ * The read-only briefing the operator asks for with "Brief me". A system
+ * ticket (a scheduled proposal, a digest) has no client agent or ticket
+ * branch, so its briefing reads the ticket alone.
  */
-/** The first turn of a ticket's chat: a read-only briefing, so the conversation opens on the ticket, not a blank start. */
-export function ticketBriefing(ticketId) {
-  return [
-    `Brief me on ticket #${ticketId} in a few short lines: what the client asked, what their own agent changed (its work is on branch malipetek/ticket-${ticketId} in this folder's git history), and what is on the preview now.`,
-    'Read only: change no file, run nothing that writes, and do not move the ticket. Use the admin tools and git log to read.',
-  ].join('\n');
+export function ticketBriefing(ticketId, { system = false } = {}) {
+  const ask = system
+    ? `Brief me on ticket #${ticketId} in a few short lines: what it proposes or reports, what it is waiting on, and what I should decide.`
+    : `Brief me on ticket #${ticketId} in a few short lines: what the client asked, what their own agent changed (its work is on branch malipetek/ticket-${ticketId} in this folder's git history), and what is on the preview now.`;
+  return [ask, 'Read only: change no file, run nothing that writes, and do not move the ticket. Use the admin tools and git log to read.'].join('\n');
 }
 
-export async function startTicketThread({ sessions, cwd, title, ticketId, preset = 'workspace-write', sessionId: reuse = null }) {
+/**
+ * Start the chat for a ticket no local run opened, in its own folder.
+ *
+ * Nothing is sent to the agent: opening a ticket must not start a paid run.
+ * With `docked` the host keeps the blank session in the docked chat, where
+ * the ticket's activity and dock show; "Brief me" sends the briefing on
+ * request. A host without docks hides a blank session, so there (only) the
+ * briefing still goes out as the first turn.
+ * @returns {Promise<string>} the session id.
+ */
+export async function startTicketThread({ sessions, cwd, title, ticketId, preset = 'workspace-write', sessionId: reuse = null, docked = false, system = false }) {
   if (typeof sessions?.create !== 'function') throw new Error('This host cannot start a conversation.');
   // A blank session already in the folder (an earlier open that never got its
   // first turn) is reused rather than left behind.
@@ -46,10 +54,8 @@ export async function startTicketThread({ sessions, cwd, title, ticketId, preset
     await reference.ready;
     const session = reference.binding.session;
     if (preset && typeof session.command === 'function') await session.command(`/permission ${preset}`).catch(() => undefined);
-    // The briefing is the turn that makes this a conversation (a session with
-    // no turn opens on the New Session start screen and hides from the tree).
-    if (ticketId != null && typeof session.prompt === 'function') {
-      const result = await session.prompt([{ type: 'text', text: ticketBriefing(ticketId) }], 'queue');
+    if (!docked && ticketId != null && typeof session.prompt === 'function') {
+      const result = await session.prompt([{ type: 'text', text: ticketBriefing(ticketId, { system }) }], 'queue');
       if (result?.ok === false) throw new Error(result.error?.message ?? 'The conversation rejected the briefing.');
     }
     if (title && typeof session.rename === 'function') await session.rename(title).catch(() => undefined);
@@ -57,6 +63,19 @@ export async function startTicketThread({ sessions, cwd, title, ticketId, preset
     reference.release?.();
   }
   return sessionId;
+}
+
+/** Send the read-only briefing into an open ticket chat, on the operator's request. */
+export async function briefTicket({ sessions, sessionId, ticketId, system = false }) {
+  if (typeof sessions?.retain !== 'function') throw new Error('This host cannot reach the conversation.');
+  const reference = sessions.retain(sessionId, { source: 'workspaceOperation' });
+  try {
+    await reference.ready;
+    const result = await reference.binding.session.prompt([{ type: 'text', text: ticketBriefing(ticketId, { system }) }], 'queue');
+    if (result?.ok === false) throw new Error(result.error?.message ?? 'The conversation rejected the briefing.');
+  } finally {
+    reference.release?.();
+  }
 }
 
 export function createTicketDetailReader({ ticketId, sessionId, api, update, thread = false }) {

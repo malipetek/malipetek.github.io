@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { linkedTicketDetail, startTicketThread, stripQuotedReply, ticketActivity, ticketBriefing } from './src/ticket-chat.mjs';
+import { briefTicket, linkedTicketDetail, startTicketThread, stripQuotedReply, ticketActivity, ticketBriefing } from './src/ticket-chat.mjs';
 
 const detail = { ticket: { id: 7 }, runs: [{ session_id: 'run-session' }] };
 
@@ -25,7 +25,7 @@ function fakeSessions() {
   };
 }
 
-test('a ticket chat starts with a read-only briefing turn, under a preset that asks before writing', async () => {
+test('on a host without docks, a ticket chat still starts with a read-only briefing turn', async () => {
   const sessions = fakeSessions();
   const id = await startTicketThread({ sessions, cwd: '/t/liftor-co-ticket-7', title: 'Ticket #7 — Orange', ticketId: 7 });
   assert.equal(id, 's-new');
@@ -45,6 +45,27 @@ test('a blank session already in the folder is reused, not duplicated', async ()
 
 test('the briefing names the ticket branch it can read', () => {
   assert.match(ticketBriefing(910047), /malipetek\/ticket-910047/);
+});
+
+test('opening a ticket on a host with docks sends nothing to the agent', async () => {
+  const sessions = fakeSessions();
+  const id = await startTicketThread({ sessions, cwd: '/t/x-ticket-7', title: 'Ticket #7', ticketId: 7, docked: true });
+  assert.equal(id, 's-new');
+  assert.deepEqual(sessions.calls.map((c) => c[0]), ['create', 'command', 'rename', 'release']);
+});
+
+test('Brief me sends the read-only briefing on request', async () => {
+  const sessions = fakeSessions();
+  await briefTicket({ sessions, sessionId: 's-old', ticketId: 7 });
+  const prompt = sessions.calls.find((c) => c[0] === 'prompt');
+  assert.match(prompt[1], /ticket #7/);
+  assert.match(prompt[1], /Read only/);
+});
+
+test('a system ticket briefing does not ask about a client agent or branch', () => {
+  const text = ticketBriefing(12, { system: true });
+  assert.doesNotMatch(text, /branch|client asked/);
+  assert.match(text, /Read only/);
 });
 
 test('a reply shows what the client wrote, not the message it quotes', () => {
