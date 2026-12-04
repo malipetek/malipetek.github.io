@@ -220,6 +220,9 @@ export class Storm {
   /* separation (bots keep their distance) */
   private sx!: Float32Array; private sy!: Float32Array; private sz!: Float32Array;
   private cellHead!: Int32Array; private cellNext!: Int32Array;
+  /* flybys: now and then a bot leaves the storm and swoops past the lens */
+  private flyT!: Float32Array; private flyDur!: Float32Array; private flyP!: Float32Array;
+  private nextFly = 2.5;
   private ray = new THREE.Raycaster();
   private gustPlane = new THREE.Plane();
   private viewProj = new THREE.Matrix4();
@@ -401,6 +404,8 @@ export class Storm {
     this.th = new Float32Array(n); this.r = new Float32Array(n);
     this.y = new Float32Array(n); this.vr = new Float32Array(n);
     this.vy = new Float32Array(n); this.homeY = new Float32Array(n); this.homeR = new Float32Array(n);
+    this.flyT = new Float32Array(n).fill(-1); this.flyDur = new Float32Array(n).fill(1);
+    this.flyP = new Float32Array(n * 9);
     this.phase0 = new Float32Array(n); this.emitAt = new Float32Array(n);
     this.sizeV = new Float32Array(n); this.pen = new Uint8Array(n);
     this.scrim = new Float32Array(n); this.screenGlyph = new Float32Array(n);
@@ -1296,7 +1301,7 @@ export class Storm {
       this.scrim[i] += (scr - this.scrim[i]) * Math.min(1, dt * 7);
 
       // writing: each bot trails code as it flies
-      if (t >= emitAt[i] && this.scrim[i] < 0.4) {
+      if (t >= emitAt[i] && this.scrim[i] < 0.4 && this.flyT[i] < 0) {
         emitAt[i] = t + ((0.3 + Math.random() * 0.5) * (1.3 - 0.45 * arm)) / surgeMul;
         const fx = -sn, fz = cs;
         this.emit(
@@ -1310,6 +1315,7 @@ export class Storm {
     this.windSum = windSum / n;
 
     // the glyphs already written: they spiral on and dry out
+    this.flybys(dt);
     this.stepGlyphs(dt, env);
 
     // bots' matrices: face the direction of travel, roll slightly
@@ -1379,6 +1385,73 @@ export class Storm {
       this.screenGlyph[i] = (Math.random() * 6) | 0;
     }
     sg.needsUpdate = true;
+  }
+
+  /** Every 1–2.5 s one bot peels off its band and flies a curve that
+      passes a couple of units in front of the camera, off to the side of
+      the portrait and the copy, then settles back into the storm. */
+  private flybys(dt: number) {
+    const n = this.n, t = this.simT;
+    const th = this.th, r = this.r, y = this.y, P = this.flyP;
+    // the camera's frame, in the storm's local space
+    const inv = this.rootInv;
+    const cam = new THREE.Vector3().setFromMatrixPosition(this.camera.matrixWorld).applyMatrix4(inv);
+    const e = this.camera.matrixWorld.elements;
+    const rot = new THREE.Matrix3().setFromMatrix4(inv);
+    const right = new THREE.Vector3(e[0], e[1], e[2]).applyMatrix3(rot).normalize();
+    const up = new THREE.Vector3(e[4], e[5], e[6]).applyMatrix3(rot).normalize();
+    const fwd = new THREE.Vector3(-e[8], -e[9], -e[10]).applyMatrix3(rot).normalize();
+
+    let flying = 0;
+    for (let i = 0; i < n; i++) if (this.flyT[i] >= 0) flying++;
+    if (t > this.nextFly && t > BUILD_MS && flying < 3) {
+      this.nextFly = t + 1 + Math.random() * 1.5;
+      const i = (Math.random() * n) | 0;
+      if (this.flyT[i] < 0 && this.scrim[i] < 0.1) {
+        const x0 = r[i] * Math.cos(th[i]), z0 = r[i] * Math.sin(th[i]);
+        // the near point: 1.6–3 units ahead of the lens, to the storm's
+        // side of the frame (right on desktop), a little high or low
+        const side = this.narrow ? (Math.random() < 0.5 ? -1 : 1) : 1;
+        const near = cam.clone()
+          .addScaledVector(fwd, 1.6 + Math.random() * 1.4)
+          .addScaledVector(right, side * (this.narrow ? 0.5 + Math.random() * 0.5 : 0.95 + Math.random() * 0.7))
+          .addScaledVector(up, (this.narrow ? 0.6 : 0.15) + Math.random() * 0.6);
+        // where it rejoins: its own band, a third of a turn on
+        const a2 = th[i] + 2 + Math.random() * 1.5, r2 = this.homeR[i];
+        const x2 = r2 * Math.cos(a2), y2 = this.homeY[i], z2 = r2 * Math.sin(a2);
+        // quadratic Bézier whose midpoint is the near point
+        const o = i * 9;
+        P[o] = x0; P[o + 1] = y[i]; P[o + 2] = z0;
+        P[o + 3] = 2 * near.x - (x0 + x2) / 2;
+        P[o + 4] = 2 * near.y - (y[i] + y2) / 2;
+        P[o + 5] = 2 * near.z - (z0 + z2) / 2;
+        P[o + 6] = x2; P[o + 7] = y2; P[o + 8] = z2;
+        this.flyT[i] = 0;
+        this.flyDur[i] = 2.4 + Math.random() * 1.2;
+      }
+    }
+
+    for (let i = 0; i < n; i++) {
+      if (this.flyT[i] < 0) continue;
+      this.flyT[i] += dt / this.flyDur[i];
+      const o = i * 9;
+      if (this.flyT[i] >= 1) {
+        this.flyT[i] = -1;
+        r[i] = Math.hypot(P[o + 6], P[o + 8]); th[i] = Math.atan2(P[o + 8], P[o + 6]); y[i] = P[o + 7];
+        this.vr[i] = 0; this.vy[i] = 0;
+        continue;
+      }
+      // ease in and out, so it swoops rather than shoots
+      const u = this.flyT[i], s = u * u * (3 - 2 * u), q = 1 - s;
+      const x = q * q * P[o] + 2 * q * s * P[o + 3] + s * s * P[o + 6];
+      const yy = q * q * P[o + 1] + 2 * q * s * P[o + 4] + s * s * P[o + 7];
+      const z = q * q * P[o + 2] + 2 * q * s * P[o + 5] + s * s * P[o + 8];
+      r[i] = Math.hypot(x, z); th[i] = Math.atan2(z, x); y[i] = yy;
+      this.vr[i] = 0; this.vy[i] = 0;
+      this.scrim[i] = 0;
+      // it writes as it goes: a sparse trail past the lens
+      if (Math.random() < dt * 4) this.emit(x, yy, z, 0.32 + Math.random() * 0.12);
+    }
   }
 
   /** Bots keep their distance: a spatial hash over the storm's local
