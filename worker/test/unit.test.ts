@@ -1123,6 +1123,10 @@ test('mcp: /mcp describes preview edits without bypassing approval', () => {
   assert.match(PORTAL_INSTRUCTIONS, /site_publish is a separate action/);
   assert.match(PORTAL_INSTRUCTIONS, /explicit confirmation/);
   assert.doesNotMatch(PORTAL_INSTRUCTIONS, /no approval|do not ask permission|costs nothing/);
+  // Connecting an app needs the client's browser session: send them to Codex desktop, never ask for keys in chat.
+  assert.match(PORTAL_INSTRUCTIONS, /Codex desktop/);
+  assert.match(PORTAL_INSTRUCTIONS, /Do not ask them to paste keys or passwords/);
+  assert.match(PORTAL_INSTRUCTIONS, /Do not create a duplicate/);
   // The safety facts stay true.
   assert.match(PORTAL_INSTRUCTIONS, /Changes go to the preview/);
   assert.match(PORTAL_INSTRUCTIONS, /every change, every review choice and every publish/);
