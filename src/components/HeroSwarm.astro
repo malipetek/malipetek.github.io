@@ -1,16 +1,24 @@
 ---
 /*
- * HERO SWARM — the immersive opening plate of the lab issue.
+ * HERO — THE EYE OF THE STORM.
  *
- * A Leonardo notebook page coming alive: a vellum sheet with faint
- * foxing and construction lines, on which a swarm of small mechanical
- * agents (boids with sprite bodies, engine + ink in
- * src/scripts/swarm/) assembles a renaissance study — an armillary
- * sphere, the Vitruvian frame, a wheel and escapement — by flying to
- * points along its strokes and leaving iron-gall ink that slowly
- * dries away. The cursor is a lodestone the flock orbits; a compass
- * follows it with eased lag; click, tap, Enter or Space turns to the
- * next plate. Reduced motion gets one finished still, no loop.
+ * The lab issue opens on a vellum sheet (the 2D ground, paper.ts) over
+ * which a 3D tempest turns: ~1900 code-writing agent bots — tiny
+ * engraved automatons with terminal bodies, stylus arms and screen
+ * faces — whirl in a hurricane funnel around Ali's portrait, which
+ * sits in the calm eye as a round medallion with an engraved
+ * instrument frame. The bots write as they fly: real code tokens
+ * trail behind them and dry away, so the storm itself is made of
+ * code being written. Armillary hairlines, the storm's axis and a
+ * horizon hold the Leonardo frame around it all; every few seconds a
+ * sanguine crack of code lightning flashes across the storm.
+ *
+ * First paint needs no JS: vellum, the portrait medallion (HTML) and
+ * the copy are server-rendered; three.js arrives as a lazy chunk and
+ * the storm fades in when ready. Pointer tilts the camera a few
+ * degrees and gusts bots aside; click, tap, Enter or Space is a
+ * surge — the storm races and throws a strike, then settles into
+ * the eye. Reduced motion gets one finished still, no loop.
  *
  * The stack below (the river, the cover spread, the tail) is never
  * touched by this: the animation lives and dies inside this block.
@@ -36,12 +44,20 @@ const {
 } = Astro.props;
 ---
 
-<section class="hero-swarm" data-hero-swarm tabindex="0" aria-label="A swarm of drafting agents sketches a renaissance study in ink. Press Enter, Space, click or tap for the next figure.">
-  {/* The four layers, back to front: vellum, construction, ink, agents. */}
+<section class="hero-swarm" data-hero-swarm tabindex="0" aria-label="A three-dimensional storm of code-writing agent bots whirls around Ali's portrait at the calm eye. Press Enter, Space, click or tap for a surge.">
+  {/* Back to front: the vellum sheet, the 3D storm over it, the
+      medallion (plain HTML: first paint + WebGL fallback), the
+      lightning flash, the sheet's dissolving edges. */}
   <canvas class="hero-c hero-ground" aria-hidden="true"></canvas>
-  <canvas class="hero-c hero-cons" aria-hidden="true"></canvas>
-  <canvas class="hero-c hero-trail" aria-hidden="true"></canvas>
-  <canvas class="hero-c hero-bots" aria-hidden="true"></canvas>
+  <canvas class="hero-c hero-storm" aria-hidden="true"></canvas>
+
+  <div class="hero-medal" aria-hidden="true">
+    <span class="medal-disc"><img src="/me.webp" alt="" width="150" height="143" /></span>
+    <span class="medal-dot"></span>
+    <span class="medal-label">M. Ali Petek · online</span>
+  </div>
+
+  <div class="hero-flash" aria-hidden="true"></div>
 
   {/* The sheet dissolves into the page at every edge — no hard box. */}
   <div class="hero-fade" aria-hidden="true"></div>
@@ -50,15 +66,16 @@ const {
   <div class="hero-marginalia" aria-hidden="true">
     <div class="hm hm-tl">
       <span data-hero-agents>agents: —</span>
-      <span data-hero-phase>flock: waking</span>
+      <span data-hero-phase>storm: waking</span>
     </div>
-    <div class="hm hm-tr"><span data-hero-plate>plate i</span></div>
+    <div class="hm hm-tr"><span>plate ii — the eye</span></div>
     <div class="hm hm-mirror">written left-handed · read it in a mirror</div>
     <div class="hm hm-note">
-      <span data-hero-fig>fig. 1 — armillary sphere</span>
-      <span data-hero-metrics>cohesion 0.42 · v 1.31 px/f</span>
+      <span data-hero-fig>fig. ii — tempestas machinarum</span>
+      <span data-hero-lines>lines written: 0</span>
+      <span data-hero-metrics>wind ·· m/s · surge 1.00×</span>
     </div>
-    <div class="hm hm-br"><span data-hero-coords>x ·· · · y ··</span></div>
+    <div class="hm hm-br"><span data-hero-coords>x ·· ·· y ··</span></div>
   </div>
 
   {/* The owner's wording — the one calm, crisp area of the sheet. */}
@@ -70,11 +87,19 @@ const {
 </section>
 
 <script>
-  // The engine is a bundled module (TypeScript is fine here); the
-  // import must sit inside the script tag, not the frontmatter, for
-  // Astro to carry it into the client bundle.
-  import { mountHeroSwarm } from "../scripts/swarm/engine";
-  mountHeroSwarm();
+  // three.js and the whole storm arrive as ONE lazy chunk (the import
+  // must sit inside this tag, not the frontmatter, and stays dynamic so
+  // first paint is vellum + medallion + copy with no WebGL at all).
+  const boot = () => {
+    import("../scripts/swarm/storm").then(({ mountHeroStorm }) => {
+      mountHeroStorm();
+    });
+  };
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot, { once: true });
+  } else {
+    boot();
+  }
 </script>
 
 <style is:global>
@@ -146,14 +171,112 @@ const {
   .hero-ground {
     z-index: 1;
   }
-  .hero-cons {
+
+  /* The 3D tempest: transparent WebGL over the vellum. The engine
+     eases its opacity in itself (reduced motion sets it once). */
+  .hero-storm {
     z-index: 2;
+    opacity: 0;
   }
-  .hero-trail {
+
+  /* ————— the medallion (first paint, and the calm eye's stand-in
+     until the 3D one is live; if WebGL never comes, it simply stays) ————— */
+
+  .hero-medal {
+    position: absolute;
     z-index: 3;
+    left: 57%;
+    top: 46%;
+    width: 0;
+    height: 0;
+    pointer-events: none;
+    transition:
+      opacity 700ms ease,
+      visibility 0s 700ms;
   }
-  .hero-bots {
+
+  .medal-disc {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: var(--medal-px, 150px);
+    height: var(--medal-px, 150px);
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+    /* engraved instrument frame: double hairline + a tick-like
+       outer ring, drawn with box-shadows so it stays crisp */
+    box-shadow:
+      0 0 0 1px rgba(43, 35, 24, 0.85),
+      0 0 0 4px rgba(244, 236, 219, 0.9),
+      0 0 0 5px rgba(43, 35, 24, 0.5),
+      0 0 0 8px rgba(244, 236, 219, 0);
+    background: #f2ead7;
+    overflow: hidden;
+  }
+
+  .medal-disc img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    /* slightly sepia/duotone, to sit on the vellum like a print */
+    filter: sepia(0.32) contrast(0.96) brightness(1.01);
+  }
+
+  .medal-dot {
+    position: absolute;
+    left: calc(var(--medal-px, 150px) / 2 * 0.94);
+    top: calc(var(--medal-px, 150px) / 2 * 0.98);
+    width: calc(var(--medal-px, 150px) * 0.09);
+    height: calc(var(--medal-px, 150px) * 0.09);
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+    background: #f2ead7;
+    box-shadow: inset 0 0 0 1.5px #2f8f4e;
+  }
+
+  .medal-dot::after {
+    content: '';
+    position: absolute;
+    inset: 22%;
+    border-radius: 50%;
+    background: #2f8f4e;
+    animation: medal-pulse 2.4s ease-in-out infinite;
+  }
+
+  @keyframes medal-pulse {
+    0%, 100% { transform: scale(1); opacity: 1; }
+    50% { transform: scale(1.35); opacity: 0.75; }
+  }
+
+  .medal-label {
+    position: absolute;
+    left: 0;
+    top: calc(var(--medal-px, 150px) / 2 + 14px);
+    transform: translateX(-50%);
+    white-space: nowrap;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--ink-faint);
+  }
+
+  /* Once the 3D eye owns the plate, the HTML medallion bows out. */
+  .hero-swarm[data-storm-live] .hero-medal {
+    opacity: 0;
+    visibility: hidden;
+  }
+
+  /* The lightning's one breath of vellum light. */
+  .hero-flash {
+    position: absolute;
+    inset: 0;
     z-index: 4;
+    pointer-events: none;
+    opacity: 0;
+    mix-blend-mode: normal;
   }
 
   /* The vellum fades into the page's own ground at every edge, so the
@@ -223,7 +346,7 @@ const {
     opacity: 0.85;
   }
 
-  /* The study's own caption, hanging by the drawing. */
+  /* The tempest's own caption, hanging by the eye. */
   .hm-note {
     right: var(--pad);
     top: 62%;
@@ -232,6 +355,13 @@ const {
     gap: 0.5rem;
     text-align: right;
     font-variant-numeric: tabular-nums;
+    /* a frosted vellum chip, so the readings stay legible over the storm */
+    padding: 0.7rem 0.85rem;
+    border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
+    border-radius: var(--r-md, 10px);
+    background: color-mix(in srgb, var(--bone) 72%, transparent);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
   }
 
   .hm-note [data-hero-fig] {
@@ -246,6 +376,33 @@ const {
     left: var(--pad);
     bottom: clamp(2rem, 7vh, 4.5rem);
     max-width: 56ch;
+  }
+
+  /* A soft vellum scrim behind the copy: the storm reads as ink wash
+     where the words sit, so the type keeps its contrast. */
+  .hero-copy::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    left: -6%;
+    right: -4%;
+    top: -18%;
+    bottom: -32%;
+    background: radial-gradient(
+      closest-side at 42% 52%,
+      rgba(244, 236, 219, 0.94),
+      rgba(244, 236, 219, 0.6) 62%,
+      rgba(244, 236, 219, 0) 100%
+    );
+  }
+
+  :root[data-theme='dark'] .hero-copy::before {
+    background: radial-gradient(
+      closest-side at 42% 52%,
+      rgba(37, 29, 18, 0.94),
+      rgba(37, 29, 18, 0.6) 62%,
+      rgba(37, 29, 18, 0) 100%
+    );
   }
 
   .hero-kicker {
@@ -303,11 +460,40 @@ const {
     text-wrap: pretty;
   }
 
-  /* ————— narrow: the sheet holds a smaller plate, fewer labels ————— */
+  /* ————— by candlelight ————— */
+
+  :root[data-theme='dark'] .medal-disc {
+    box-shadow:
+      0 0 0 1px rgba(216, 205, 178, 0.75),
+      0 0 0 4px rgba(37, 29, 18, 0.95),
+      0 0 0 5px rgba(216, 205, 178, 0.45),
+      0 0 0 8px rgba(37, 29, 18, 0);
+    background: #241b0e;
+  }
+
+  :root[data-theme='dark'] .medal-disc img {
+    filter: sepia(0.4) brightness(0.92) contrast(1.02);
+  }
+
+  :root[data-theme='dark'] .medal-dot {
+    background: #241b0e;
+    box-shadow: inset 0 0 0 1.5px #63c184;
+  }
+
+  :root[data-theme='dark'] .medal-dot::after {
+    background: #63c184;
+  }
+
+  /* ————— narrow: the eye rides high, the copy sits below it ————— */
 
   @media (max-width: 860px) {
     .hm-note {
       display: none;
+    }
+
+    .hero-medal {
+      left: 50%;
+      top: 28%;
     }
   }
 
@@ -320,6 +506,11 @@ const {
       .hero-swarm {
         height: max(400px, min(78svh, 720px));
       }
+    }
+
+    .hero-medal {
+      --medal-px: 96px;
+      top: 26%;
     }
 
     .hm-mirror,
@@ -340,6 +531,11 @@ const {
   @media (prefers-reduced-motion: reduce) {
     .hero-swarm {
       cursor: default;
+    }
+
+    /* no pulse, no breathing dot: the still plate holds its breath */
+    .medal-dot::after {
+      animation: none;
     }
   }
 </style>
