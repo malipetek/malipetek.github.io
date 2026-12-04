@@ -1876,7 +1876,30 @@ export class Storm {
 
 /* ————— mount ————— */
 
+/* Back/forward cache: pagehide disposed the storm and lost its WebGL
+   context, and a restored page runs no scripts. Remount on a restored
+   pageshow, on a fresh canvas (a lost context cannot be reused). */
+let restoreBound = false;
+const onRestore = (e: PageTransitionEvent) => {
+  if (!e.persisted) return;
+  const el = document.querySelector<HTMLElement>('[data-hero-swarm]');
+  if (!el) return;
+  const old = el.querySelector<HTMLCanvasElement>('.hero-storm');
+  if (old) {
+    const fresh = old.cloneNode(false) as HTMLCanvasElement;
+    fresh.removeAttribute('style');
+    old.replaceWith(fresh);
+  }
+  delete el.dataset.stormMounted;
+  delete el.dataset.stormLive;
+  mountHeroStorm();
+};
+
 export function mountHeroStorm() {
+  if (!restoreBound) {
+    restoreBound = true;
+    window.addEventListener('pageshow', onRestore);
+  }
   const el = document.querySelector<HTMLElement>('[data-hero-swarm]');
   if (!el || el.dataset.stormMounted) return;
   el.dataset.stormMounted = '1';
