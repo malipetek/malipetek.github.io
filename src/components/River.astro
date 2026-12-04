@@ -44,7 +44,7 @@ const G = buildRiver(items, jobs);
    with no script, and the plate swaps as marks are hovered. */
 const newest =
   [...items]
-    .filter((item) => item.lane === 'writing' || item.lane === 'products')
+    .filter((item) => item.href && (item.lane === 'writing' || item.lane === 'products'))
     .sort((a, b) => b.at - a.at)[0] ?? null;
 
 const laneHref = (href: string, external?: boolean) =>
@@ -133,8 +133,10 @@ const markLabel = (m: (typeof G.marks)[number]) =>
           }
 
           {
-            G.marks.map((m) => (
-              <a
+            G.marks.map((m) => {
+              const Mark = m.item.href ? 'a' : 'span';
+              return (
+              <Mark
                 class:list={[
                   'mark',
                   `mark--${m.item.lane}`,
@@ -142,7 +144,7 @@ const markLabel = (m: (typeof G.marks)[number]) =>
                   m.count > 1 && 'mark--merged',
                   m.labelled && `mark--lbl-${m.side}`,
                 ]}
-                href={m.item.href}
+                {...(m.item.href ? { href: m.item.href } : { tabindex: 0, role: 'img' })}
                 style={`left:${m.x}px;top:${m.y}px`}
                 data-kind={m.item.kind}
                 data-title={m.item.title}
@@ -169,8 +171,9 @@ const markLabel = (m: (typeof G.marks)[number]) =>
                     {m.item.title}
                   </span>
                 )}
-              </a>
-            ))
+              </Mark>
+              );
+            })
           }
 
           <span class="now-tag" aria-hidden="true" style={`left:${G.xNow}px;top:${G.trunkY}px`}>
@@ -400,7 +403,9 @@ const markLabel = (m: (typeof G.marks)[number]) =>
       const d = (mark as HTMLElement).dataset;
       specKind.textContent = d.kind ?? '';
       specTitle.textContent = d.title ?? mark.getAttribute('title') ?? '';
-      specTitle.setAttribute('href', mark.getAttribute('href') ?? '#');
+      const markHref = mark.getAttribute('href');
+      if (markHref) specTitle.setAttribute('href', markHref);
+      else specTitle.removeAttribute('href');
       specMeta.textContent = [d.when, d.blurb, d.count ? `×${d.count}` : '']
         .filter(Boolean)
         .join(' · ');

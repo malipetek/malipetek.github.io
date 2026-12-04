@@ -23,7 +23,8 @@ export interface RiverItem {
   /** ms UTC — the real date of the thing. */
   at: number;
   title: string;
-  href: string;
+  /** Absent for work that has no page yet: the dot shows a title and a date. */
+  href?: string;
   external?: boolean;
   /** Short truth about what it is: "post · linux", "entry · solved". */
   kind: string;

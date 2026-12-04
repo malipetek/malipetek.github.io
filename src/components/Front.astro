@@ -25,6 +25,7 @@ import { getPosts } from "../lib/posts.js";
 import { kbDb, listKbEntries, kbFacets, KB_STATUS, type KbSummary } from "../lib/kb";
 import { getPlugins, PLUGIN_BORN, pluginRelease } from "../lib/plugins";
 import { JOBS } from "../lib/experience.js";
+import { WORKSHOP } from "../data/workshop";
 import Cover from "./Cover.astro";
 import HeroSwarm from "./HeroSwarm.astro";
 import River from "./River.astro";
@@ -270,6 +271,22 @@ const newestDated = riverItems.reduce<RiverItem | null>(
   null,
 );
 if (newestDated) updated = fmtDate(new Date(newestDated.at), true);
+
+/* Work with no page yet: a title and a date on its branch, nothing more.
+   Added after the "Updated" date so that date still follows the feed. */
+for (const w of WORKSHOP) {
+  const date = new Date(`${w.date}T12:00:00Z`);
+  riverItems.push({
+    id: `work-${w.id}`,
+    lane: w.lane,
+    at: date.getTime(),
+    title: w.title,
+    kind: w.lane === "clients" ? "client work" : "side project",
+    blurb: "",
+    iso: String(date.getUTCFullYear()),
+    cover: { kind: "project", seed: w.id, sub: w.kind },
+  });
+}
 
 /* The chapters behind the water. */
 const riverJobs: RiverJob[] = JOBS.map((j) => ({
