@@ -77,6 +77,57 @@ function monoFont(px: number, weight = 600) {
   return `${weight} ${px}px "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace`;
 }
 
+/** Six happy faces for the bots' screens: closed ^ ^ eyes, dot eyes,
+    a wink, a grin, blush in red chalk. Drawn centred at the origin. */
+function drawHappy(ctx: CanvasRenderingContext2D, v: number, cw: number, ch: number, pal: PaperPal) {
+  const u = Math.min(cw, ch);
+  const ex = u * 0.17, ey = -u * 0.08, lw = u * 0.055;
+  ctx.strokeStyle = pal.ink;
+  ctx.fillStyle = pal.ink;
+  ctx.lineWidth = lw;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  const caret = (x: number) => {
+    ctx.beginPath();
+    ctx.moveTo(x - u * 0.075, ey + u * 0.04);
+    ctx.lineTo(x, ey - u * 0.045);
+    ctx.lineTo(x + u * 0.075, ey + u * 0.04);
+    ctx.stroke();
+  };
+  const dot = (x: number) => { ctx.beginPath(); ctx.arc(x, ey, u * 0.05, 0, Math.PI * 2); ctx.fill(); };
+  const wink = (x: number) => { ctx.beginPath(); ctx.moveTo(x - u * 0.07, ey); ctx.lineTo(x + u * 0.07, ey); ctx.stroke(); };
+  // eyes
+  if (v === 0 || v === 4) { caret(-ex); caret(ex); }
+  else if (v === 2) { dot(-ex); wink(ex); }
+  else { dot(-ex); dot(ex); }
+  // mouth
+  const my = u * 0.1;
+  if (v === 1 || v === 4) {
+    // open grin
+    ctx.beginPath();
+    ctx.moveTo(-u * 0.17, my);
+    ctx.lineTo(u * 0.17, my);
+    ctx.arc(0, my, u * 0.17, 0, Math.PI);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    ctx.beginPath();
+    ctx.arc(0, my - u * 0.04, u * 0.16, Math.PI * 0.15, Math.PI * 0.85);
+    ctx.stroke();
+  }
+  // blush
+  if (v === 3 || v === 0) {
+    ctx.fillStyle = pal.accent;
+    ctx.globalAlpha = 0.55;
+    for (const sx of [-1, 1]) {
+      ctx.beginPath();
+      ctx.ellipse(sx * u * 0.29, u * 0.06, u * 0.06, u * 0.035, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+}
+
 /** Screen-face atlas: 6 cells, one per glyph, engraved bezel. */
 export function buildScreenAtlas(pal: PaperPal): Atlas {
   const cw = SCREEN_CELL_W * OVER, ch = SCREEN_CELL_H * OVER;
@@ -97,12 +148,9 @@ export function buildScreenAtlas(pal: PaperPal): Atlas {
     ctx.beginPath();
     ctx.rect(-cw * 0.36, -ch * 0.36, cw * 0.72, ch * 0.72);
     ctx.stroke();
-    // the glyph itself, in the pen (sanguine on some faces is set
-    // per-bot by the engine tinting the material, not here)
+    // a happy face on every screen, six moods of glad
     ctx.globalAlpha = 1;
-    ctx.fillStyle = pal.ink;
-    ctx.font = monoFont(ch * 0.40);
-    ctx.fillText(SCREEN_GLYPHS[i], 0, ch * 0.02);
+    drawHappy(ctx, i, cw, ch, pal);
     ctx.restore();
   }
   return { canvas, cols: SCREEN_COLS, rows: 1 };

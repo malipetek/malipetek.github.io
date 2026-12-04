@@ -210,6 +210,16 @@ export class Storm {
   private ptrSeen = false; private ptrIn = false;
   private yawE = 0; private pitchE = 0;
   private gust = new THREE.Vector3(0, 999, 0); private gustOn = false;
+  /** The storm's own plane, tilted and slowly precessing, so its near
+      edge sometimes sweeps up close past the camera. */
+  private stormRoot = new THREE.Group();
+  private rootInv = new THREE.Matrix4();
+  private camLocal = new THREE.Matrix4();
+  private gustLocal = new THREE.Vector3();
+  private medalCx = 0; private medalCy = 0; private medalPx = 0;
+  /* separation (bots keep their distance) */
+  private sx!: Float32Array; private sy!: Float32Array; private sz!: Float32Array;
+  private cellHead!: Int32Array; private cellNext!: Int32Array;
   private ray = new THREE.Raycaster();
   private gustPlane = new THREE.Plane();
   private viewProj = new THREE.Matrix4();
@@ -401,7 +411,9 @@ export class Storm {
       // top of the storm stays a swirl with air in it, not a wall
       // a disk: densest at the eyewall, thinning toward the rim; the
       // wall itself towers a little, the outer bands lie flat
-      const hr = EYE_R + 0.25 + Math.pow(Math.random(), 1.7) * (OUTER_R - EYE_R);
+      const hr = Math.random() < 0.12
+        ? OUTER_R + Math.random() * 5.5
+        : EYE_R + 0.25 + Math.pow(Math.random(), 1.7) * (OUTER_R - EYE_R);
       const wall = Math.exp(-Math.pow((hr - EYE_R) / 1.6, 2));
       const yy = (Math.random() - 0.5) * (0.5 + 2.6 * wall) + 0.5 * wall;
       this.homeR[i] = hr;
@@ -591,9 +603,10 @@ export class Storm {
     }
     this.screenMesh.instanceColor = new THREE.InstancedBufferAttribute(stints, 3);
 
+    if (!this.stormRoot.parent) this.scene.add(this.stormRoot);
     for (const m of [this.botsMesh, this.hullMesh, this.screenMesh]) {
       m.frustumCulled = false;
-      this.scene.add(m);
+      this.stormRoot.add(m);
     }
   }
 
@@ -643,7 +656,8 @@ export class Storm {
     const fadeAttr = new THREE.InstancedBufferAttribute(this.gFade, 1);
     fadeAttr.setUsage(THREE.DynamicDrawUsage);
     g.setAttribute('aFade', fadeAttr);
-    this.scene.add(this.glyphMesh);
+    if (!this.stormRoot.parent) this.scene.add(this.stormRoot);
+    this.stormRoot.add(this.glyphMesh);
   }
 
   /* ————— the avatar: the calm eye ————— */
@@ -672,16 +686,14 @@ export class Storm {
         uniform vec3 uPaper; uniform vec3 uInk;
         uniform float uReady;
         void main() {
+          // the photo as it is: no duotone, no tint
           vec4 tex = texture2D(uMap, vUv);
-          float l = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
-          float t = smoothstep(0.13, 0.87, l);
-          vec3 col = mix(uInk, uPaper, t);
           vec2 p = vUv - 0.5;
           float rr = length(p) * 2.0;
-          col = mix(col, uInk, smoothstep(0.70, 0.99, rr) * 0.42); // engraved rim
           float alpha = tex.a * uReady * (1.0 - smoothstep(0.94, 1.0, rr));
           if (alpha < 0.5) discard;
-          gl_FragColor = vec4(col, 1.0);
+          gl_FragColor = vec4(tex.rgb, 1.0);
+          #include <colorspace_fragment>
         }`,
       transparent: false,
       side: THREE.DoubleSide,
@@ -1169,7 +1181,7 @@ export class Storm {
   /** One simulation step: the vortex itself. */
   private step(dt: number, env: number) {
     const t = this.simT;
-    const surgeMul = 1 + 1.45 * env;
+    const surgeMul = 1; void env;
     const buildK = t < BUILD_MS ? 0.42 + 0.58 * smooth(t / BUILD_MS) : 1;
     const n = this.n;
     const th = this.th, r = this.r, y = this.y, vr = this.vr, vy = this.vy;
@@ -1177,7 +1189,7 @@ export class Storm {
     const noise = this.noise;
     const ex = this.excl;
     const m = this.viewProj.elements;
-    const gust = this.gustOn ? this.gust : null;
+    const gust = this.gustOn ? this.gustLocal : null;
     let windSum = 0;
 
     // projection matrix for the copy-zone wash (computed from the world
@@ -1185,6 +1197,21 @@ export class Storm {
     this.camera.updateMatrixWorld();
     this.viewInv.copy(this.camera.matrixWorld).invert();
     this.viewProj.multiplyMatrices(this.camera.projectionMatrix, this.viewInv);
+    // the storm's plane: ~32° of tilt whose axis turns once every ~100s
+    const TILT = 0.56, ph = t * 0.063 + 2.2;
+    this.stormRoot.rotation.set(TILT * Math.cos(ph), 0, TILT * Math.sin(ph));
+    this.stormRoot.updateMatrixWorld(true);
+    this.viewProj.multiply(this.stormRoot.matrixWorld);
+    this.rootInv.copy(this.stormRoot.matrixWorld).invert();
+    this.gustLocal.copy(this.gust).applyMatrix4(this.rootInv);
+    // keep the portrait clear: where is the medallion on screen?
+    {
+      const o = new THREE.Vector3(0, 0, 0).project(this.camera);
+      this.medalCx = (o.x * 0.5 + 0.5) * this.w;
+      this.medalCy = (0.5 - o.y * 0.5) * this.h;
+      this.medalPx = this.medal.scale.x * this.pxPerWorld;
+    }
+    this.separate(dt);
 
     for (let i = 0; i < n; i++) {
       const yi = y[i], ri = r[i], ti = th[i];
@@ -1257,6 +1284,15 @@ export class Storm {
           }
         }
       }
+      {
+        const cw = m[3] * x + m[7] * nyi + m[11] * z + m[15];
+        if (cw > 0.05 && cw < m[15]) {
+          const qx = ((m[0] * x + m[4] * nyi + m[8] * z + m[12]) / cw * 0.5 + 0.5) * this.w - this.medalCx;
+          const qy = (0.5 - (m[1] * x + m[5] * nyi + m[9] * z + m[13]) / cw * 0.5) * this.h - this.medalCy;
+          const d = Math.hypot(qx, qy), R = this.medalPx * 1.25 + 26;
+          if (d < R) scr = Math.max(scr, clamp((R - d) / 30, 0, 1));
+        }
+      }
       this.scrim[i] += (scr - this.scrim[i]) * Math.min(1, dt * 7);
 
       // writing: each bot trails code as it flies
@@ -1286,6 +1322,9 @@ export class Storm {
     const n = this.n;
     const th = this.th, r = this.r, y = this.y, vr = this.vr, vy = this.vy, sizeV = this.sizeV, phase = this.phase0;
     const t = this.simT;
+    // the camera, in the storm's own frame: the bots turn their happy
+    // screens toward whoever is watching as they fly
+    const cam = new THREE.Vector3().setFromMatrixPosition(this.camera.matrixWorld).applyMatrix4(this.rootInv);
     for (let i = 0; i < n; i++) {
       const ti = th[i], ri = r[i], yi = y[i];
       const cs = Math.cos(ti), sn = Math.sin(ti);
@@ -1296,6 +1335,14 @@ export class Storm {
       let fz = cs * omegaR + vr[i] * sn;
       const fl = Math.hypot(fx, fy, fz) + 1e-5;
       fx /= fl; fy /= fl; fz /= fl;
+      {
+        let lx = cam.x - ri * cs, ly = cam.y - yi, lz = cam.z - ri * sn;
+        const ll = Math.hypot(lx, ly, lz) + 1e-5;
+        lx /= ll; ly /= ll; lz /= ll;
+        fx = fx * 0.35 + lx * 0.65; fy = fy * 0.35 + ly * 0.65; fz = fz * 0.35 + lz * 0.65;
+        const fl2 = Math.hypot(fx, fy, fz) + 1e-5;
+        fx /= fl2; fy /= fl2; fz /= fl2;
+      }
       // up: radial outward, blended with the world's up
       let ux = cs * 0.5, uy = 0.865, uz = sn * 0.5;
       const ul = Math.hypot(ux, uy, uz);
@@ -1334,18 +1381,78 @@ export class Storm {
     sg.needsUpdate = true;
   }
 
+  /** Bots keep their distance: a spatial hash over the storm's local
+      space, and a soft spring between any two closer than SEP — they
+      bump and slide off each other, never pass through. */
+  private separate(dt: number) {
+    const n = this.n;
+    if (!this.sx || this.sx.length !== n) {
+      this.sx = new Float32Array(n); this.sy = new Float32Array(n); this.sz = new Float32Array(n);
+      this.cellNext = new Int32Array(n);
+      this.cellHead = new Int32Array(64 * 16 * 64);
+    }
+    const SEP = 0.46, CS = 0.5, NX = 64, NY = 16, NZ = 64;
+    const OX = 16, OY = 4;
+    const th = this.th, r = this.r, y = this.y;
+    const sx = this.sx, sy = this.sy, sz = this.sz;
+    const head = this.cellHead, next = this.cellNext;
+    head.fill(-1);
+    const cellOf = (x: number, yy: number, z: number) => {
+      const cx = ((x + OX) / CS) | 0, cy = ((yy + OY) / CS) | 0, cz = ((z + OX) / CS) | 0;
+      if (cx < 0 || cy < 0 || cz < 0 || cx >= NX || cy >= NY || cz >= NZ) return -1;
+      return (cy * NZ + cz) * NX + cx;
+    };
+    for (let i = 0; i < n; i++) {
+      const x = r[i] * Math.cos(th[i]), z = r[i] * Math.sin(th[i]);
+      sx[i] = x; sy[i] = y[i]; sz[i] = z;
+      const c = cellOf(x, y[i], z);
+      if (c < 0) { next[i] = -1; continue; }
+      next[i] = head[c]; head[c] = i;
+    }
+    const k = 9 * dt;
+    for (let i = 0; i < n; i++) {
+      const x = sx[i], yy = sy[i], z = sz[i];
+      const cx = ((x + OX) / CS) | 0, cy = ((yy + OY) / CS) | 0, cz = ((z + OX) / CS) | 0;
+      let fx = 0, fy = 0, fz = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const gy = cy + dy; if (gy < 0 || gy >= NY) continue;
+        for (let dz = -1; dz <= 1; dz++) {
+          const gz = cz + dz; if (gz < 0 || gz >= NZ) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            const gx = cx + dx; if (gx < 0 || gx >= NX) continue;
+            for (let j = head[(gy * NZ + gz) * NX + gx]; j >= 0; j = next[j]) {
+              if (j === i) continue;
+              const ddx = x - sx[j], ddy = yy - sy[j], ddz = z - sz[j];
+              const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+              if (d2 >= SEP * SEP || d2 < 1e-8) continue;
+              const d = Math.sqrt(d2), push = (SEP - d) / SEP;
+              fx += (ddx / d) * push; fy += (ddy / d) * push; fz += (ddz / d) * push;
+            }
+          }
+        }
+      }
+      if (fx === 0 && fy === 0 && fz === 0) continue;
+      // push → radial, tangential and vertical parts of the bot's own frame
+      const ri = r[i] || 1e-3, cs = x / ri, sn = z / ri;
+      this.vr[i] += (fx * cs + fz * sn) * k * 6;
+      this.vy[i] += fy * k * 6;
+      th[i] += ((-fx * sn + fz * cs) * k * 0.9) / ri;
+    }
+  }
+
   /** Advect + fade the written glyphs; billboard them to the camera. */
   private stepGlyphs(dt: number, env: number) {
     const M = this.M;
     const mesh = this.glyphMesh!;
     const arr = mesh.instanceMatrix.array as Float32Array;
-    const e = this.camera.matrixWorld.elements;
+    this.camLocal.multiplyMatrices(this.rootInv, this.camera.matrixWorld);
+    const e = this.camLocal.elements;
     const rx = e[0], ry = e[1], rz = e[2];
     const ux = e[4], uy = e[5], uz = e[6];
     const bx = e[8], by = e[9], bz = e[10];
     const ex = this.excl;
     const m = this.viewProj.elements;
-    const surgeMul = 1 + 1.45 * env;
+    const surgeMul = 1; void env;
     const t = this.simT;
     let live = 0;
     for (let i = 0; i < M; i++) {
@@ -1390,6 +1497,16 @@ export class Storm {
           ) {
             f *= 0.45;
           }
+        }
+      }
+      {
+        const cw = m[3] * x + m[7] * yy + m[11] * z + m[15];
+        if (cw > 0.05 && cw < m[15] + 1.5) {
+          const qx = ((m[0] * x + m[4] * yy + m[8] * z + m[12]) / cw * 0.5 + 0.5) * this.w - this.medalCx;
+          const qy = (0.5 - (m[1] * x + m[5] * yy + m[9] * z + m[13]) / cw * 0.5) * this.h - this.medalCy;
+          const R = this.medalPx * 1.2 + 18;
+          const d = Math.hypot(qx, qy);
+          if (d < R) f *= clamp((d - R * 0.8) / (R * 0.2), 0, 1);
         }
       }
       this.gFade[i] = f;
