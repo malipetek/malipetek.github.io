@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { briefTicket, linkedTicketDetail, startTicketThread, stripQuotedReply, ticketActivity, ticketBriefing } from './src/ticket-chat.mjs';
+import { briefTicket, linkedTicketDetail, startTicketThread, stripQuotedReply, ticketActivity, ticketBriefing, ticketOpeningText } from './src/ticket-chat.mjs';
 
 const detail = { ticket: { id: 7 }, runs: [{ session_id: 'run-session' }] };
 
@@ -104,4 +104,62 @@ test('every row names its kind, and only the rows a person wrote carry an author
   assert.deepEqual(rows.map((row) => row.author),
     [undefined, 'client@example.com', 'You', 'You', undefined, undefined, undefined, undefined]);
   assert.equal(rows[1].text, 'heyo', 'the quoted tail is gone from the client row');
+});
+
+test('opening row shows the full ticket title, source, and work packet when a proposal has no messages', () => {
+  const rows = ticketActivity({
+    ticket: {
+      id: 910069,
+      title: 'Proposal from Scheduled Reliability Monitor',
+      status: 'new',
+      kind: 'client',
+      project_name: 'Demo Bakery Site',
+      proposed: true,
+      proposalSource: 'automation',
+      reporterName: 'Automation (reliability-monitor)',
+      created_at: 1796364060,
+      workPacket: {
+        why: 'Proposal from Scheduled Reliability Monitor — {"automationId":"auto_1","slotKey":"2026-12-04T06:00Z"}',
+        doneChecks: [
+          'The change does what "Proposal from Scheduled Reliability Monitor" asks',
+          'The project builds and the preview still works',
+        ],
+        protectedAreas: [{ path: 'src/checkout', note: 'Needs review' }],
+        outcome: 'Monitor reports healthy uptime',
+      },
+    },
+    messages: [],
+    runs: [],
+  });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].label, 'Proposal · automation');
+  assert.equal(rows[0].kind, 'status');
+  assert.match(rows[0].text, /Ticket #910069 — Proposal from Scheduled Reliability Monitor/);
+  assert.match(rows[0].text, /Project: Demo Bakery Site · From: Automation \(reliability-monitor\) · Status: new/);
+  assert.match(rows[0].text, /Why\nProposal from Scheduled Reliability Monitor/);
+  assert.match(rows[0].text, /What done looks like\n- The change does what/);
+  assert.match(rows[0].text, /Protected areas\n- src\/checkout — Needs review/);
+  assert.match(rows[0].text, /Outcome\nMonitor reports healthy uptime/);
+});
+
+test('ticketOpeningText parses raw JSON work_packet strings and lists message attachments', () => {
+  const text = ticketOpeningText({
+    id: 42,
+    title: 'Menü düzeltmesi',
+    title_en: 'Menu fix',
+    client_name: 'Ayşe',
+    client_email: 'ayse@example.com',
+    work_packet: JSON.stringify({ why: 'Update prices', doneChecks: ['Prices match PDF'] }),
+  });
+  assert.match(text, /Ticket #42 — Menu fix/);
+  assert.match(text, /Original title: Menü düzeltmesi/);
+  assert.match(text, /Client: Ayşe · ayse@example\.com/);
+  assert.match(text, /Why\nUpdate prices/);
+
+  const rows = ticketActivity({
+    ticket: { id: 42, title: 'Menu fix', created_at: 1000, client_email: 'ayse@example.com' },
+    messages: [{ id: 1, author: 'client', body: 'See screenshot', files: [{ name: 'menu.png' }], created_at: 2000 }],
+    runs: [],
+  });
+  assert.match(rows[1].text, /See screenshot\nAttachments: menu\.png/);
 });

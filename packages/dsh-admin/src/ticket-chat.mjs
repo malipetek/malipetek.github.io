@@ -133,6 +133,69 @@ export function stripQuotedReply(body) {
   return kept === '' ? body.trim() : kept;
 }
 
+function parseTicketWorkPacket(ticket) {
+  let raw = ticket?.workPacket ?? ticket?.work_packet ?? null;
+  if (typeof raw === 'string') {
+    try { raw = JSON.parse(raw); } catch { return null; }
+  }
+  if (!raw || typeof raw !== 'object') return null;
+  const why = typeof raw.why === 'string' ? raw.why.trim() : '';
+  const outcome = typeof raw.outcome === 'string' ? raw.outcome.trim() : '';
+  const doneChecks = Array.isArray(raw.doneChecks)
+    ? raw.doneChecks.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean)
+    : [];
+  const protectedAreas = Array.isArray(raw.protectedAreas)
+    ? raw.protectedAreas
+        .map((area) => (typeof area === 'string' ? area.trim() : [area?.path, area?.note].map((s) => (typeof s === 'string' ? s.trim() : '')).filter(Boolean).join(' — ')))
+        .filter(Boolean)
+    : [];
+  if (!why && !outcome && !doneChecks.length && !protectedAreas.length) return null;
+  return { why, doneChecks, protectedAreas, outcome };
+}
+
+/**
+ * Full opening text for a ticket in its chat view so the operator can read the
+ * entire title, reporter/source, and work packet before deciding whether to ask
+ * for a briefing or approve/decline.
+ */
+export function ticketOpeningText(ticket) {
+  if (!ticket) return '';
+  const title = (typeof ticket.title_en === 'string' && ticket.title_en.trim()) || (typeof ticket.title === 'string' && ticket.title.trim()) || '';
+  const originalTitle = typeof ticket.title === 'string' ? ticket.title.trim() : '';
+  const headerLines = [title ? `Ticket #${ticket.id} — ${title}` : `Ticket #${ticket.id} opened`];
+  if (typeof ticket.title_en === 'string' && ticket.title_en.trim() && originalTitle && originalTitle !== ticket.title_en.trim()) {
+    headerLines.push(`Original title: ${originalTitle}`);
+  }
+  const meta = [];
+  if (typeof ticket.project_name === 'string' && ticket.project_name.trim()) meta.push(`Project: ${ticket.project_name.trim()}`);
+  const reporter = (typeof ticket.reporterName === 'string' && ticket.reporterName.trim())
+    || (typeof ticket.reporter_name === 'string' && ticket.reporter_name.trim())
+    || '';
+  if (reporter) {
+    meta.push(`From: ${reporter}`);
+  } else if (ticket.kind === 'system') {
+    meta.push('My task');
+  } else {
+    const client = [ticket.client_name, ticket.client_email]
+      .map((value) => (typeof value === 'string' ? value.trim() : ''))
+      .filter(Boolean)
+      .join(' · ');
+    if (client) meta.push(`Client: ${client}`);
+  }
+  if (typeof ticket.status === 'string' && ticket.status.trim()) meta.push(`Status: ${ticket.status.trim()}`);
+  if (meta.length) headerLines.push(meta.join(' · '));
+
+  const sections = [headerLines.join('\n')];
+  const packet = parseTicketWorkPacket(ticket);
+  if (packet) {
+    if (packet.why) sections.push(`Why\n${packet.why}`);
+    if (packet.doneChecks.length) sections.push(`What done looks like\n${packet.doneChecks.map((check) => `- ${check}`).join('\n')}`);
+    if (packet.protectedAreas.length) sections.push(`Protected areas\n${packet.protectedAreas.map((area) => `- ${area}`).join('\n')}`);
+    if (packet.outcome) sections.push(`Outcome\n${packet.outcome}`);
+  }
+  return sections.join('\n\n');
+}
+
 export function ticketActivity(detail) {
   if (!detail) return [];
   const rows = new Map();
@@ -145,7 +208,11 @@ export function ticketActivity(detail) {
       rows.set(id, { id, time, label, text, kind, ...(author ? { author } : {}) });
     }
   };
-  add('opened', ticket.created_at, 'Ticket status', `Ticket #${ticket.id} opened`, 'status');
+  const proposalSource = (typeof ticket.proposalSource === 'string' && ticket.proposalSource.trim())
+    || (typeof ticket.proposal_source === 'string' && ticket.proposal_source.trim())
+    || '';
+  const openLabel = ticket.proposed ? (proposalSource ? `Proposal · ${proposalSource}` : 'Proposal') : 'Ticket status';
+  add('opened', ticket.created_at, openLabel, ticketOpeningText(ticket), 'status');
   for (const message of detail.messages ?? []) {
     if (!Number.isSafeInteger(message?.id) || typeof message.body !== 'string') continue;
     const label = message.author === 'system' ? 'Ticket status'
@@ -157,9 +224,14 @@ export function ticketActivity(detail) {
     // The client has an identity on the ticket; ours is always us.
     const author = kind === 'client' ? (ticket.client_email || 'Client')
       : kind === 'team' || kind === 'note' ? 'You' : undefined;
-    add(`message:${message.id}`, message.created_at, label, stripQuotedReply(message.body), kind, author);
+    const body = stripQuotedReply(message.body);
+    const files = Array.isArray(message.files)
+      ? message.files.map((file) => (typeof file?.name === 'string' ? file.name.trim() : '')).filter(Boolean)
+      : [];
+    const text = files.length ? [body, `Attachments: ${files.join(', ')}`].filter(Boolean).join('\n') : body;
+    add(`message:${message.id}`, message.created_at, label, text, kind, author);
   }
-  for (const run of detail.runs) {
+  for (const run of detail.runs ?? []) {
     if (!Number.isSafeInteger(run?.id)) continue;
     add(`run:${run.id}:start`, run.started_at, 'Fleet run', `Run #${run.id} started`, 'run');
     add(`run:${run.id}:finish`, run.finished_at, 'Fleet run', `Run #${run.id} finished${typeof run.status === 'string' ? ` · ${run.status}` : ''}`, 'run');
