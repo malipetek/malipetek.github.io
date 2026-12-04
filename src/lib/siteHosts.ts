@@ -225,7 +225,7 @@ export function hostRedirect(request: Request): Response | null {
     // the portal home. The query string always survives: magic links
     // (/portal/verify?token=…) and ticket deep links carry their state there.
     const moved = MOVED[path];
-    if (moved) {
+    if (moved && isPortalSurface(path)) {
       return new Response(null, { status: 301, headers: { location: `${PORTAL_ORIGIN}${moved}` } });
     }
     if (isPortalSurface(path)) {
