@@ -11,7 +11,7 @@
  *
  * @module @malipetek/dsh-admin
  */
-import { createTicketDetailReader, ticketActivity, sendTicketMessage, requestTicketWorkspace, migrateTicketView, adminOperation, startTicketThread } from './ticket-chat.mjs';
+import { createTicketDetailReader, ticketActivity, sendTicketMessage, requestTicketWorkspace, migrateTicketView, adminOperation, startTicketThread, briefTicket } from './ticket-chat.mjs';
 import { createConfirmAsk } from './confirm-ask.mjs';
 import { startSuperagent } from '../superagent-start.mjs';
 import { pickedDirectory } from '../picked-directory.mjs';
@@ -564,6 +564,15 @@ function apply(ctx) {
         const row = list?.getSnapshot?.()?.byId?.[sessionId];
         return row?.cwd === undefined ? undefined : `${row.cwd}${SEP}${typeof row.title === 'string' ? row.title : ''}`;
       },
+    );
+  }
+
+  /** Live-read whether a session has no turn yet (the catalog's `blank`). */
+  function useSessionBlank(sessionId) {
+    const list = ctx.sessions?.list;
+    return useSyncExternalStore(
+      (notify) => (typeof list?.subscribe === 'function' ? list.subscribe(notify) : () => {}),
+      () => list?.getSnapshot?.()?.byId?.[sessionId]?.blank === true,
     );
   }
 
@@ -1745,13 +1754,20 @@ function apply(ctx) {
       }
       const rows = Object.values(ctx.sessions?.list?.getSnapshot?.()?.byId ?? {});
       const existing = rows.find((row) => typeof row?.cwd === 'string' && row.cwd.replace(/\/+$/, '') === out.dir);
-      const sessionId = existing && !existing.blank ? existing.id : await startTicketThread({
+      // Opening a ticket sends nothing to the agent: the host keeps the blank
+      // session docked on the ticket, and "Brief me" asks for a briefing.
+      const docks = nativeConversation?.docks;
+      const docked = typeof docks?.set === 'function';
+      const sessionId = existing && (docked || !existing.blank) ? existing.id : await startTicketThread({
         sessions: ctx.sessions,
         sessionId: existing?.id ?? null,
         cwd: out.dir,
         title: `Ticket #${ticket.id} — ${out.title || ticket.title || ''}`.trim(),
         ticketId: ticket.id,
+        docked,
+        system: ticket.kind === 'system',
       });
+      if (docked) docks.set(sessionId, true);
       // Group it under its ticket's workspace now, not on the next 30-second pass.
       await adminOperation({ operation: 'group-now' });
       if (typeof ctx.sessions?.refresh === 'function') await ctx.sessions.refresh().catch(() => undefined);
@@ -3589,6 +3605,18 @@ function apply(ctx) {
     const toggle = (mode, label) => <button type="button" className="pta-dock__toggle" aria-expanded={open === mode}
       onClick={() => setOpen(open === mode ? null : mode)}>{label}</button>;
     const title = error || (ticket ? ticketLabel(ticket) : 'Loading linked ticket…');
+    const blank = useSessionBlank(sessionId);
+    const [briefing, setBriefing] = useState(false);
+    const brief = async () => {
+      setBriefing(true);
+      try {
+        await briefTicket({ sessions: ctx.sessions, sessionId, ticketId, system: ticket?.kind === 'system' });
+      } catch (failure) {
+        console.warn(`admin: could not brief ticket ${ticketId}:`, failure?.message ?? failure);
+      } finally {
+        setBriefing(false);
+      }
+    };
     return <section className="pta-dock" aria-label={`Ticket #${ticketId}`}
       title="Type below to message the agent. That does not email the client or save a private note.">
       <div className="pta-dock__head pta-dock__row">
@@ -3600,6 +3628,9 @@ function apply(ctx) {
           {nativeConversation?.selectView ? <button type="button" className="pta-dock__toggle"
             title="Status, run again, land, reopen and the rest of this ticket's actions"
             onClick={() => nativeConversation?.selectView?.(sessionId, 'admin-task')}>Ticket actions</button> : null}
+          {thread && blank ? <button type="button" className="pta-dock__toggle" disabled={briefing}
+            title="Ask the agent for a short read-only summary of this ticket (starts a run)"
+            onClick={() => void brief()}>{briefing ? 'Briefing…' : 'Brief me'}</button> : null}
           {toggle('note', 'Add private note')}
           {canReply ? toggle('reply', 'Reply by email') : null}
         </span> : null}

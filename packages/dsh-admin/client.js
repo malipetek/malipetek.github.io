@@ -49,13 +49,11 @@ var __awPlugin = (() => {
       return { state: "none", error: error?.message ?? "unavailable" };
     }
   }
-  function ticketBriefing(ticketId) {
-    return [
-      `Brief me on ticket #${ticketId} in a few short lines: what the client asked, what their own agent changed (its work is on branch malipetek/ticket-${ticketId} in this folder's git history), and what is on the preview now.`,
-      "Read only: change no file, run nothing that writes, and do not move the ticket. Use the admin tools and git log to read."
-    ].join("\n");
+  function ticketBriefing(ticketId, { system = false } = {}) {
+    const ask = system ? `Brief me on ticket #${ticketId} in a few short lines: what it proposes or reports, what it is waiting on, and what I should decide.` : `Brief me on ticket #${ticketId} in a few short lines: what the client asked, what their own agent changed (its work is on branch malipetek/ticket-${ticketId} in this folder's git history), and what is on the preview now.`;
+    return [ask, "Read only: change no file, run nothing that writes, and do not move the ticket. Use the admin tools and git log to read."].join("\n");
   }
-  async function startTicketThread({ sessions, cwd, title, ticketId, preset = "workspace-write", sessionId: reuse = null }) {
+  async function startTicketThread({ sessions, cwd, title, ticketId, preset = "workspace-write", sessionId: reuse = null, docked = false, system = false }) {
     if (typeof sessions?.create !== "function") throw new Error("This host cannot start a conversation.");
     const sessionId = reuse ?? await sessions.create({ cwd });
     const reference = sessions.retain(sessionId, { source: "workspaceOperation" });
@@ -63,8 +61,8 @@ var __awPlugin = (() => {
       await reference.ready;
       const session = reference.binding.session;
       if (preset && typeof session.command === "function") await session.command(`/permission ${preset}`).catch(() => void 0);
-      if (ticketId != null && typeof session.prompt === "function") {
-        const result = await session.prompt([{ type: "text", text: ticketBriefing(ticketId) }], "queue");
+      if (!docked && ticketId != null && typeof session.prompt === "function") {
+        const result = await session.prompt([{ type: "text", text: ticketBriefing(ticketId, { system }) }], "queue");
         if (result?.ok === false) throw new Error(result.error?.message ?? "The conversation rejected the briefing.");
       }
       if (title && typeof session.rename === "function") await session.rename(title).catch(() => void 0);
@@ -72,6 +70,17 @@ var __awPlugin = (() => {
       reference.release?.();
     }
     return sessionId;
+  }
+  async function briefTicket({ sessions, sessionId, ticketId, system = false }) {
+    if (typeof sessions?.retain !== "function") throw new Error("This host cannot reach the conversation.");
+    const reference = sessions.retain(sessionId, { source: "workspaceOperation" });
+    try {
+      await reference.ready;
+      const result = await reference.binding.session.prompt([{ type: "text", text: ticketBriefing(ticketId, { system }) }], "queue");
+      if (result?.ok === false) throw new Error(result.error?.message ?? "The conversation rejected the briefing.");
+    } finally {
+      reference.release?.();
+    }
   }
   function createTicketDetailReader({ ticketId, sessionId, api, update, thread = false }) {
     let revision = 0, disposed = false;
@@ -21946,6 +21955,14 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
         }
       );
     }
+    function useSessionBlank(sessionId) {
+      const list2 = ctx.sessions?.list;
+      return useSyncExternalStore(
+        (notify) => typeof list2?.subscribe === "function" ? list2.subscribe(notify) : () => {
+        },
+        () => list2?.getSnapshot?.()?.byId?.[sessionId]?.blank === true
+      );
+    }
     const ticketPages = /* @__PURE__ */ new Map();
     function openTicket(run, selectPanel = (key) => ctx.layout?.selectPanel?.(key)) {
       const id = Number(run?.ticketId ?? run?.id ?? run);
@@ -22972,13 +22989,18 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
         }
         const rows = Object.values(ctx.sessions?.list?.getSnapshot?.()?.byId ?? {});
         const existing = rows.find((row) => typeof row?.cwd === "string" && row.cwd.replace(/\/+$/, "") === out.dir);
-        const sessionId = existing && !existing.blank ? existing.id : await startTicketThread({
+        const docks = nativeConversation?.docks;
+        const docked = typeof docks?.set === "function";
+        const sessionId = existing && (docked || !existing.blank) ? existing.id : await startTicketThread({
           sessions: ctx.sessions,
           sessionId: existing?.id ?? null,
           cwd: out.dir,
           title: `Ticket #${ticket.id} \u2014 ${out.title || ticket.title || ""}`.trim(),
-          ticketId: ticket.id
+          ticketId: ticket.id,
+          docked,
+          system: ticket.kind === "system"
         });
+        if (docked) docks.set(sessionId, true);
         await adminOperation({ operation: "group-now" });
         if (typeof ctx.sessions?.refresh === "function") await ctx.sessions.refresh().catch(() => void 0);
         if (archivedIds().includes(sessionId) && typeof ws.unarchiveSession === "function") await ws.unarchiveSession(sessionId).catch(() => void 0);
@@ -24650,6 +24672,18 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
         }
       );
       const title = error || (ticket ? ticketLabel(ticket) : "Loading linked ticket\u2026");
+      const blank = useSessionBlank(sessionId);
+      const [briefing, setBriefing] = useState(false);
+      const brief = async () => {
+        setBriefing(true);
+        try {
+          await briefTicket({ sessions: ctx.sessions, sessionId, ticketId, system: ticket?.kind === "system" });
+        } catch (failure) {
+          console.warn(`admin: could not brief ticket ${ticketId}:`, failure?.message ?? failure);
+        } finally {
+          setBriefing(false);
+        }
+      };
       return /* @__PURE__ */ jsxs(
         "section",
         {
@@ -24674,6 +24708,17 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
                     title: "Status, run again, land, reopen and the rest of this ticket's actions",
                     onClick: () => nativeConversation?.selectView?.(sessionId, "admin-task"),
                     children: "Ticket actions"
+                  }
+                ) : null,
+                thread && blank ? /* @__PURE__ */ jsx(
+                  "button",
+                  {
+                    type: "button",
+                    className: "pta-dock__toggle",
+                    disabled: briefing,
+                    title: "Ask the agent for a short read-only summary of this ticket (starts a run)",
+                    onClick: () => void brief(),
+                    children: briefing ? "Briefing\u2026" : "Brief me"
                   }
                 ) : null,
                 toggle("note", "Add private note"),
