@@ -18,6 +18,10 @@ export async function getStaticPaths() {
 
 const { post, prev, next } = Astro.props;
 const { Content } = await render(post);
+const coverDims =
+  post.data.cover === '/projects/recovery-shower-mixer/illustration.jpg'
+    ? { width: 1376, height: 768 }
+    : undefined;
 ---
 
 <Base
@@ -26,6 +30,10 @@ const { Content } = await render(post);
   description={post.data.summary}
   current="/blog"
   type="article"
+  image={post.data.cover}
+  imageAlt={post.data.coverAlt ?? post.data.title}
+  imageWidth={coverDims?.width}
+  imageHeight={coverDims?.height}
 >
   <article class="entry">
     <a class="entry-back" href="/blog">← Writing</a>
@@ -44,6 +52,21 @@ const { Content } = await render(post);
     </header>
 
     {post.data.summary && <p class="entry-lede">{post.data.summary}</p>}
+
+    {
+      post.data.cover && (
+        <figure class="entry-cover">
+          <img
+            src={post.data.cover}
+            alt={post.data.coverAlt ?? post.data.title}
+            width={coverDims?.width}
+            height={coverDims?.height}
+            loading="eager"
+            decoding="async"
+          />
+        </figure>
+      )
+    }
 
     {
       post.id === 'zero-electronics-recovery-shower-mixer' && (
@@ -116,6 +139,20 @@ const { Content } = await render(post);
     line-height: 1.5;
     color: var(--ink-soft);
     max-width: 52ch;
+  }
+
+  .entry-cover {
+    margin: 0 0 clamp(1.75rem, 4vw, 2.5rem);
+    border: 1px solid var(--rule);
+    border-radius: 11px;
+    overflow: hidden;
+    background: var(--paper);
+  }
+
+  .entry-cover img {
+    display: block;
+    width: 100%;
+    height: auto;
   }
 
   .entry-body {

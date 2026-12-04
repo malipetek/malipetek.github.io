@@ -17,6 +17,10 @@ export async function getStaticPaths() {
 
 const { project } = Astro.props;
 const { Content } = await render(project);
+const coverDims =
+  project.data.cover === '/projects/recovery-shower-mixer/illustration.jpg'
+    ? { width: 1376, height: 768 }
+    : undefined;
 
 const KIND = {
   'shopify-app': 'Shopify app',
@@ -38,6 +42,10 @@ const STATUS = {
   title={`${project.data.title} — M. Ali Petek`}
   description={project.data.tagline}
   current="/projects"
+  image={project.data.cover}
+  imageAlt={project.data.coverAlt ?? `${project.data.title} illustration`}
+  imageWidth={coverDims?.width}
+  imageHeight={coverDims?.height}
 >
   <article class="project">
     <a class="entry-back" href="/projects">← Products</a>
@@ -74,17 +82,23 @@ const STATUS = {
     </header>
 
     {
-      project.id === 'recovery-shower-mixer' ? (
-        <ShowerMixerShowcase client:only="react" />
-      ) : (
-        project.data.cover && (
+      project.data.cover && (
+        <figure class="project-cover">
           <img
-            class="project-cover"
             src={project.data.cover}
-            alt={`${project.data.title} cover`}
-            loading="lazy"
+            alt={project.data.coverAlt ?? `${project.data.title} cover`}
+            width={coverDims?.width}
+            height={coverDims?.height}
+            loading="eager"
+            decoding="async"
           />
-        )
+        </figure>
+      )
+    }
+
+    {
+      project.id === 'recovery-shower-mixer' && (
+        <ShowerMixerShowcase client:only="react" />
       )
     }
 
@@ -198,11 +212,17 @@ const STATUS = {
   }
 
   .project-cover {
-    width: 100%;
-    max-height: min(50vh, 460px);
-    object-fit: cover;
-    margin-bottom: clamp(1.75rem, 4vw, 2.75rem);
+    margin: 0 0 clamp(1.75rem, 4vw, 2.5rem);
     border: 1px solid var(--rule);
+    border-radius: 11px;
+    overflow: hidden;
+    background: var(--paper);
+  }
+
+  .project-cover img {
+    display: block;
+    width: 100%;
+    height: auto;
   }
 
   @media (prefers-reduced-motion: reduce) {
