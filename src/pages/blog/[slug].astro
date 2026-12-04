@@ -2,7 +2,6 @@
 import Base from '../../layouts/Base.astro';
 import { getPosts, fmtDate, readMinutes } from '../../lib/posts.js';
 import { render } from 'astro:content';
-import RobovacArmShowcase from '../../components/RobovacArmShowcase.tsx';
 
 // Content is bundled at build time — prerender so getStaticPaths applies and
 // the page serves as a static asset instead of crashing in SSR.
@@ -57,12 +56,6 @@ const { Content } = await render(post);
             decoding="async"
           />
         </figure>
-      )
-    }
-
-    {
-      post.id === 'robovac-arm-and-brain' && (
-        <RobovacArmShowcase client:only="react" />
       )
     }
 
