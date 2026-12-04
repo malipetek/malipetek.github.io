@@ -2,7 +2,7 @@
    THE EYE OF THE STORM — the hero's 3D plate.
 
    A tempest of code-writing agent bots (three.js, InstancedMesh)
-   turning around Ali's portrait, which sits in the calm eye as a
+   turning around the portrait, which sits in the calm eye as a
    round medallion with an engraved instrument frame. The vellum
    sheet itself stays a 2D canvas behind the WebGL layer
    (paper.ts); the renderer is transparent, so the storm is
@@ -104,7 +104,7 @@ const PALS: Record<'light' | 'dark', Pal3> = {
     avatarInk: new THREE.Vector3(0.145, 0.11, 0.07),     // #251c12
     dot: 0x2f8f4e, dotRim: 0xf2ead7,
     bolt: 0x9c3d2b,
-    label: '#5d5850',
+    label: '#2b2318',
     flash: 'rgba(255,246,222,0.5)',
   },
   dark: {
@@ -120,7 +120,7 @@ const PALS: Record<'light' | 'dark', Pal3> = {
     avatarInk: new THREE.Vector3(0.09, 0.065, 0.04),
     dot: 0x63c184, dotRim: 0x241b0e,
     bolt: 0xd99a76,
-    label: '#a49e93',
+    label: '#d8cdb2',
     flash: 'rgba(255,232,196,0.5)',
   },
 };
@@ -177,6 +177,9 @@ export class Storm {
   private labelMesh?: THREE.Mesh;
   private labelTex?: THREE.CanvasTexture;
   private labelCanvas?: HTMLCanvasElement;
+  private swarmMesh?: THREE.Mesh;
+  private swarmTex?: THREE.CanvasTexture;
+  private swarmCanvas?: HTMLCanvasElement;
   private dotMesh?: THREE.Mesh;
   private armillary: { group: THREE.Group; rate: number; tilt: number; k: number }[] = [];
   private construction = new THREE.Group();
@@ -365,7 +368,13 @@ export class Storm {
       const lw = Math.min(230, this.w * 0.42) / this.pxPerWorld;
       const lh = lw * (72 / 560);
       this.labelMesh.scale.set(lw, lh, 1);
-      this.labelMesh.position.set(0, -(s + lh * 0.7), 0.02);
+      this.labelMesh.position.set(0, -(s + lh * 0.7), 0.22);
+    }
+    if (this.swarmMesh) {
+      const lw = Math.min(106, this.w * 0.22) / this.pxPerWorld;
+      const lh = lw * (56 / 240);
+      this.swarmMesh.scale.set(lw, lh, 1);
+      this.swarmMesh.position.set(0, s + lh * 1.1 + 0.16, 0.22);
     }
   }
   private lookAt = new THREE.Vector3(0, 0.12, 0);
@@ -798,23 +807,60 @@ export class Storm {
     this.labelTex.colorSpace = THREE.SRGBColorSpace;
     this.labelTex.anisotropy = 4;
     const labelMat = new THREE.MeshBasicMaterial({
-      map: this.labelTex, transparent: false, alphaTest: 0.28, fog: true,
+      map: this.labelTex, transparent: true, alphaTest: 0.02, depthWrite: false, depthTest: false, fog: true, side: THREE.DoubleSide,
     });
-    this.labelMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 72 / 560), labelMat);
-    this.labelMesh.renderOrder = 1;
+    this.labelMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), labelMat);
+    this.labelMesh.renderOrder = 8;
     this.avatarRoot.add(this.labelMesh);
+
+    // a second tiny plate over the medallion, small enough to read as engraving
+    this.swarmCanvas = document.createElement('canvas');
+    this.swarmCanvas.width = 240; this.swarmCanvas.height = 56;
+    this.drawSwarmLabel();
+    this.swarmTex = new THREE.CanvasTexture(this.swarmCanvas);
+    this.swarmTex.colorSpace = THREE.SRGBColorSpace;
+    this.swarmTex.anisotropy = 4;
+    const swarmMat = new THREE.MeshBasicMaterial({
+      map: this.swarmTex, transparent: true, alphaTest: 0.02, depthWrite: false, depthTest: false, fog: true, side: THREE.DoubleSide,
+    });
+    this.swarmMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), swarmMat);
+    this.swarmMesh.renderOrder = 8;
+    this.avatarRoot.add(this.swarmMesh);
+  }
+
+  private drawMonoLabel(canvas: HTMLCanvasElement, text: string, px: number, spacing: number) {
+    const ctx = canvas.getContext('2d')!;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const paper = `#${this.pal3.fog.toString(16).padStart(6, '0')}`;
+    const x = 5, y = 5, w = canvas.width - 10, h = canvas.height - 10, r = 10;
+    ctx.globalAlpha = 0.78;
+    ctx.fillStyle = paper;
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.font = `500 ${px}px "JetBrains Mono", ui-monospace, monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.letterSpacing = `${spacing}px`;
+    ctx.fillStyle = this.pal3.label;
+    ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 1);
   }
 
   private drawLabel() {
-    const c = this.labelCanvas!;
-    const ctx = c.getContext('2d')!;
-    ctx.clearRect(0, 0, c.width, c.height);
-    ctx.font = '500 30px "JetBrains Mono", ui-monospace, monospace';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.letterSpacing = '6px';
-    ctx.fillStyle = this.pal3.label;
-    ctx.fillText('M. ALI PETEK · ONLINE', c.width / 2, c.height / 2 + 1);
+    this.drawMonoLabel(this.labelCanvas!, 'welcome to acceleration', 27, 2);
+  }
+
+  private drawSwarmLabel() {
+    this.drawMonoLabel(this.swarmCanvas!, 'swarm', 26, 7);
   }
 
   /* ————— the Leonardo frame: armillary hairlines around the eye ————— */
@@ -960,6 +1006,8 @@ export class Storm {
       this.glyphTex!.needsUpdate = true;
       this.drawLabel();
       this.labelTex!.needsUpdate = true;
+      this.drawSwarmLabel();
+      this.swarmTex!.needsUpdate = true;
       if (this.reduced) this.still();
     });
 
@@ -1032,6 +1080,8 @@ export class Storm {
     this.boltMat!.color.set(this.pal3.bolt);
     this.drawLabel();
     this.labelTex!.needsUpdate = true;
+    this.drawSwarmLabel();
+    this.swarmTex!.needsUpdate = true;
     this.amb.color.set(this.pal3.ambient);
     this.amb.intensity = this.pal3.ambientI;
     this.sun.color.set(this.pal3.sun);

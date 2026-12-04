@@ -60,11 +60,12 @@ From npm:
 dsh plugin --profile desktop add @malipetek/dsh-external-agents
 ```
 
-From a checkout, or a packed tarball:
+From a clone of the repository:
 
 ```sh
-dsh plugin --profile desktop add link:/path/to/dsh-external-agents
-dsh plugin --profile desktop add ./malipetek-dsh-external-agents-0.2.1.tgz
+git clone https://github.com/malipetek/malipetek.github.io.git
+cd malipetek.github.io
+dsh plugin --profile desktop add "link:$PWD/packages/dsh-external-agents"
 ```
 
 Or use the **Plugins** page in the Web sidebar. Either way, **restart the app**:
@@ -615,8 +616,8 @@ reports the wrong directory as though it were broken. Two guards now:
   it was:
 
 ```
-workspace: /Users/malipetek/Documents/Documents/Projects/Leziz  (from the session)
-workspace: /Users/malipetek/.dsh/profiles/desktop  (FALLBACK — the session declared no workspace, …)
+workspace: ~/Documents/Documents/Projects/Leziz  (from the session)
+workspace: ~/.dsh/profiles/desktop  (FALLBACK — the session declared no workspace, …)
 ```
 
 An explicit per-agent `cwd` still overrides the session workspace.

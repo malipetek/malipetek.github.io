@@ -37,7 +37,7 @@ const contracting = `# malipetek.dev: vibe contracting
 > Self-serve software contracting from M. Ali Petek. You describe a website
 > change in plain words, Ali approves it, an AI agent builds it in a sealed
 > copy of the project, Ali checks the result, and it ships. Billed by the
-> minute, with no quote and no minimum.
+> second, with no quote and no minimum.
 
 You vibe coded it, it looks good, and this is what comes next: getting it
 online, wiring up payments and email, fixing what breaks for real customers,
@@ -96,7 +96,7 @@ preview_build). Every request still waits for Ali before work starts, and he
 checks the result before it ships.
 
 A client who already pays for ChatGPT or Claude can connect it and let it make
-the change itself. They pay only for the review minutes.
+the change itself. They pay only for the review time, by the second.
 
 ## Notes
 
@@ -174,7 +174,7 @@ Clients do not need the knowledgebase, the plugins or anything on this site.
 
 - malipetek@gmail.com
 - https://github.com/malipetek
-- Hire: ${CONTRACTING_ORIGIN}
+- Work with PTech: https://ptechsolutions.net/portal
 `;
 
 export const GET: APIRoute = ({ request }) =>

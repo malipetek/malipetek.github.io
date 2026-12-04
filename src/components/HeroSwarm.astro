@@ -5,7 +5,7 @@
  * The lab issue opens on a vellum sheet (the 2D ground, paper.ts) over
  * which a 3D tempest turns: ~1900 code-writing agent bots — tiny
  * engraved automatons with terminal bodies, stylus arms and screen
- * faces — whirl in a hurricane funnel around Ali's portrait, which
+ * faces — whirl in a hurricane funnel around the portrait, which
  * sits in the calm eye as a round medallion with an engraved
  * instrument frame. The bots write as they fly: real code tokens
  * trail behind them and dry away, so the storm itself is made of
@@ -35,16 +35,27 @@ interface Props {
   title?: string;
   /** one or two lines of body serif */
   lede?: string;
+  /** the one action under the lede */
+  cta?: string;
+  ctaHref?: string;
+  /** the small italic note under the action */
+  note?: string;
+  /** the newest date in the feed, for the plate's marginalia */
+  updated?: string;
 }
 
 const {
-  kicker = "the lab issue · agents at the drafting table",
-  title = "Agent tooling, <em>printed as it ships.</em>",
-  lede = "I build DeepSeek Harness plugins, run a software company on them, and let the agents keep their own notes — the whole run, 2017 to now, is laid out below.",
+  kicker = "PTech · AI for your business",
+  title = "I stopped writing code. I didn't stop building.",
+  lede = "At PTech, we put the AI subscription you already pay for to work on your business. Free to use.",
+  cta = "Try it free →",
+  ctaHref = "https://ptechsolutions.net/portal",
+  note = "Want a developer to check a change before it goes live? Usually $2–8 a change, only when you ask.",
+  updated = "",
 } = Astro.props;
 ---
 
-<section class="hero-swarm" data-hero-swarm tabindex="0" aria-label="A three-dimensional storm of code-writing agent bots whirls around Ali's portrait at the calm eye. Press Enter, Space, click or tap for a surge.">
+<section class="hero-swarm" data-hero-swarm tabindex="0" aria-label="A three-dimensional storm of code-writing agent bots whirls around a round portrait at the calm eye. Press Enter, Space, click or tap for a surge.">
   {/* Back to front: the vellum sheet, the 3D storm over it, the
       medallion (plain HTML: first paint + WebGL fallback), the
       lightning flash, the sheet's dissolving edges. */}
@@ -54,7 +65,7 @@ const {
   <div class="hero-medal" aria-hidden="true">
     <span class="medal-disc"><img src="/me.webp" alt="" width="150" height="143" /></span>
     <span class="medal-dot"></span>
-    <span class="medal-label">M. Ali Petek · online</span>
+    <span class="medal-label">welcome to acceleration</span>
   </div>
 
   <div class="hero-flash" aria-hidden="true"></div>
@@ -68,7 +79,7 @@ const {
       <span data-hero-agents>agents: —</span>
       <span data-hero-phase>storm: waking</span>
     </div>
-    <div class="hm hm-tr"><span>plate ii — the eye</span></div>
+    <div class="hm hm-tr"><span>plate ii{updated && ` · Updated ${updated}`}</span></div>
     <div class="hm hm-mirror">written left-handed · read it in a mirror</div>
     <div class="hm hm-note">
       <span data-hero-fig>fig. ii — tempestas machinarum</span>
@@ -83,6 +94,10 @@ const {
     <p class="hero-kicker">{kicker}</p>
     <h1 class="hero-title" set:html={title} />
     <p class="hero-lede">{lede}</p>
+    <p class="hero-actions">
+      <a class="btn btn--solid hero-cta" href={ctaHref}>{cta}</a>
+    </p>
+    <p class="hero-note">{note}</p>
   </div>
 </section>
 
@@ -458,6 +473,24 @@ const {
     line-height: 1.55;
     color: var(--ink-soft);
     text-wrap: pretty;
+  }
+
+  .hero-actions {
+    margin: 1.2rem 0 0;
+  }
+
+  .hero-cta {
+    border-radius: var(--r-lg);
+  }
+
+  .hero-note {
+    margin: 0.75rem 0 0;
+    max-width: 48ch;
+    font-family: var(--font-body);
+    font-size: 0.92rem;
+    font-style: italic;
+    line-height: 1.45;
+    color: var(--ink-soft);
   }
 
   /* ————— by candlelight ————— */

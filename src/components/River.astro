@@ -9,7 +9,7 @@
  * work at its real date — a ring for an ordinary commit, filled at the tip —
  * and a same-day burst folds into a ×N count instead of a column of dots. A
  * product that went live merges back into the trunk. Hover or focus a commit
- * and its cover is read out in the specimen bar under the stage.
+ * and its cover is read out in the readout under the stage.
  *
  * The branch pills ride with their branches: each tag sits at its branch's
  * own height and hugs the tip, docking to the stage edge only when the tip
@@ -40,9 +40,12 @@ interface Props {
 const { items, jobs } = Astro.props;
 const G = buildRiver(items, jobs);
 
-/* The specimen bar opens on the freshest commit: real content at load, with
-   no script, and the plate swaps as marks are hovered. */
-const newest = [...items].sort((a, b) => b.at - a.at)[0] ?? null;
+/* The readout opens on the newest post or product: real content at load,
+   with no script, and the plate swaps as marks are hovered. */
+const newest =
+  [...items]
+    .filter((item) => item.lane === 'writing' || item.lane === 'products')
+    .sort((a, b) => b.at - a.at)[0] ?? null;
 
 const laneHref = (href: string, external?: boolean) =>
   external ? { href, rel: 'noreferrer' } : { href };
@@ -58,9 +61,8 @@ const markLabel = (m: (typeof G.marks)[number]) =>
     <p class="river-kicker">The whole run</p>
     <h2 class="river-title" id="river-title">2017 → now, on one graph.</h2>
     <p class="river-sub">
-      Every track a branch off the career trunk, every dot a real commit of
-      work at its real date. Hover a dot — its cover rises in the specimen
-      bar; swipe sideways, drag or ← → to pan upstream.
+      Every track is a branch off the career trunk, and every dot is a real
+      piece of work at its date.
     </p>
   </header>
 
@@ -270,9 +272,12 @@ const markLabel = (m: (typeof G.marks)[number]) =>
         <i class="mm-view" data-mm-view aria-hidden="true" />
       </div>
 
-      <p class="river-hint" aria-hidden="true">swipe · drag · ← →</p>
     </div>
   </div>
+
+  <p class="river-instructions">
+    <span class="ri-hover">Hover a dot</span><span class="ri-tap">Tap a dot</span> to read it. Drag or use ← → to move along the graph.
+  </p>
 </section>
 
 <script is:inline>
@@ -368,7 +373,7 @@ const markLabel = (m: (typeof G.marks)[number]) =>
       }
     };
 
-    /* ————— the specimen bar: a commit's cover, title and date ————— */
+    /* ————— the readout: a commit's cover, title and date ————— */
 
     const specKind = document.querySelector<HTMLElement>('[data-spec-kind]');
     const specTitle = document.querySelector<HTMLAnchorElement>('[data-spec-title]');
@@ -862,13 +867,13 @@ const markLabel = (m: (typeof G.marks)[number]) =>
     box-shadow: 0 3px 9px color-mix(in srgb, var(--ink) 30%, transparent);
   }
 
-  /* ————— the hud: specimen plate, pan buttons, minimap, hint ————— */
+  /* ————— the hud: the plate readout, pan buttons and minimap ————— */
 
   .river-hud {
     position: relative;
     z-index: 3;
     display: grid;
-    grid-template-columns: minmax(0, 1.25fr) auto minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1.25fr) auto minmax(0, 1fr);
     align-items: center;
     gap: clamp(0.8rem, 2.4vw, 2rem);
     padding: 0.75rem 1rem 0.85rem;
@@ -1044,14 +1049,27 @@ const markLabel = (m: (typeof G.marks)[number]) =>
     outline-offset: 3px;
   }
 
-  .river-hint {
-    margin: 0;
+  .river-instructions {
+    margin: 0.65rem 0 0;
     font-family: var(--font-mono);
     font-size: 10px;
     letter-spacing: 0.08em;
     text-transform: uppercase;
     color: var(--ink-faint);
-    white-space: nowrap;
+  }
+
+  .ri-tap {
+    display: none;
+  }
+
+  @media (hover: none) {
+    .ri-hover {
+      display: none;
+    }
+
+    .ri-tap {
+      display: inline;
+    }
   }
 
   /* ————— small screens ————— */
@@ -1061,10 +1079,6 @@ const markLabel = (m: (typeof G.marks)[number]) =>
       grid-template-columns: minmax(0, 1fr) minmax(120px, 34vw);
       row-gap: 0.5rem;
       padding-inline: 0.8rem;
-    }
-
-    .river-hint {
-      display: none;
     }
 
     .river-specimen {

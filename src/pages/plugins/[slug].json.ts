@@ -4,7 +4,7 @@
  */
 export const prerender = false;
 
-import { getPlugin } from '../../lib/plugins';
+import { getPlugin, pluginRelease } from '../../lib/plugins';
 
 export async function GET({ params }: { params: Record<string, string | undefined> }) {
   const plugin = await getPlugin(params.slug ?? '');
@@ -15,12 +15,16 @@ export async function GET({ params }: { params: Record<string, string | undefine
     });
   }
 
+  const release = pluginRelease(plugin);
+
   const payload = {
     slug: plugin.slug,
     name: plugin.name,
     title: plugin.title,
     description: plugin.blurb,
     install: plugin.install,
+    sourceInstall: plugin.sourceInstall,
+    release,
     surface: plugin.hasClient ? 'host+client' : 'host',
     clientInject: plugin.clientInject,
     keywords: plugin.keywords,
@@ -28,7 +32,8 @@ export async function GET({ params }: { params: Record<string, string | undefine
     npm: {
       published: plugin.npm.published,
       registryReachable: plugin.npm.checked,
-      version: plugin.npm.version ?? null,
+      version: release.version,
+      registryVersion: plugin.npm.version ?? null,
       manifestVersion: plugin.manifestVersion,
       publishedAt: plugin.npm.modified ?? null,
       license: plugin.npm.license ?? null,

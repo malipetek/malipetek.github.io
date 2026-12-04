@@ -5,7 +5,7 @@ export const JOBS = [
     name: 'PTech Solutions',
     where: 'TR',
     blurb:
-      'My own software company. Client work runs as vibe contracting: the agent builds, a developer signs off, billed by the minute. The portal, the billing, the agent fleet and the client sites behind it are all built here.',
+      'My own software company. Client work runs as vibe contracting: the agent builds, a developer signs off, billed by the second. The portal, the billing, the agent fleet and the client sites behind it are all built here.',
     tags: ['Astro', 'Cloudflare Workers', 'D1', 'Claude Code', 'DeepSeek Harness', 'Docker', 'Node.js'],
     link: 'https://ptechsolutions.net',
   },

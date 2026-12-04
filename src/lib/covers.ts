@@ -17,8 +17,8 @@
  *   plugin → a module faceplate: one rounded block with port pads and
  *           stubs on its edges, a slug band, and a parametric grid of
  *           panel slots — the manifest version (build-time glob of the
- *           packages manifests) drives the slot detail count and is
- *           printed on the band.
+ *           packages manifests) drives the slot detail count, while the
+ *           band prints a caller-approved release version or `preview`.
  *   post   → the category's own world. hardware: a chip footprint —
  *           package body, pin rows, 45° traces to pads, a silkscreen
  *           border. linux: a terminal window — chrome bar, prompt rows,
@@ -40,11 +40,12 @@
  * the art (KB-042, v1.0.0, 2026–now), soft rounded corners, hairlines of
  * 1–1.25px. Nothing heavier than a wall bar or a filled figure.
  *
- * Real data rides in without touching a single caller: plugin versions
- * come from the package manifests and project status/year from the
+ * Real data rides in without touching a single caller: plugin detail comes
+ * from the package manifests and project status/year from the
  * content files, both read at build time with import.meta.glob; jobs
  * carry their year span inside the seed string itself. Callers may also
- * pass the new optional fields (lang, version, status) to override.
+ * pass the new optional fields (lang, version, status) to override. A plugin
+ * version prints only when the caller passes one; otherwise the plate says preview.
  *
  * Everything is inline SVG at SSR time; ink comes from the theme tokens
  * (currentColor / var(--rule-strong)) and each kind's lane from
@@ -67,7 +68,7 @@ export interface CoverSeed {
   sub?: string;
   /** kb: the entry's language, when the caller knows it — a corner chip. */
   lang?: string;
-  /** plugin: the manifest version — drives detail count; else read from packages/. */
+  /** plugin: a release version approved for print — also drives detail count. */
   version?: string;
   /** project: live / beta / wip / archived — a status mark; else read from the content file. */
   status?: string;
@@ -398,7 +399,7 @@ function kbDiagram(r: () => number, status: string, id: string, lang?: string): 
 
 /* ————— plugin: the module faceplate ————— */
 
-function pluginModule(r: () => number, slug: string, version?: string): string {
+function pluginModule(r: () => number, slug: string, version?: string, printedVersion?: string): string {
   let out = plateFrame(r);
 
   // The version drives the plate's own detail: majors add slot rows,
@@ -428,9 +429,8 @@ function pluginModule(r: () => number, slug: string, version?: string): string {
   out += path(line(bx + 1, by + 22, bx + bw - 1, by + 22), FAINT, 1);
   const name = slug.replace(/^dsh-/, '').slice(0, 17);
   out += `<text class="ca-chip" x="${f(bx + 9)}" y="${f(by + 14.8)}" fill="${SOFT}">${esc(name)}</text>`;
-  if (version) {
-    out += `<text class="ca-chip" x="${f(bx + bw - 9)}" y="${f(by + 14.8)}" fill="${LANE}" text-anchor="end">v${esc(version.slice(0, 10))}</text>`;
-  }
+  const print = printedVersion ? `v${printedVersion.slice(0, 10)}` : 'preview';
+  out += `<text class="ca-chip" x="${f(bx + bw - 9)}" y="${f(by + 14.8)}" fill="${LANE}" text-anchor="end">${esc(print)}</text>`;
   // Pin 1 — the orientation mark every module carries.
   out += dot(bx + 10.5, by + 10.5, 2.2, LANE);
 
@@ -950,7 +950,7 @@ export function coverSvg(seedIn: CoverSeed): string {
     else if (sub === 'linux') body = postTerminal(r);
     else body = postProof(r, sub ?? '');
   } else if (kind === 'plugin') {
-    body = pluginModule(r, seed, seedIn.version ?? pluginVersionBySlug.get(seed));
+    body = pluginModule(r, seed, seedIn.version ?? pluginVersionBySlug.get(seed), seedIn.version);
   } else if (kind === 'job') {
     body = jobCover(r, seed);
   } else {

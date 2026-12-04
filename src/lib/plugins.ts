@@ -9,13 +9,14 @@
  *     is the only step needed to make it appear here.
  *
  *  2. Version, publish date and downloads come from the npm registry at REQUEST
- *     time, cached at the edge. Nothing is published yet, so every package
- *     starts life honestly reported as unpublished rather than lying with a
- *     version copied out of the manifest.
+ *     time, cached at the edge. A version reaches the page only when npm names
+ *     the same release the manifest in this repo describes.
  */
 import { Marked } from 'marked';
 
 const GITHUB_BLOB = 'https://github.com/malipetek/malipetek.github.io/blob/master';
+const GITHUB_TREE = 'https://github.com/malipetek/malipetek.github.io/tree/master';
+const GITHUB_REPO = 'https://github.com/malipetek/malipetek.github.io.git';
 
 const REGISTRY = 'https://registry.npmjs.org';
 const DOWNLOADS_API = 'https://api.npmjs.org/downloads/point/last-month';
@@ -126,7 +127,10 @@ export interface Plugin {
   clientInject: string[];
   homepage?: string;
   repositoryDirectory?: string;
+  /** Today's install command: npm when published, a clone-linked install when not. */
   install: string;
+  /** The from-clone install command, regardless of registry state. */
+  sourceInstall: string;
   npmUrl: string;
   repoUrl: string;
   readme: string;
@@ -137,6 +141,30 @@ export interface Plugin {
    */
   agentInstructions: string;
   npm: NpmState;
+}
+
+/**
+ * The release facts a page may print.
+ *
+ * `label` is the preview badge for anything npm does not know as published.
+ * `version` is the registry version only when it is the same release the
+ * manifest in this repo describes; a newer or older registry release is not
+ * this source tree's version, so it prints as none.
+ */
+export function pluginRelease(p: Plugin): {
+  published: boolean;
+  label: string | null;
+  version: string | null;
+} {
+  const published = p.npm.published;
+  return {
+    published,
+    label: published ? null : 'Preview · source available',
+    version:
+      published && p.npm.version && p.npm.version === p.manifestVersion
+        ? p.npm.version
+        : null,
+  };
 }
 
 interface CacheEntry {
@@ -237,6 +265,10 @@ async function fetchNpm(name: string): Promise<NpmState> {
   }
 }
 
+function sourceInstallFor(repositoryDirectory: string): string {
+  return `git clone ${GITHUB_REPO} && cd malipetek.github.io && dsh plugin --profile desktop add "link:$PWD/${repositoryDirectory}"`;
+}
+
 function fromGlob(): { pkg: PkgJson; readme: string }[] {
   const byDir = new Map<string, { pkg: PkgJson; readme: string }>();
 
@@ -313,8 +345,13 @@ async function build(only?: string): Promise<Plugin[]> {
     base.map(async ({ pkg, readme }): Promise<Plugin> => {
       const slug = slugOf(pkg.name);
       const dir = `packages/${slug}`;
-      const install = `dsh plugin add ${pkg.name}`;
-      const repoUrl = `${GITHUB_BLOB}/${pkg.repository?.directory ?? dir}`;
+      const repositoryDirectory = pkg.repository?.directory ?? dir;
+      const sourceInstall = sourceInstallFor(repositoryDirectory);
+      const npm = await fetchNpm(pkg.name);
+      const install = npm.published
+        ? `dsh plugin --profile desktop add ${pkg.name}`
+        : sourceInstall;
+      const repoUrl = `${GITHUB_TREE}/${repositoryDirectory}`;
       return {
         slug,
         name: pkg.name,
@@ -325,13 +362,14 @@ async function build(only?: string): Promise<Plugin[]> {
         hasClient: Boolean(pkg.dsh?.client) || Boolean(pkg.exports?.['./client']),
         clientInject: pkg.dsh?.client?.inject ?? [],
         homepage: pkg.homepage,
-        repositoryDirectory: pkg.repository?.directory ?? dir,
+        repositoryDirectory,
         install,
+        sourceInstall,
         npmUrl: `https://www.npmjs.com/package/${pkg.name}`,
         repoUrl,
         readme,
         agentInstructions: agentInstructionsFor(readme, pkg.name, install, repoUrl),
-        npm: await fetchNpm(pkg.name),
+        npm,
       };
     }),
   );
@@ -347,18 +385,28 @@ async function build(only?: string): Promise<Plugin[]> {
  */
 export function getPluginSummaries(): Pick<
   Plugin,
-  'slug' | 'name' | 'title' | 'blurb' | 'hasClient' | 'install'
+  | 'slug'
+  | 'name'
+  | 'title'
+  | 'blurb'
+  | 'hasClient'
+  | 'install'
+  | 'sourceInstall'
+  | 'manifestVersion'
 >[] {
   return fromGlob()
     .map(({ pkg }) => {
       const slug = slugOf(pkg.name);
+      const repositoryDirectory = pkg.repository?.directory ?? `packages/${slug}`;
       return {
         slug,
         name: pkg.name,
+        manifestVersion: pkg.version,
         title: pkg.dsh?.meta?.title ?? titleOf(slug),
         blurb: pkg.dsh?.meta?.description ?? pkg.description ?? '',
         hasClient: Boolean(pkg.dsh?.client) || Boolean(pkg.exports?.['./client']),
-        install: `dsh plugin add ${pkg.name}`,
+        install: `dsh plugin --profile desktop add ${pkg.name}`,
+        sourceInstall: sourceInstallFor(repositoryDirectory),
       };
     })
     .sort(byDisplayOrder);

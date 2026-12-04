@@ -23,7 +23,7 @@
 import { getCollection } from "astro:content";
 import { getPosts } from "../lib/posts.js";
 import { kbDb, listKbEntries, kbFacets, KB_STATUS, type KbSummary } from "../lib/kb";
-import { getPluginSummaries, PLUGIN_BORN } from "../lib/plugins";
+import { getPlugins, PLUGIN_BORN, pluginRelease } from "../lib/plugins";
 import { JOBS } from "../lib/experience.js";
 import Cover from "./Cover.astro";
 import HeroSwarm from "./HeroSwarm.astro";
@@ -80,19 +80,8 @@ if (kb) {
   }
 }
 
-// Manifest-only, so the front page never waits on the npm registry.
-const manifests = import.meta.glob("../../packages/*/package.json", {
-  eager: true,
-  import: "default",
-}) as Record<string, { name?: string; version?: string }>;
-
-const versionBySlug = new Map<string, string>();
-for (const manifest of Object.values(manifests)) {
-  if (!manifest?.name || !manifest.version) continue;
-  versionBySlug.set(manifest.name.replace(/^@[^/]+\//, ""), manifest.version);
-}
-
-const plugins = getPluginSummaries();
+// The registry answer decides whether a plugin may wear a version.
+const plugins = await getPlugins();
 
 /* ————— the pieces of work, newest first ————— */
 
@@ -136,14 +125,15 @@ for (const post of posts) {
 }
 
 for (const plugin of plugins) {
-  const version = versionBySlug.get(plugin.slug) ?? "";
+  const rel = pluginRelease(plugin);
+  const release = rel.label ? ` · ${rel.label}` : rel.version ? ` · v${rel.version}` : "";
   pieces.push({
     // Plugins have no date; slot them behind the newest real work.
     at: Date.UTC(2024, 0, 1),
     seed: { kind: "plugin", seed: plugin.slug },
     track: "Plugin",
     title: plugin.title,
-    meta: `Harness plugin${version ? ` · v${version}` : ""}`,
+    meta: `Harness plugin${release}`,
     href: `/plugins/${plugin.slug}`,
     titleClass: "plugin-name",
   });
@@ -164,19 +154,34 @@ for (const project of projects) {
 
 pieces.sort((a, b) => b.at - a.at);
 
-/* The cover story is the newest piece; the features row mixes kinds so the
-   spread never reads as one track. The tail takes the rest. */
-const lead = pieces.shift() ?? null;
+let updated = pieces[0] ? fmtDate(new Date(pieces[0].at), true) : "";
+
+/* Knowledgebase entries may file into the dense tail, but the big cells are
+   for posts, products and plugins. Recall is never the cover story. */
+const spreadItem = (p: Piece) =>
+  p.seed.kind !== "kb" && !(p.seed.kind === "plugin" && p.seed.seed === "dsh-recall");
+const spreadPool = pieces.filter(spreadItem);
+const lead = spreadPool.shift() ?? null;
 const features: Piece[] = [];
 const seen = new Set<string>();
-for (const p of pieces) {
-  if (features.length >= 5) break;
-  if (seen.has(p.seed.kind) && features.length < 4) continue;
+for (const p of spreadPool) {
+  if (seen.has(p.seed.kind)) continue;
   seen.add(p.seed.kind);
   features.push(p);
 }
+for (const p of spreadPool) {
+  if (features.length >= 5) break;
+  if (!features.includes(p)) features.push(p);
+}
 const featureSet = new Set(features);
-const tail = pieces.filter((p) => !featureSet.has(p)).slice(0, 10);
+const tail = pieces.filter((p) => p !== lead && !featureSet.has(p)).slice(0, 10);
+const pieceCaption = (p: Piece) =>
+  p.seed.kind === "plugin" ? p.meta.replace("Harness plugin", "Plugin") : `${p.track} · ${p.meta}`;
+const portalCover = {
+  kind: "product",
+  seed: "ptech-portal",
+  sub: "tool",
+} as unknown as CoverSeed;
 
 /* Every item feeds the editor's plate — the cover made of the work itself. */
 const editorSeeds: CoverSeed[] = pieces.map((p) => p.seed);
@@ -260,6 +265,12 @@ for (const project of projects) {
   });
 }
 
+const newestDated = riverItems.reduce<RiverItem | null>(
+  (best, item) => (!best || item.at > best.at ? item : best),
+  null,
+);
+if (newestDated) updated = fmtDate(new Date(newestDated.at), true);
+
 /* The chapters behind the water. */
 const riverJobs: RiverJob[] = JOBS.map((j) => ({
   from: spanMs(j.span[0]),
@@ -284,10 +295,28 @@ const contents = [
 
 <div class="front">
   <HeroSwarm
-    kicker="the lab issue · agents at the drafting table"
-    title="Agent tooling, <em>printed as it ships.</em>"
-    lede="I build DeepSeek Harness plugins, run a software company on them, and let the agents keep their own notes — the whole run, 2017 to now, is laid out below."
+    kicker="PTech · AI for your business"
+    title="I stopped writing code. I didn't stop building."
+    lede="At PTech, we put the AI subscription you already pay for to work on your business. Free to use."
+    cta="Try it free →"
+    ctaHref="https://ptechsolutions.net/portal"
+    note="Want a developer to check a change before it goes live? Usually $2–8 a change, only when you ask."
+    updated={updated}
   />
+
+  <section class="portal-feature" aria-labelledby="portal-feature-title">
+    <a class="portal-feature-card" href="https://ptechsolutions.net/portal">
+      <div class="portal-feature-copy">
+        <span class="portal-feature-kicker">Start here</span>
+        <h2 class="portal-feature-title" id="portal-feature-title">PTech portal</h2>
+        <p class="portal-feature-text">
+          Describe the change you need. An agent builds it, and a developer checks it before it goes live. You pay by the second.
+        </p>
+        <span class="btn btn--solid portal-feature-action">Open the portal →</span>
+      </div>
+      <Cover {...portalCover} class="portal-feature-art" />
+    </a>
+  </section>
 
   <River items={riverItems} jobs={riverJobs} />
 
@@ -298,7 +327,7 @@ const contents = [
           <Cover {...lead.seed} class="art-lead" />
           <span class="cover-cap">
             <span class="cover-meta">
-              Cover story · {lead.track} · {lead.meta}
+              Cover story · {pieceCaption(lead)}
             </span>
             <span class={`cover-title title-lead ${lead.titleClass}`}>{lead.title}</span>
           </span>
@@ -311,7 +340,7 @@ const contents = [
           <Cover {...p.seed} />
           <span class="cover-cap">
             <span class="cover-meta">
-              {p.track} · {p.meta}
+              {pieceCaption(p)}
             </span>
             <span class={`cover-title ${p.titleClass}`}>{p.title}</span>
           </span>
@@ -327,8 +356,7 @@ const contents = [
           <span class="ed-name">M. Ali Petek</span>
         </span>
         <span class="ed-line">
-          Agentic developer. Each mark above is a real piece of work on this
-          site — the cover is the work itself. <a href="mailto:malipetek@gmail.com">mail</a> ·{" "}
+          Agentic developer. <a href="mailto:malipetek@gmail.com">mail</a> ·{" "}
           <a href="https://github.com/malipetek">github</a>
         </span>
       </div>
@@ -345,7 +373,7 @@ const contents = [
               <a class="cover-card chip" href={p.href}>
                 <Cover {...p.seed} class="art-chip" />
                 <span class="cover-cap">
-                  <span class="cover-meta">{p.track}</span>
+                  <span class="cover-meta">{p.seed.kind === "plugin" ? pieceCaption(p) : p.track}</span>
                   <span class={`chip-title ${p.titleClass}`}>{p.title}</span>
                 </span>
               </a>
@@ -379,6 +407,71 @@ const contents = [
      river opens a breath below it. */
   .front :global(.river) {
     margin-top: clamp(1.8rem, 4vw, 3rem);
+  }
+
+  /* ————— the one call after the hero ————— */
+
+  .portal-feature {
+    margin-top: clamp(1.8rem, 4vw, 3rem);
+  }
+
+  .portal-feature-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(280px, 0.9fr);
+    align-items: center;
+    gap: clamp(1.3rem, 3vw, 2.5rem);
+    padding: clamp(1.3rem, 3vw, 2.2rem);
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--r-lg);
+    background: var(--paper);
+    color: var(--ink);
+    text-decoration: none;
+    box-shadow: 0 1px 0 color-mix(in srgb, var(--ink) 4%, transparent),
+      0 18px 42px -30px color-mix(in srgb, var(--ink) 30%, transparent);
+  }
+
+  .portal-feature-copy {
+    min-width: 0;
+  }
+
+  .portal-feature-kicker {
+    display: block;
+    margin-bottom: 0.75rem;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--ink-soft);
+  }
+
+  .portal-feature-title {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: clamp(1.7rem, 3vw, 2.5rem);
+    line-height: 1.04;
+    letter-spacing: -0.025em;
+  }
+
+  .portal-feature-text {
+    max-width: 48ch;
+    margin: 0.9rem 0 1.2rem;
+    font-family: var(--font-body);
+    font-size: clamp(1rem, 1.3vw, 1.12rem);
+    line-height: 1.55;
+    color: var(--ink-soft);
+  }
+
+  .portal-feature-action {
+    border-radius: var(--r-lg);
+  }
+
+  .portal-feature-card :global(.portal-feature-art) {
+    --ca-lane: var(--lane-products);
+  }
+
+  .portal-feature-card :global(.portal-feature-art svg) {
+    height: 100%;
   }
 
   /* ————— the spread: an asymmetric mosaic of plates ————— */
@@ -623,6 +716,14 @@ const contents = [
   /* ————— narrow ————— */
 
   @media (max-width: 64rem) {
+    .portal-feature-card {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .portal-feature-card :global(.portal-feature-art) {
+      max-width: 34rem;
+    }
+
     .cell--lead {
       grid-column: 1 / -1;
       grid-row: auto;

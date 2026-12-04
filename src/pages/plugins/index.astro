@@ -1,8 +1,9 @@
 ---
 import Base from '../../layouts/Base.astro';
-import Cover from '../../components/Cover.astro';
 import TrackStrip from '../../components/TrackStrip.astro';
-import { getPlugins, PLUGIN_BORN } from '../../lib/plugins';
+import { getPlugins, PLUGIN_BORN, pluginRelease } from '../../lib/plugins';
+import { coverSvg } from '../../lib/covers';
+import '../../styles/covers.css';
 import { LANES, type RiverItem } from '../../lib/river';
 import { kbDate } from '../../lib/kb';
 
@@ -11,17 +12,7 @@ import { kbDate } from '../../lib/kb';
 export const prerender = false;
 
 const plugins = await getPlugins();
-
-/** The registry's verdict, with the existing published/checked logic intact. */
-function stateWord(p: (typeof plugins)[number]) {
-  if (p.npm.published) return 'published';
-  return p.npm.checked ? 'unpublished' : 'registry unreachable';
-}
-
-function stateTone(p: (typeof plugins)[number]) {
-  if (p.npm.published) return 'on';
-  return p.npm.checked ? 'off' : 'unknown';
-}
+const cards = plugins.map((plugin) => ({ plugin, release: pluginRelease(plugin) }));
 
 /* This track's marks on the strip: a package appears the day it first
    landed in the repo (PLUGIN_BORN). Undated packages stay on the shelf
@@ -59,8 +50,8 @@ const stripItems: RiverItem[] = plugins.flatMap((p) => {
     <p class="sect-kicker">01 / Harness plugins</p>
     <h1 class="sect-title">DeepSeek Harness plugins</h1>
     <p class="sect-note">
-      Packages I built for my own DeepSeek Harness and kept: install one by name and the harness
-      wires up both halves.
+      Packages I built for my own DeepSeek Harness and kept. Published ones install by name.
+      Previews install from source.
     </p>
   </header>
 
@@ -68,15 +59,20 @@ const stripItems: RiverItem[] = plugins.flatMap((p) => {
 
   <ol class="plugin-grid">
     {
-      plugins.map((p) => (
+      cards.map(({ plugin: p, release }) => (
         <li class="pcard cover">
           <a class="pcard-art" href={`/plugins/${p.slug}`} tabindex="-1" aria-hidden="true">
-            <Cover kind="plugin" seed={p.slug} />
+            <span
+              class="cover-art"
+              set:html={coverSvg({ kind: 'plugin', seed: p.slug, version: release.version ?? undefined })}
+            />
           </a>
           <div class="cover-cap pcard-cap">
             <p class="cover-meta">
-              {p.npm.published ? (p.npm.version ?? 'unversioned') : '—'} ·{' '}
-              <span class:list={['plugin-state', `plugin-state--${stateTone(p)}`]}>{stateWord(p)}</span>
+              {release.version ? `v${release.version} · ` : ''}
+              <span class:list={['plugin-state', release.published ? 'plugin-state--on' : 'plugin-state--off']}>
+                {release.label ?? 'published'}
+              </span>
             </p>
             <h2 class="cover-title pcard-name">
               <a class="plugin-name" href={`/plugins/${p.slug}`}>
@@ -84,10 +80,12 @@ const stripItems: RiverItem[] = plugins.flatMap((p) => {
               </a>
             </h2>
             {p.blurb && <p class="plugin-blurb">{p.blurb}</p>}
-            <p class="plugin-install">
-              <span class="plugin-label">Install</span>
-              <code>{p.install}</code>
-            </p>
+            {release.published && (
+              <p class="plugin-install">
+                <span class="plugin-label">Install</span>
+                <code>{p.install}</code>
+              </p>
+            )}
             <button
               class="plugin-copy"
               type="button"
@@ -105,8 +103,8 @@ const stripItems: RiverItem[] = plugins.flatMap((p) => {
   </ol>
 
   <p class="plugin-foot">
-    Each package keeps its README on npm, its source at
-    <a href="https://github.com/malipetek/malipetek.github.io/tree/master/packages">github.com/malipetek</a>,
+    Published packages keep their READMEs on npm. Every package keeps its source at
+    <a href="https://github.com/malipetek/malipetek.github.io/tree/master/packages">github.com/malipetek</a>
     and its long-form docs on its own page here.
   </p>
 </Base>

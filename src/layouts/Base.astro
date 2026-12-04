@@ -552,8 +552,9 @@ const otherLanguages = languagePicker.filter((l) => l.code !== locale);
         <div class="site-tools">
           {
             site === "lab" ? (
-              <a class="nav-portal" href="https://ptechsolutions.net">
-                Hire<span class="nav-portal__more">: ptechsolutions.net</span>
+              <a class="nav-portal" href="https://ptechsolutions.net/portal">
+                <span class="nav-portal__full">Work with PTech →</span>
+                <span class="nav-portal__short">PTech →</span>
               </a>
             ) : (
               <a class="nav-portal" href="/portal">{t("site.nav.portal")}</a>
@@ -1333,9 +1334,17 @@ const otherLanguages = languagePicker.filter((l) => l.code !== locale);
     cursor: pointer;
   }
 
+  .nav-portal__short {
+    display: none;
+  }
+
   @media (max-width: 30rem) {
-    .nav-portal__more {
+    .nav-portal__full {
       display: none;
+    }
+
+    .nav-portal__short {
+      display: inline;
     }
   }
 

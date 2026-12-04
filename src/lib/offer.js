@@ -17,14 +17,14 @@ const QUICK_FIX = money(timeCents(ATTENTION.find((a) => a.key === 'auto')?.typic
  * the result. Agencies answer for it, but quote by the project. Vibe
  * contracting is the space between: you describe the change in plain words,
  * an agent builds it, and a developer who answers for it signs off before it
- * ships, billed by the minute. Use the term the same way everywhere (site,
+ * ships, billed by the second. Use the term the same way everywhere (site,
  * posts, email, the persona) so it can stick; define it on first use.
  */
 export const CATEGORY = 'Vibe contracting';
 
 /** The definition, for the first time a reader meets the term. */
 export const DEFINITION =
-  'Vibe contracting: you describe the change in plain words, an AI agent builds it, and a developer who answers for the result signs off before it ships. Billed by the minute, not by the project.';
+  'Vibe contracting: you describe the change in plain words, an AI agent builds it, and a developer who answers for the result signs off before it ships. Billed by the second, not by the project.';
 
 /** The contrast that makes the term stick. Use it once per piece, at most. */
 export const CONTRAST = 'Vibe coding is you and an AI. Vibe contracting is an AI and a developer who signs for its work.';
