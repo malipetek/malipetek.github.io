@@ -123,6 +123,8 @@ async function labSitemap(): Promise<Entry[]> {
     { loc: `${LAB_ORIGIN}/experience`, changefreq: 'monthly', priority: '0.6' },
     { loc: `${LAB_ORIGIN}/experience/truth`, changefreq: 'yearly', priority: '0.4' },
     { loc: `${LAB_ORIGIN}/experience/agent-experience`, changefreq: 'yearly', priority: '0.4' },
+    // The PTech chat page: a page of the lab's host, one entry, no alternates.
+    { loc: `${LAB_ORIGIN}/chat`, changefreq: 'weekly', priority: '0.7' },
     ...projects.map((project) => ({
       loc: `${LAB_ORIGIN}/projects/${project.id}`,
       changefreq: 'yearly',

@@ -125,7 +125,12 @@ const labNav = [
   { href: "/experience", label: "Work" },
 ];
 
-const nav = site === "lab" ? labNav : contractingNav;
+// The header adds the chat page after the tracks, before the portal chip. The
+// footer's Tracks column keeps the four tracks, so labNav stays what it was.
+const nav =
+  site === "lab"
+    ? [...labNav, { href: "/chat", label: "Chat" }]
+    : contractingNav;
 
 const isCurrent = (href: string) =>
   href === "/" ? currentPath === "/" : currentPath.startsWith(href);

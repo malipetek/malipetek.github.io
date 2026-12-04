@@ -1,0 +1,35 @@
+---
+import Base from "../layouts/Base.astro";
+import Intercom from "../components/Intercom.astro";
+
+/*
+ * The chat page: the intercom's conversation as a page of its own, reached
+ * from the site nav — no floating button, no corner bubble, no popup. The
+ * Host decides the site and malipetek.dev is the lab, so this page is the
+ * lab's talk page: server-rendered like the other lab pages, with the page
+ * copy carried by the intercom's own page variant.
+ */
+export const prerender = false;
+
+const SUGGESTIONS = [
+  "Can you fix my Shopify store?",
+  "What does a change cost?",
+  "How is it free to use?",
+];
+---
+
+<Base
+  site="lab"
+  title="Chat · PTech on malipetek.dev"
+  description="Ask PTech what you need built or fixed."
+  current="/chat"
+>
+  <Intercom
+    variant="page"
+    kicker="PTECH · ASK ANYTHING"
+    title="Ask before you start."
+    lede="Tell us what you need built or fixed. You get a plain answer here, and a link to the portal when you are ready."
+    greeting="Hi. What do you want built or fixed? A sentence is enough."
+    suggestions={SUGGESTIONS}
+  />
+</Base>
