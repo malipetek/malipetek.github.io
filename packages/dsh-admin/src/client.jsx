@@ -1765,7 +1765,7 @@ function apply(ctx) {
         title: `Ticket #${ticket.id} — ${out.title || ticket.title || ''}`.trim(),
         ticketId: ticket.id,
         docked,
-        system: ticket.kind === 'system',
+        system: ticket.kind === 'system' || Boolean(ticket.proposed),
       });
       if (docked) docks.set(sessionId, true);
       // Group it under its ticket's workspace now, not on the next 30-second pass.
@@ -3610,7 +3610,7 @@ function apply(ctx) {
     const brief = async () => {
       setBriefing(true);
       try {
-        await briefTicket({ sessions: ctx.sessions, sessionId, ticketId, system: ticket?.kind === 'system' });
+        await briefTicket({ sessions: ctx.sessions, sessionId, ticketId, system: ticket?.kind === 'system' || Boolean(ticket?.proposed) });
       } catch (failure) {
         console.warn(`admin: could not brief ticket ${ticketId}:`, failure?.message ?? failure);
       } finally {
