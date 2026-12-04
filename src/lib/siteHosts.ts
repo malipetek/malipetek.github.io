@@ -59,7 +59,6 @@ const CONTRACTING_EXACT = [
   '/contact',
   '/privacy-policy',
   '/terms-of-service',
-  '/chat',
 ];
 
 /** `/foo/` and `/foo` are the same page for this decision. */

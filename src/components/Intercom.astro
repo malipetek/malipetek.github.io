@@ -2,17 +2,37 @@
 interface Props {
   greeting: string;
   suggestions?: string[];
-  email: string;
+  /** The default variant's "Rather email?" line. The page variant omits it. */
+  email?: string;
   availability?: "open" | "limited" | "closed";
+  /**
+   * "page" renders the standalone /chat page instead of the homepage
+   * section. The homepage furniture — the "07 /" number, the "Ring the
+   * bell." title, the bell, the availability line, the email line — stays
+   * off; kicker, title and lede carry the page copy instead, and the
+   * conversation opens by itself, with no bell to ring.
+   */
+  variant?: "page";
+  /** Page variant: the small mono kicker above the title. */
+  kicker?: string;
+  /** Page variant: the page title, the same calm step the list pages use. */
+  title?: string;
+  /** Page variant: the lede under the title. */
+  lede?: string;
 }
 
 const {
   greeting,
   suggestions = [],
-  email,
+  email = "",
   availability = "limited",
+  variant,
+  kicker,
+  title,
+  lede,
 } = Astro.props;
 
+const page = variant === "page";
 const greetingAttr = greeting.replace(/\s+/g, " ").trim();
 
 // Availability is a fact from site.yaml, so it belongs in the idle half of the
@@ -25,155 +45,263 @@ const AVAILABILITY = {
 const availabilityText = AVAILABILITY[availability] ?? AVAILABILITY.limited;
 ---
 
-<section
-  class="intercom"
-  id="talk"
-  data-intercom
-  data-greeting={greetingAttr}
-  data-state="idle"
-  aria-labelledby="intercom-title"
->
-  <div class="intercom-inner">
-    <div class="intercom-lead">
-      <h2 class="intercom-title" id="intercom-title"><span class="intercom-no" aria-hidden="true">07 /</span>Ring the bell.</h2>
+{
+  page ? (
+    <section
+      class="intercom intercom--page"
+      id="chat"
+      data-intercom
+      data-variant="page"
+      data-greeting={greetingAttr}
+      data-state="idle"
+      aria-labelledby="intercom-title"
+    >
+      <header class="chat-lead">
+        <p class="sect-kicker">{kicker}</p>
+        <h1 class="sect-title" id="intercom-title">{title}</h1>
+        {lede && <p class="lede chat-lede">{lede}</p>}
+      </header>
 
-      <button
-        class="bell"
-        type="button"
-        data-bell
-        aria-expanded="false"
-        aria-controls="intercom-live"
-      >
-        <svg
-          class="bell-icon"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.75"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path
-            d="M6.2 9.4a5.8 5.8 0 0 1 11.6 0c0 3.6 1.2 5.1 1.9 5.9H4.3c.7-.8 1.9-2.3 1.9-5.9Z"
-          ></path>
-          <path d="M10.3 18.7a1.8 1.8 0 0 0 3.4 0"></path>
-          <path d="M12 3.6V2.4"></path>
-        </svg>
-        <span class="sr-only"
-          >Ring the bell and start a conversation with Ali's assistant</span
-        >
-      </button>
-
-      <p class="intercom-fallback" data-fallback>
-        Rather email? <a href={`mailto:${email}`}>{email}</a>
-      </p>
-    </div>
-
-    <div class="intercom-idle" data-idle>
-      {
-        suggestions.length > 0 && (
-          <div class="idle-ask">
-            <h3 class="idle-title">Things people ask</h3>
-            <div class="idle-chips">
-              {suggestions.map((s) => (
-                <button class="chat-chip" type="button" data-idle-chip>
-                  {s}
-                </button>
-              ))}
-            </div>
-          </div>
-        )
-      }
-      <p class="idle-availability" data-availability>
-        <span class="idle-dot" aria-hidden="true"></span>
-        <span>{availabilityText}</span>
-      </p>
-    </div>
-
-    <div class="intercom-live" id="intercom-live" data-live>
-      <div class="intercom-live-inner">
-        <div
-          class="chat-log"
-          data-log
-          role="log"
-          aria-live="off"
-          aria-label="Conversation with Ali's assistant"
-        >
-        </div>
-
-        {
-          suggestions.length > 0 && (
-            <div
-              class="chat-suggestions"
-              data-suggestions
-              aria-label="Suggested questions"
-            >
-              {suggestions.map((s) => (
-                <button class="chat-chip" type="button" data-chip>
-                  {s}
-                </button>
-              ))}
-            </div>
-          )
-        }
-
-        <div class="composer" data-input>
-          <form class="chat-form" data-form>
-            <label class="sr-only" for="intercom-note">Message</label>
-            <input
-              id="intercom-note"
-              type="text"
-              name="note"
-              placeholder="Write a note…"
-              autocomplete="off"
-              maxlength="500"
-              data-note
-            />
-            <button type="submit" class="send" data-send>Send</button>
-          </form>
-        </div>
-
-        <form class="handoff" data-handoff hidden>
-          <p class="handoff-title" data-handoff-title>Leave a note for Ali</p>
-          <div class="field" data-handoff-email-field>
-            <label for="handoff-email">Your email</label>
-            <input
-              id="handoff-email"
-              type="email"
-              name="email"
-              required
-              autocomplete="email"
-              placeholder="you@example.com"
-              data-handoff-email
-            />
-          </div>
-          <div class="field">
-            <label for="handoff-summary">Anything else he should know?</label>
-            <textarea
-              id="handoff-summary"
-              name="summary"
-              rows="3"
-              data-handoff-summary></textarea>
-          </div>
-          <button type="submit" class="send send--wide" data-handoff-send
-            >Send to Ali</button
+      <div class="intercom-live" data-live>
+        <div class="intercom-live-inner">
+          <div
+            class="chat-log"
+            data-log
+            role="log"
+            aria-live="off"
+            aria-label="Conversation with Ali's assistant"
           >
-          <p class="handoff-error" data-handoff-error hidden></p>
-        </form>
+          </div>
 
-        <p
-          class="sr-only"
-          data-announce
-          role="status"
-          aria-live="polite"
-          aria-atomic="true"
-        >
-        </p>
+          {
+            suggestions.length > 0 && (
+              <div
+                class="chat-suggestions"
+                data-suggestions
+                aria-label="Suggested questions"
+              >
+                {suggestions.map((s) => (
+                  <button class="chat-chip" type="button" data-chip>
+                    {s}
+                  </button>
+                ))}
+              </div>
+            )
+          }
+
+          <div class="composer" data-input>
+            <form class="chat-form" data-form>
+              <label class="sr-only" for="intercom-note">Message</label>
+              <input
+                id="intercom-note"
+                type="text"
+                name="note"
+                placeholder="Write a note…"
+                autocomplete="off"
+                maxlength="500"
+                data-note
+              />
+              <button type="submit" class="send" data-send>Send</button>
+            </form>
+          </div>
+
+          <form class="handoff" data-handoff hidden>
+            <p class="handoff-title" data-handoff-title>Leave a note for Ali</p>
+            <div class="field" data-handoff-email-field>
+              <label for="handoff-email">Your email</label>
+              <input
+                id="handoff-email"
+                type="email"
+                name="email"
+                required
+                autocomplete="email"
+                placeholder="you@example.com"
+                data-handoff-email
+              />
+            </div>
+            <div class="field">
+              <label for="handoff-summary">Anything else he should know?</label>
+              <textarea
+                id="handoff-summary"
+                name="summary"
+                rows="3"
+                data-handoff-summary></textarea>
+            </div>
+            <button type="submit" class="send send--wide" data-handoff-send
+              >Send to Ali</button
+            >
+            <p class="handoff-error" data-handoff-error hidden></p>
+          </form>
+
+          <p
+            class="sr-only"
+            data-announce
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+          >
+          </p>
+        </div>
       </div>
-    </div>
-  </div>
-</section>
+
+      <p class="chat-portal">
+        <a href="https://ptechsolutions.net/portal"
+          >Ready to start? Open the PTech portal →</a
+        >
+      </p>
+    </section>
+  ) : (
+    <section
+      class="intercom"
+      id="talk"
+      data-intercom
+      data-greeting={greetingAttr}
+      data-state="idle"
+      aria-labelledby="intercom-title"
+    >
+      <div class="intercom-inner">
+        <div class="intercom-lead">
+          <h2 class="intercom-title" id="intercom-title"><span class="intercom-no" aria-hidden="true">07 /</span>Ring the bell.</h2>
+
+          <button
+            class="bell"
+            type="button"
+            data-bell
+            aria-expanded="false"
+            aria-controls="intercom-live"
+          >
+            <svg
+              class="bell-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.75"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path
+                d="M6.2 9.4a5.8 5.8 0 0 1 11.6 0c0 3.6 1.2 5.1 1.9 5.9H4.3c.7-.8 1.9-2.3 1.9-5.9Z"
+              ></path>
+              <path d="M10.3 18.7a1.8 1.8 0 0 0 3.4 0"></path>
+              <path d="M12 3.6V2.4"></path>
+            </svg>
+            <span class="sr-only"
+              >Ring the bell and start a conversation with Ali's assistant</span
+            >
+          </button>
+
+          <p class="intercom-fallback" data-fallback>
+            Rather email? <a href={`mailto:${email}`}>{email}</a>
+          </p>
+        </div>
+
+        <div class="intercom-idle" data-idle>
+          {
+            suggestions.length > 0 && (
+              <div class="idle-ask">
+                <h3 class="idle-title">Things people ask</h3>
+                <div class="idle-chips">
+                  {suggestions.map((s) => (
+                    <button class="chat-chip" type="button" data-idle-chip>
+                      {s}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )
+          }
+          <p class="idle-availability" data-availability>
+            <span class="idle-dot" aria-hidden="true"></span>
+            <span>{availabilityText}</span>
+          </p>
+        </div>
+
+        <div class="intercom-live" id="intercom-live" data-live>
+          <div class="intercom-live-inner">
+            <div
+              class="chat-log"
+              data-log
+              role="log"
+              aria-live="off"
+              aria-label="Conversation with Ali's assistant"
+            >
+            </div>
+
+            {
+              suggestions.length > 0 && (
+                <div
+                  class="chat-suggestions"
+                  data-suggestions
+                  aria-label="Suggested questions"
+                >
+                  {suggestions.map((s) => (
+                    <button class="chat-chip" type="button" data-chip>
+                      {s}
+                    </button>
+                  ))}
+                </div>
+              )
+            }
+
+            <div class="composer" data-input>
+              <form class="chat-form" data-form>
+                <label class="sr-only" for="intercom-note">Message</label>
+                <input
+                  id="intercom-note"
+                  type="text"
+                  name="note"
+                  placeholder="Write a note…"
+                  autocomplete="off"
+                  maxlength="500"
+                  data-note
+                />
+                <button type="submit" class="send" data-send>Send</button>
+              </form>
+            </div>
+
+            <form class="handoff" data-handoff hidden>
+              <p class="handoff-title" data-handoff-title>Leave a note for Ali</p>
+              <div class="field" data-handoff-email-field>
+                <label for="handoff-email">Your email</label>
+                <input
+                  id="handoff-email"
+                  type="email"
+                  name="email"
+                  required
+                  autocomplete="email"
+                  placeholder="you@example.com"
+                  data-handoff-email
+                />
+              </div>
+              <div class="field">
+                <label for="handoff-summary">Anything else he should know?</label>
+                <textarea
+                  id="handoff-summary"
+                  name="summary"
+                  rows="3"
+                  data-handoff-summary></textarea>
+              </div>
+              <button type="submit" class="send send--wide" data-handoff-send
+                >Send to Ali</button
+              >
+              <p class="handoff-error" data-handoff-error hidden></p>
+            </form>
+
+            <p
+              class="sr-only"
+              data-announce
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+            >
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+  )
+}
 
 <script>
   import { streamAnswer, chunkText, sendHandoff } from "../lib/chatBackend.js";
@@ -196,7 +324,9 @@ const availabilityText = AVAILABILITY[availability] ?? AVAILABILITY.limited;
   if (root) init(root);
 
   function init(root: HTMLElement) {
-    const bell = root.querySelector<HTMLButtonElement>("[data-bell]")!;
+    // The page variant has no bell: the conversation opens by itself.
+    const isPage = root.dataset.variant === "page";
+    const bell = root.querySelector<HTMLButtonElement>("[data-bell]");
     const log = root.querySelector<HTMLElement>("[data-log]")!;
     const suggestions = root.querySelector<HTMLElement>("[data-suggestions]");
     const composer = root.querySelector<HTMLElement>("[data-input]")!;
@@ -364,19 +494,21 @@ const availabilityText = AVAILABILITY[availability] ?? AVAILABILITY.limited;
     const ring = async () => {
       if (state !== "idle") return;
       setState("ringing");
-      bell.setAttribute("aria-expanded", "true");
-      bell.classList.add("is-ringing");
+      bell?.setAttribute("aria-expanded", "true");
+      bell?.classList.add("is-ringing");
       root.classList.add("is-live");
-      announce("Ringing.");
-      if (!reduce) await wait(720);
-      bell.classList.remove("is-ringing");
+      if (bell) announce("Ringing.");
+      if (!reduce) await wait(isPage ? 360 : 720);
+      bell?.classList.remove("is-ringing");
       setState("typing");
       showTyping();
       if (!reduce) await wait(520);
       await streamBubble(greeting);
       announce(greeting);
       setState("ready");
-      input.focus({ preventScroll: true });
+      // The page keeps the first frame calm: no focus ring until the visitor
+      // asks for it, and no keyboard jumping up on a phone.
+      if (!isPage) input.focus({ preventScroll: true });
     };
 
     const send = async (raw: string) => {
@@ -446,7 +578,7 @@ const availabilityText = AVAILABILITY[availability] ?? AVAILABILITY.limited;
 
     /* ——— wiring ——— */
 
-    bell.addEventListener("click", () => void ring());
+    bell?.addEventListener("click", () => void ring());
 
     form.addEventListener("submit", (e) => {
       e.preventDefault();
@@ -531,6 +663,23 @@ const availabilityText = AVAILABILITY[availability] ?? AVAILABILITY.limited;
       }
     });
 
+    if (isPage) {
+      // The page pins the composer to the viewport's bottom edge: the column
+      // fills exactly the space under the sticky header, the log scrolls
+      // inside it, and the footer stays one page-scroll below. Recomputed on
+      // resize and once the webfonts settle (the header's height follows
+      // them). The CSS holds a pre-JS guess; this makes it exact.
+      const fit = () => {
+        const top = root.getBoundingClientRect().top + window.scrollY;
+        root.style.minHeight = `${Math.max(320, window.innerHeight - top)}px`;
+      };
+      fit();
+      document.fonts?.ready.then(() => fit());
+      window.addEventListener("resize", fit);
+      // No bell on the page: the conversation greets by itself.
+      void ring();
+    }
+
     /* ————————————————————————————————————————————————
        Demo/test hook — DEV ONLY. It renders a deterministic snapshot of
        every state for screenshots and manual review. Vite strips the whole
@@ -549,8 +698,8 @@ const availabilityText = AVAILABILITY[availability] ?? AVAILABILITY.limited;
         if (suggestions) suggestions.hidden = false;
         fallback?.classList.remove("is-alert");
         root.classList.remove("is-live");
-        bell.setAttribute("aria-expanded", "false");
-        bell.classList.remove("is-ringing");
+        bell?.setAttribute("aria-expanded", "false");
+        bell?.classList.remove("is-ringing");
         setState("idle");
       };
 
@@ -564,10 +713,10 @@ const availabilityText = AVAILABILITY[availability] ?? AVAILABILITY.limited;
         reset();
         if (name === "idle") return;
         root.classList.add("is-live");
-        bell.setAttribute("aria-expanded", "true");
+        bell?.setAttribute("aria-expanded", "true");
         if (name === "ringing") {
           setState("ringing");
-          bell.classList.add("is-ringing");
+          bell?.classList.add("is-ringing");
           return;
         }
         addBubble("me", DEMO_QUESTION);
@@ -1141,5 +1290,108 @@ const availabilityText = AVAILABILITY[availability] ?? AVAILABILITY.limited;
     .chat-log {
       max-height: 46vh;
     }
+  }
+
+  /* ————— the /chat page: a column, not a field ————— */
+
+  /* The page is not the homepage's orange field. It is a calm column on the
+     page surface that fills the viewport under the header, so the composer
+     rides the bottom edge and the conversation scrolls above it. The script
+     pins the exact height once it runs; this is the pre-JS guess. */
+  .intercom.intercom--page {
+    display: flex;
+    flex-direction: column;
+    gap: clamp(1rem, 2.6vw, 1.4rem);
+    margin: 0;
+    padding: 0;
+    background: none;
+    border-radius: 0;
+    color: var(--ink);
+    min-height: calc(100vh - 15rem);
+    min-height: calc(100dvh - 15rem);
+  }
+
+  /* The page's own small head: kicker, the calm title step every list page
+     uses, one lede line, closed by the same dashed rule the section heads
+     carry. */
+  .intercom--page .chat-lead {
+    margin: 0;
+    padding-bottom: clamp(0.9rem, 2vw, 1.15rem);
+    border-bottom: 1px dashed var(--rule-strong);
+  }
+
+  .intercom--page .chat-lead .sect-title {
+    margin: 0.35rem 0 0;
+  }
+
+  .intercom--page .chat-lede {
+    margin: 0.5rem 0 0;
+    color: var(--ink-soft);
+  }
+
+  /* The conversation is open from the first paint: no bell to ring, no
+     grid-row reveal to wait for. */
+  .intercom--page .intercom-live {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    opacity: 1;
+    visibility: visible;
+    transition: none;
+  }
+
+  .intercom--page .intercom-live-inner {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: visible;
+  }
+
+  /* The log takes the space between the head and the composer and scrolls
+     inside it; the homepage's 50vh cap would leave the column half empty. */
+  .intercom--page .chat-log {
+    flex: 1 1 0;
+    max-height: none;
+    min-height: 120px;
+  }
+
+  .intercom--page .chat-suggestions,
+  .intercom--page .composer,
+  .intercom--page .handoff {
+    flex: none;
+  }
+
+  /* The bubbles are created in JS, so they stay in the global namespace the
+     file already uses. On the page surface they keep a reading width. The
+     assistant's bone bubbles follow the site's card convention (a hairline
+     outline on the bone page); the visitor's own line gets a faint tint so
+     the two sides never read the same. */
+  :global(.intercom--page .msg) {
+    max-width: min(88%, 46rem);
+  }
+
+  :global(.intercom--page .msg--me) {
+    background: color-mix(in srgb, var(--ink) 6%, var(--bone));
+  }
+
+  /* The way out, under the input: small, mono, the one line of page
+     furniture the homepage's fallback email line becomes here. */
+  .intercom--page .chat-portal {
+    margin: 0;
+    text-align: center;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    letter-spacing: 0.02em;
+  }
+
+  .intercom--page .chat-portal a {
+    color: var(--ink-soft);
+    text-decoration-color: var(--rule-strong);
+  }
+
+  .intercom--page .chat-portal a:hover {
+    background: none;
+    color: var(--ink);
+    text-decoration-color: var(--orange);
   }
 </style>

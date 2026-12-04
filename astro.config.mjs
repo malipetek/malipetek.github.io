@@ -20,10 +20,6 @@ export default defineConfig({
     // alone cannot see those. See src/worker.ts.
     workerEntryPoint: { path: './src/worker.ts' },
   }),
-  // The old /chat page is gone; the intercom lives at /#talk.
-  redirects: {
-    '/chat': '/#talk',
-  },
   integrations: [markdoc(), react(), keystatic(), portalHeaders()],
   // A link is fetched while the pointer rests on it, so the page transition
   // starts on the click instead of waiting for the network.
