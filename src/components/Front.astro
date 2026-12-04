@@ -6,11 +6,14 @@
  * own generative cover (src/lib/covers.ts), so the homepage opens as an
  * asymmetric spread of plates at varied sizes rather than a list: the newest
  * piece is the cover story, a handful share the features row, and the rest
- * file into the dense tail. Right under the masthead, THE RIVER lays the
- * same work on one current (src/components/River.astro): five lanes, 2017 to
- * now, every mark the same item at the same date wearing the same cover. The
- * spread follows it, then the tail and the contents band — the same five
- * tracks the site has always had, plus the work record.
+ * file into the dense tail. The page opens on the hero study
+ * (src/components/HeroSwarm.astro): a swarm of drafting agents drawing a
+ * renaissance plate in ink, the one animation on the site. Under it, THE
+ * RIVER lays the same work on one current (src/components/River.astro):
+ * five lanes, 2017 to now, every mark the same item at the same date
+ * wearing the same cover. The spread follows it, then the tail and the
+ * contents band — the same five tracks the site has always had, plus the
+ * work record.
  *
  * Server-rendered (src/pages/index.astro sets prerender = false): the
  * knowledgebase is written by agents between deploys, so its newest entry
@@ -23,6 +26,7 @@ import { kbDb, listKbEntries, kbFacets, KB_STATUS, type KbSummary } from "../lib
 import { getPluginSummaries, PLUGIN_BORN } from "../lib/plugins";
 import { JOBS } from "../lib/experience.js";
 import Cover from "./Cover.astro";
+import HeroSwarm from "./HeroSwarm.astro";
 import River from "./River.astro";
 import { spanMs, type RiverItem, type RiverJob } from "../lib/river";
 import type { CoverSeed } from "../lib/covers";
@@ -266,11 +270,6 @@ const riverJobs: RiverJob[] = JOBS.map((j) => ({
   href: j.link,
 }));
 
-/* ————— the issue line: real counts, printed like a masthead ————— */
-
-const issue = kbTotal + posts.length + plugins.length + projects.length;
-const printed = lead ? fmtDate(new Date(lead.at), true) : "";
-
 /* ————— the contents band: the five tracks, plus the record ————— */
 
 const contents = [
@@ -284,22 +283,11 @@ const contents = [
 ---
 
 <div class="front">
-  <header class="masthead">
-    <div class="mast-strip" aria-hidden="true">
-      <span>M. Ali Petek · the lab issue</span>
-      <span>Nº {issue}{printed && ` · printed ${printed}`}</span>
-    </div>
-    <h1 class="mast-title">
-      Agent tooling,<br />
-      <em>printed as it ships.</em>
-    </h1>
-    <p class="mast-lede">
-      I build DeepSeek Harness plugins, run a software company on them, and let
-      the agents keep their own notes. The timeline below holds the whole run,
-      2017 to now; every cover under it is seeded by the work itself, so no two
-      look alike.
-    </p>
-  </header>
+  <HeroSwarm
+    kicker="the lab issue · agents at the drafting table"
+    title="Agent tooling, <em>printed as it ships.</em>"
+    lede="I build DeepSeek Harness plugins, run a software company on them, and let the agents keep their own notes — the whole run, 2017 to now, is laid out below."
+  />
 
   <River items={riverItems} jobs={riverJobs} />
 
@@ -387,96 +375,8 @@ const contents = [
 </div>
 
 <style>
-  /* ————— masthead ————— */
-
-  .masthead {
-    position: relative;
-    isolation: isolate;
-  }
-
-  /* The sheet the issue is set on: a faint drafting-grid of dots behind the
-     masthead, fading out before the page's first rule. Decorative, and
-     deliberately just this once — the content carries the rest. */
-  .masthead::before {
-    content: '';
-    position: absolute;
-    inset: -1rem calc(-1 * var(--pad)) 0;
-    z-index: -1;
-    pointer-events: none;
-    background-image: radial-gradient(
-      circle,
-      var(--rule-strong) 0.8px,
-      transparent 0.9px
-    );
-    background-size: 22px 22px;
-    opacity: 0.42;
-    -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent 96%);
-    mask-image: linear-gradient(to bottom, #000 55%, transparent 96%);
-  }
-
-  .mast-strip {
-    position: relative;
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    gap: 0.15rem 1rem;
-    padding-bottom: 0.55rem;
-    border-bottom: 2px solid var(--ink);
-    font-family: var(--font-mono);
-    font-size: 11px;
-    font-weight: 500;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    color: var(--ink);
-  }
-
-  /* Registration ticks at the two ends of the masthead rule. */
-  .mast-strip::before,
-  .mast-strip::after {
-    position: absolute;
-    bottom: -0.55em;
-    font-size: 12px;
-    line-height: 1;
-    font-weight: 400;
-    letter-spacing: 0;
-    color: var(--ink-faint);
-    pointer-events: none;
-  }
-
-  .mast-strip::before {
-    content: '+';
-    left: 0;
-  }
-
-  .mast-strip::after {
-    content: '+';
-    right: 0;
-  }
-
-  .mast-title {
-    margin: clamp(1rem, 2.4vw, 1.6rem) 0 0;
-    font-size: clamp(2.2rem, 3.6vw, 3.25rem);
-    font-weight: 620;
-    line-height: 1.06;
-    letter-spacing: normal;
-    text-wrap: balance;
-  }
-
-  .mast-title em {
-    font-style: normal;
-    color: var(--ink-soft);
-  }
-
-  .mast-lede {
-    margin: clamp(1rem, 2vw, 1.4rem) 0 0;
-    max-width: 58ch;
-    font-size: clamp(1.02rem, 1.4vw, 1.18rem);
-    line-height: 1.5;
-    color: var(--ink-soft);
-  }
-
-  /* The river is the page's centrepiece and opens right under the masthead;
-     its own margin is meant for a position further down. */
+  /* The hero study ends in a fade into the page's own ground; the
+     river opens a breath below it. */
   .front :global(.river) {
     margin-top: clamp(1.8rem, 4vw, 3rem);
   }
