@@ -8,6 +8,8 @@ const blog = defineCollection({
     category: z.string(),
     date: z.coerce.date(),
     summary: z.string().optional(),
+    cover: z.string().optional(),
+    coverAlt: z.string().optional(),
     draft: z.boolean().optional().default(false),
   }),
 });
@@ -20,6 +22,7 @@ const projects = defineCollection({
     tagline: z.string().max(90).optional(),
     status: z.enum(['live', 'beta', 'archived', 'wip']),
     cover: z.string().optional(),
+    coverAlt: z.string().optional(),
     links: z.array(z.object({ label: z.string(), url: z.string() })).default([]),
     year: z.number().optional(),
     featured: z.boolean().default(false),

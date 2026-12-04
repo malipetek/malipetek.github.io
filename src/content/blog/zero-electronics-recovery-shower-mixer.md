@@ -3,6 +3,8 @@ title: Designing a Zero-Electronics Shower Mixer That Eliminates Cold Startup Wa
 category: Hardware
 date: 2026-12-04
 summary: How we engineered, CFD-simulated in OpenFOAM, and stress-tested a 100% mechanical 5 L wall-retrofit thermostatic recovery shower mixer — and the real physics traps we caught before cutting metal.
+cover: /projects/recovery-shower-mixer/illustration.jpg
+coverAlt: "Editorial technical cutaway illustration of the Zero-Waste Recovery Shower Mixer showing the wall-mounted 5 L stainless steel vessel, EPDM diaphragm, swirling cold and hot water plumes around vortex baffles, central perforated standpipe, copper wax actuator, handheld shower wand, and rain shower head."
 draft: false
 ---
 
