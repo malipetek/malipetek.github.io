@@ -159,6 +159,8 @@ function redirectToPortal(request: Request): Response {
 const MOVED: Record<string, string> = {
   // The intake box is the portal's own page now (Intake.jsx).
   '/portal/start': '/portal#/new',
+  // Moved off /blog so writing stays human-authored; the full breakdown lives on the product page.
+  '/blog/zero-electronics-recovery-shower-mixer': '/projects/recovery-shower-mixer',
 };
 
 /** A 301 from a page that moved, or null. Runs on every host. */
