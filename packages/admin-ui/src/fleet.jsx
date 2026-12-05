@@ -1443,13 +1443,17 @@ const pick = (object, keys) => Object.fromEntries(Object.entries(object).filter(
  * the fields this section owns, so two sections never save each other's edits.
  */
 function useAdminSettings(keys, onDirtyChange) {
-  const { api, act, ask } = useAdmin();
+  const { api, act, ask, data } = useAdmin();
   const [edits, setEdits] = useState({});
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState(null);
-  const [read, setRead] = useState({ loading: true, settings: null });
+  const [read, setRead] = useState(() => ({ loading: !data?.settings, settings: data?.settings ?? null }));
   const [readAttempt, setReadAttempt] = useState(0);
   useEffect(() => {
+    if (readAttempt === 0 && data?.settings) {
+      setRead({ loading: false, settings: data.settings });
+      return undefined;
+    }
     let current = true;
     api('GET', '/admin/settings').then(({ settings }) => {
       if (current) setRead({ loading: false, settings: settings ?? null });
@@ -1457,7 +1461,7 @@ function useAdminSettings(keys, onDirtyChange) {
       if (current) setRead({ loading: false, settings: null });
     });
     return () => { current = false; };
-  }, [api, readAttempt]);
+  }, [api, readAttempt, data?.settings]);
   const baseline = settingsText(read.settings ?? {});
   const draft = { ...baseline, ...edits };
   const set = (key, value) => setEdits((previous) => ({ ...previous, [key]: value }));

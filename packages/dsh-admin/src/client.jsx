@@ -15,7 +15,7 @@ import { createTicketDetailReader, ticketActivity, sendTicketMessage, requestTic
 import { createConfirmAsk } from './confirm-ask.mjs';
 import { startSuperagent } from '../superagent-start.mjs';
 import { pickedDirectory } from '../picked-directory.mjs';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ClientPage, FactoryOpsView, ProjectPage, TicketPage } from '../../admin-ui/src/index.js';
 import { TaskModal, ProjectModal } from '../../admin-ui/src/app.jsx';
 import { openLocalProject } from '../native-project.mjs';
@@ -31,6 +31,7 @@ import { MarketingView } from '../../admin-ui/src/marketing.jsx';
 import { SeoView } from '../../admin-ui/src/seo.jsx';
 import { Confirm, Icon, Segmented, Skeleton } from '../../admin-ui/src/ui.jsx';
 import { Inspector, MetaChip, StateIndicator, UiStyles, resolveState } from '../../admin-ui/src/ui/index.js';
+import { InjectedStyles } from '../../admin-ui/src/ui/injected-styles.js';
 import { STYLES } from '../../admin-ui/src/styles.js';
 import { assistantBadge, assistantBadgeTitle } from '../../admin-ui/src/ticket-assistant.mjs';
 import { STATUS_LABEL, needsYou } from '../../admin-ui/src/format.js';
@@ -38,7 +39,8 @@ import { panelTransport } from './panel-transport.mjs';
 import { ConversationHistory } from './conversation-history.jsx';
 import { nextRowIndex } from './row-navigation.mjs';
 
-/** Panel identity: one id addresses both the sidebar row and the main page. */
+const pageVisible = () => typeof document === 'undefined' || document.visibilityState === 'visible';
+const BRIDGE_FETCH_TIMEOUT_MS = 20_000;
 const PANEL_ID = 'admin';
 const NAMESPACE = 'admin';
 /** Reported to the Host on activation, so "did the panel load?" has an answer. */
@@ -199,6 +201,7 @@ function makeTransport(command) {
       method: 'POST',
       headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
       body: JSON.stringify({ line }),
+      signal: AbortSignal.timeout(BRIDGE_FETCH_TIMEOUT_MS),
     });
     if (response.status !== 200) throw new Error(`Bridge answered ${response.status}.`);
     const { kind, text } = await response.json();
@@ -215,6 +218,7 @@ function makeTransport(command) {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify({ line }),
+      signal: AbortSignal.timeout(BRIDGE_FETCH_TIMEOUT_MS),
     });
     if (response.status !== 200) throw new Error(`Route answered ${response.status}.`);
     const { kind, text } = await response.json();
@@ -379,9 +383,13 @@ function apply(ctx) {
       // This machine's project run folders: their runs are grouped, not archived.
       let local = [];
       try {
-        local = (await json('localinfo'))?.runGrouping?.folders ?? [];
+        local = (await json('localinfo folders'))?.runGrouping?.folders ?? [];
       } catch {
-        /* an older Host: treat every run folder as foreign */
+        try {
+          local = (await json('localinfo'))?.runGrouping?.folders ?? [];
+        } catch {
+          /* an older Host: treat every run folder as foreign */
+        }
       }
       const archived = new Set(archivedIds());
       const rows = ctx.sessions?.list?.getSnapshot?.()?.byId ?? {};
@@ -690,18 +698,28 @@ function apply(ctx) {
     const [expanded, setExpanded] = useState(() => new Set());
     useEffect(() => {
       let alive = true;
-      const load = () =>
-        Promise.all([api('GET', '/admin/tickets').catch(() => null), api('GET', '/admin/runs').catch(() => null)]).then(([t, r]) => {
-          if (!alive) return;
-          setState((prev) => ({
-            tickets: Array.isArray(t?.tickets) ? t.tickets : prev.tickets,
-            // A live run is in `running` and also among the newest `recent`; keep one of each id.
-            runs: [...new Map([...(r?.recent ?? []), ...(r?.running ?? []).map((x) => ({ ...x, status: 'running' }))].map((x) => [x.id, x])).values()],
-            loading: false,
-          }));
-        });
+      let inFlight = false;
+      const load = () => {
+        if (inFlight) return;
+        inFlight = true;
+        return Promise.all([api('GET', '/admin/tickets').catch(() => null), api('GET', '/admin/runs').catch(() => null)])
+          .then(([t, r]) => {
+            if (!alive) return;
+            setState((prev) => ({
+              tickets: Array.isArray(t?.tickets) ? t.tickets : prev.tickets,
+              // A live run is in `running` and also among the newest `recent`; keep one of each id.
+              runs: [...new Map([...(r?.recent ?? []), ...(r?.running ?? []).map((x) => ({ ...x, status: 'running' }))].map((x) => [x.id, x])).values()],
+              loading: false,
+            }));
+          })
+          .finally(() => {
+            inFlight = false;
+          });
+      };
       void load();
-      const timer = setInterval(load, 20_000);
+      const timer = setInterval(() => {
+        if (pageVisible()) void load();
+      }, 20_000);
       return () => {
         alive = false;
         clearInterval(timer);
@@ -831,13 +849,18 @@ function apply(ctx) {
     let value = null;
     let signature = null;
     let timer = null;
+    let inFlight = false;
     const subs = new Set();
     const pull = async () => {
+      if (inFlight) return;
+      inFlight = true;
       let next = null;
       try {
         next = await api('GET', '/admin/attention');
       } catch {
         next = null;
+      } finally {
+        inFlight = false;
       }
       const nextSignature = JSON.stringify(next);
       if (nextSignature === signature) return;
@@ -851,7 +874,9 @@ function apply(ctx) {
         subs.add(notify);
         if (subs.size === 1) {
           void pull();
-          timer = setInterval(() => void pull(), ATTENTION_MS);
+          timer = setInterval(() => {
+            if (pageVisible()) void pull();
+          }, ATTENTION_MS);
           window.addEventListener('focus', onFocus);
         }
         return () => {
@@ -881,7 +906,7 @@ function apply(ctx) {
    * is also broadcast on `window` as `admin:changed`, which is what the
    * Clients tree reloads on — no second timer, no blind 15-second poll.
    */
-  const NOTIFY_POLL_MS = 10_000;
+  const NOTIFY_POLL_MS = 30_000;
   const notificationFeed = (() => {
     let cursor = null;
     let timer = null;
@@ -913,7 +938,9 @@ function apply(ctx) {
         subs.add(notify);
         if (timer === null) {
           void pull();
-          timer = setInterval(() => void pull(), NOTIFY_POLL_MS);
+          timer = setInterval(() => {
+            if (pageVisible()) void pull();
+          }, NOTIFY_POLL_MS);
         }
         return () => {
           subs.delete(notify);
@@ -1798,11 +1825,15 @@ function apply(ctx) {
   }
 
   /** The ticket rows of one project (or of my own tasks), with done/declined behind one row. */
-  function TicketList({ Row, tickets, changed }) {
+  const TicketList = memo(function TicketList({ Row, tickets, changed }) {
     const [showClosed, setShowClosed] = useState(false);
-    const open = tickets.filter((t) => !isClosedTicket(t));
-    const closed = tickets.filter((t) => isClosedTicket(t));
-    const shown = showClosed ? [...open, ...closed] : open;
+    const { open, closed } = useMemo(() => {
+      const openList = [];
+      const closedList = [];
+      for (const t of tickets) (isClosedTicket(t) ? closedList : openList).push(t);
+      return { open: openList, closed: closedList };
+    }, [tickets]);
+    const shown = useMemo(() => (showClosed ? [...open, ...closed] : open), [showClosed, open, closed]);
     const menu = (ticket) => {
       const items = [
         { id: 'open', label: 'Open conversation', onSelect: () => void openTicketRun(ticket) },
@@ -1833,7 +1864,7 @@ function apply(ctx) {
         )}
       </>
     );
-  }
+  });
 
   /** The status dot of a project row: its most urgent open ticket, if any. */
   function projectTint(tickets) {
@@ -1855,9 +1886,16 @@ function apply(ctx) {
   function buildClientTree(clients, projects, tickets) {
     const projectById = new Map(projects.map((p) => [String(p.id), p]));
     const latest = new Map();
+    const ticketsByClient = new Map();
     for (const t of tickets) {
       if (t.kind === 'system' || !t.client_email) continue;
       latest.set(t.client_email, Math.max(latest.get(t.client_email) ?? 0, t.updated_at ?? 0));
+      let bucket = ticketsByClient.get(t.client_email);
+      if (!bucket) {
+        bucket = [];
+        ticketsByClient.set(t.client_email, bucket);
+      }
+      bucket.push(t);
     }
     const active = (c) => Math.max(latest.get(c.email) ?? 0, c.created_at ?? 0);
     const eligible = clients
@@ -1866,32 +1904,44 @@ function apply(ctx) {
     /** Ticket ids already shown under their client and project. */
     const placed = new Set();
     const tree = eligible.map((client) => {
-      const own = tickets.filter((t) => t.kind !== 'system' && t.client_email === client.email);
+      const own = ticketsByClient.get(client.email) ?? [];
       for (const t of own) placed.add(t.id);
       const byProject = new Map();
       const noProject = [];
+      let approve = 0;
+      let answer = 0;
       for (const t of own) {
+        if (t.status === 'new') approve += 1;
+        else if (t.client_waiting_since && t.status !== 'done' && t.status !== 'declined') answer += 1;
         if (t.project_id === null || t.project_id === undefined) {
           noProject.push(t);
           continue;
         }
         const pid = String(t.project_id);
-        if (!byProject.has(pid)) byProject.set(pid, []);
-        byProject.get(pid).push(t);
+        let group = byProject.get(pid);
+        if (!group) {
+          group = [];
+          byProject.set(pid, group);
+        }
+        group.push(t);
       }
       const ids = [...new Set((Array.isArray(client.projectIds) ? client.projectIds : []).map(String))];
       for (const pid of byProject.keys()) if (!ids.includes(pid)) ids.push(pid);
-      const groups = ids.map((pid) => ({
-        id: pid,
-        name: projectById.get(pid)?.name ?? pid,
-        tickets: [...(byProject.get(pid) ?? [])].sort(ticketOrder),
-      }));
-      groups.sort((a, b) => openTicketCount(b.tickets) - openTicketCount(a.tickets) || a.name.localeCompare(b.name));
+      const groups = ids.map((pid) => {
+        const list = [...(byProject.get(pid) ?? [])].sort(ticketOrder);
+        return {
+          id: pid,
+          name: projectById.get(pid)?.name ?? pid,
+          tickets: list,
+          openCount: openTicketCount(list),
+          tint: projectTint(list),
+        };
+      });
+      groups.sort((a, b) => b.openCount - a.openCount || a.name.localeCompare(b.name));
       if (noProject.length > 0) {
-        groups.push({ id: '__none__', name: 'No project', tickets: [...noProject].sort(ticketOrder) });
+        const list = [...noProject].sort(ticketOrder);
+        groups.push({ id: '__none__', name: 'No project', tickets: list, openCount: openTicketCount(list), tint: projectTint(list) });
       }
-      const approve = own.filter((t) => t.status === 'new').length;
-      const answer = own.filter((t) => Boolean(t.client_waiting_since) && !['new', 'done', 'declined'].includes(t.status)).length;
       return { client, approve, answer, badge: approve + answer, projects: groups };
     });
     const unsorted = tickets
@@ -1960,7 +2010,9 @@ function apply(ctx) {
       const stopAttention = attention.subscribe(soon);
       window.addEventListener('admin:changed', soon);
       window.addEventListener('focus', soon);
-      const every = setInterval(() => void load(), SECTION_REFRESH_MS);
+      const every = setInterval(() => {
+        if (pageVisible()) void load();
+      }, SECTION_REFRESH_MS);
       return () => {
         mounted.current = false;
         stopAttention();
@@ -1971,12 +2023,17 @@ function apply(ctx) {
       };
     }, [load]);
 
-    const { tree, unsorted } = buildClientTree(state.clients, state.projects, state.tickets);
-    const mine = state.tickets.filter((t) => t.kind === 'system').sort(ticketOrder);
-    const openTotal =
-      tree.reduce((sum, client) => sum + client.projects.reduce((inner, project) => inner + openTicketCount(project.tickets), 0), 0) +
-      openTicketCount(unsorted) +
-      openTicketCount(mine);
+    const { tree, unsorted, mine, openTotal, unsortedOpen, mineOpen } = useMemo(() => {
+      const built = buildClientTree(state.clients, state.projects, state.tickets);
+      const mineList = state.tickets.filter((t) => t.kind === 'system').sort(ticketOrder);
+      const uOpen = openTicketCount(built.unsorted);
+      const mOpen = openTicketCount(mineList);
+      const total =
+        built.tree.reduce((sum, client) => sum + client.projects.reduce((inner, project) => inner + project.openCount, 0), 0) +
+        uOpen +
+        mOpen;
+      return { tree: built.tree, unsorted: built.unsorted, mine: mineList, openTotal: total, unsortedOpen: uOpen, mineOpen: mOpen };
+    }, [state.clients, state.projects, state.tickets]);
     const refresh = (
       <button type="button" className="pta-iconbtn" aria-label="Refresh clients" title="Refresh clients" onClick={() => void load()}>
         ↻
@@ -2007,9 +2064,9 @@ function apply(ctx) {
                   <TreeRow
                     key={`${client.id}:${project.id}`}
                     appearance="container"
-                     icon={<ProjectGlyph color={projectTint(project.tickets)} />}
+                    icon={<ProjectGlyph color={project.tint} />}
                     label={project.name}
-                    badge={openTicketCount(project.tickets) || undefined}
+                    badge={project.openCount || undefined}
                     expanded={projectExpanded}
                     onToggle={(open) => setRowOpen(projectKey, open)}
                     onClick={() => project.id === '__none__' ? toggleRow(projectKey, projectDefault) : openProjectPage(project, selectPanel)}
@@ -2017,7 +2074,7 @@ function apply(ctx) {
                       ? undefined
                       : [{ id: 'open-project-tickets', label: 'Show project tickets', onSelect: () => setRowOpen(projectKey, true) }]}
                     children={project.tickets.length > 0
-                      ? <TicketList Row={TreeRow} tickets={project.tickets} changed={() => void load()} />
+                      ? <TicketList Row={TreeRow} tickets={project.tickets} changed={load} />
                       : undefined}
                   />
                 );
@@ -2033,12 +2090,12 @@ function apply(ctx) {
             <TreeRow
               appearance="group"
                label="Unsorted"
-              badge={openTicketCount(unsorted) || undefined}
+              badge={unsortedOpen || undefined}
               expanded={expanded}
               onToggle={(open) => setRowOpen(key, open)}
               onClick={() => toggleRow(key, true)}
             >
-              <TicketList Row={TreeRow} tickets={unsorted} changed={() => void load()} />
+              <TicketList Row={TreeRow} tickets={unsorted} changed={load} />
             </TreeRow>
           );
         })()}
@@ -2049,12 +2106,12 @@ function apply(ctx) {
             <TreeRow
               appearance="group"
                label="My task"
-              badge={openTicketCount(mine) || undefined}
+              badge={mineOpen || undefined}
               expanded={expanded}
               onToggle={(open) => setRowOpen(key, open)}
               onClick={() => toggleRow(key, false)}
             >
-              <TicketList Row={TreeRow} tickets={mine} changed={() => void load()} />
+              <TicketList Row={TreeRow} tickets={mine} changed={load} />
             </TreeRow>
           );
         })()}
@@ -2107,14 +2164,42 @@ function apply(ctx) {
   if (desktop) ctx.effect(() => {
     const input = ['pointermove', 'pointerdown', 'keydown', 'scroll'];
     const options = { capture: true, passive: true };
-    for (const event of input) window.addEventListener(event, meter.input, options);
+    let lastInputMark = -Infinity;
+    const onInput = () => {
+      const at = performance.now();
+      if (at - lastInputMark < 500) return;
+      lastInputMark = at;
+      meter.input();
+    };
+    let timer = null;
+    let listening = false;
+    const stopLoop = () => {
+      if (timer !== null) { clearInterval(timer); timer = null; }
+      if (listening) {
+        listening = false;
+        for (const event of input) window.removeEventListener(event, onInput, options);
+      }
+    };
+    const sync = () => {
+      if (meter.active()) {
+        if (!listening) {
+          listening = true;
+          lastInputMark = performance.now();
+          for (const event of input) window.addEventListener(event, onInput, options);
+        }
+        if (timer === null) timer = setInterval(meter.tick, 250);
+      } else {
+        stopLoop();
+      }
+    };
+    const unsub = meter.subscribe(sync);
     window.addEventListener('blur', meter.suspend);
     window.addEventListener('pagehide', meter.leave);
     document.addEventListener('visibilitychange', meter.suspend);
-    const timer = setInterval(meter.tick, 250);
+    sync();
     return () => {
-      clearInterval(timer);
-      for (const event of input) window.removeEventListener(event, meter.input, options);
+      unsub();
+      stopLoop();
       window.removeEventListener('blur', meter.suspend);
       window.removeEventListener('pagehide', meter.leave);
       document.removeEventListener('visibilitychange', meter.suspend);
@@ -2515,7 +2600,10 @@ function apply(ctx) {
       tickets: [], projects: [], running: [], recent: [], queue: [], attention: null, loading: true, error: '', code: '', at: 0,
     });
     const mounted = useRef(true);
+    const inFlight = useRef(false);
     const load = useCallback(async () => {
+      if (inFlight.current) return;
+      inFlight.current = true;
       try {
         // Tickets are the sentinel: their failure is the page's (signed out,
         // offline). The extra desks are best-effort, so an older Worker
@@ -2548,6 +2636,8 @@ function apply(ctx) {
           error: error?.message ?? 'Could not reach the portal.',
           code: error?.code ?? '',
         }));
+      } finally {
+        inFlight.current = false;
       }
     }, []);
     useEffect(() => {
@@ -2561,7 +2651,9 @@ function apply(ctx) {
       const stopAttention = attention.subscribe(soon);
       window.addEventListener('admin:changed', soon);
       window.addEventListener('focus', soon);
-      const every = setInterval(() => void load(), 30_000);
+      const every = setInterval(() => {
+        if (pageVisible()) void load();
+      }, 30_000);
       return () => {
         mounted.current = false;
         stopAttention();
@@ -3379,7 +3471,7 @@ function apply(ctx) {
         className="aw aw--dsh pta-desk"
         style={{ gridTemplateColumns: 'minmax(0, 1fr)', gridTemplateRows: 'minmax(0, 1fr)', height: '100%', minHeight: 0 }}
       >
-        <style>{STYLES}</style>
+        <InjectedStyles id="aw-app-styles" css={STYLES} />
         <div className="aw-content" style={{ overflow: 'auto', height: '100%' }}>
           <AdminContext.Provider value={context}>
             {signedOut ? (
@@ -3655,14 +3747,14 @@ function apply(ctx) {
     useEffect(() => {
       let scope = anchor.current?.parentElement ?? null;
       while (scope && !scope.querySelector('[data-conversation-tabs]')) scope = scope.parentElement;
-      if (!scope) return undefined;
+      const strip = scope?.querySelector('[data-conversation-tabs]') ?? null;
+      if (!strip) return undefined;
       const read = () => {
-        const strip = scope.querySelector('[data-conversation-tabs]');
-        setActive(!strip || strip.firstElementChild?.getAttribute('aria-selected') === 'true');
+        setActive(strip.firstElementChild?.getAttribute('aria-selected') === 'true');
       };
       read();
       const observer = new MutationObserver(read);
-      observer.observe(scope, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-selected'] });
+      observer.observe(strip, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-selected'] });
       return () => observer.disconnect();
     }, [anchor, ready]);
     return active;

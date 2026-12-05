@@ -49,16 +49,22 @@ function useFilters() {
       clearTimeout(timer);
     };
   }, [api, q]);
-  const apply = (tickets) => {
-    const needle = q.trim().toLowerCase();
-    return tickets.filter(
-      (t) =>
-        (boardProject === 'all' || t.project_id === boardProject) &&
-        (kind === 'all' || (kind === 'system' ? t.kind === 'system' : t.kind !== 'system')) &&
-        (!needle || hits.has(t.id) || `#${t.id} ${t.title} ${t.client_email ?? ''} ${t.project_name ?? ''}`.toLowerCase().includes(needle)),
-    );
-  };
-  return { boardProject, setBoardProject, kind, setKind, q, setQ, apply, hits };
+  const apply = useCallback(
+    (tickets) => {
+      const needle = q.trim().toLowerCase();
+      return tickets.filter(
+        (t) =>
+          (boardProject === 'all' || t.project_id === boardProject) &&
+          (kind === 'all' || (kind === 'system' ? t.kind === 'system' : t.kind !== 'system')) &&
+          (!needle || hits.has(t.id) || `#${t.id} ${t.title} ${t.client_email ?? ''} ${t.project_name ?? ''}`.toLowerCase().includes(needle)),
+      );
+    },
+    [boardProject, kind, q, hits],
+  );
+  return useMemo(
+    () => ({ boardProject, setBoardProject, kind, setKind, q, setQ, apply, hits }),
+    [boardProject, setBoardProject, kind, q, apply, hits],
+  );
 }
 
 /**
@@ -176,7 +182,7 @@ const STALL_AFTER_S = 45 * 60;
 
 /** The one state a ticket shows: a live run first, then stalled, then its status. */
 export function ticketState(t, running = []) {
-  if (running.some((r) => r.ticket_id === t.id)) return 'running';
+  if (running instanceof Set ? running.has(t.id) : running.some((r) => r.ticket_id === t.id)) return 'running';
   if (t.status === 'in_progress' && Date.now() / 1000 - (t.updated_at ?? 0) > STALL_AFTER_S) return 'stalled';
   return t.status;
 }
@@ -538,12 +544,15 @@ export function ListView() {
   const [status, setStatusFilter] = useState('open');
   const [sort, setSort] = useState({ key: 'age', dir: -1 });
   const [selectedId, setSelectedId] = useState(null);
+  const runningIds = useMemo(() => new Set((data.running ?? []).map((r) => r.ticket_id)), [data.running]);
   const rows = useMemo(() => {
     const get = SORTS[sort.key];
     return f
       .apply(data.tickets)
       .filter((t) => status === 'all' || (status === 'open' ? !['done', 'declined'].includes(t.status) : t.status === status))
-      .sort((a, b) => (get(a) > get(b) ? 1 : get(a) < get(b) ? -1 : 0) * sort.dir);
+      .map((t) => [t, get(t)])
+      .sort((a, b) => (a[1] > b[1] ? 1 : a[1] < b[1] ? -1 : 0) * sort.dir)
+      .map(([t]) => t);
   }, [data.tickets, f, status, sort]);
   const selected = selectedId == null ? null : rows.find((t) => t.id === selectedId) ?? null;
   const { root, close } = useInspectorClose(selected?.id, setSelectedId);
@@ -564,7 +573,7 @@ export function ListView() {
         </>
       ),
     },
-    { key: 'state', header: 'State', fit: true, sortable: true, render: (t) => <StateIndicator state={ticketState(t, data.running)} /> },
+    { key: 'state', header: 'State', fit: true, sortable: true, render: (t) => <StateIndicator state={ticketState(t, runningIds)} /> },
     { key: 'project', header: 'Project', sortable: true, render: (t) => t.project_name ?? '—' },
     { key: 'who', header: 'For', sortable: true, render: (t) => <span title={t.kind === 'system' ? undefined : t.client_email}>{ownerOf(t)}</span> },
     { key: 'age', header: 'Age', fit: true, sortable: true, render: (t) => <span title={`Updated ${when(t.updated_at)}`}>{ago(t.updated_at)}</span> },

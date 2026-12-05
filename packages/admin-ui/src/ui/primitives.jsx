@@ -3,10 +3,11 @@
  * Every class is `ui-`; every value comes from ui/tokens.js. Feature code
  * imports these from `ui/index.js`, never from this file.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon, cx } from '../ui.jsx';
 import { Menu } from './menu.jsx';
 import { UI_CSS } from './css.js';
+import { InjectedStyles } from './injected-styles.js';
 import { resolveState } from './state.js';
 import { SIZE } from './tokens.js';
 import { clampWidth, readWidth, resizeKey, tableKeyAction, writeWidth } from './behavior.js';
@@ -15,7 +16,8 @@ const storage = () => (typeof window === 'undefined' ? null : window.localStorag
 
 /** The v2 stylesheet. <Shell> renders it; render it yourself when mounting primitives without a Shell. */
 export function UiStyles() {
-  return <style data-ui-styles="v2">{UI_CSS}</style>;
+  if (typeof document === 'undefined') return <style data-ui-styles="v2">{UI_CSS}</style>;
+  return <InjectedStyles id="aw-ui-v2-styles" css={UI_CSS} />;
 }
 
 /** Internal button: one shape, `data-primary="true"` on the primary kind so gate B1 can count it. */
@@ -128,7 +130,7 @@ export function DataTable({
   className,
 }) {
   const status = state ?? (error ? 'error' : 'ready');
-  const keys = rows.map((row, i) => String(rowKey(row, i)));
+  const keys = useMemo(() => rows.map((row, i) => String(rowKey(row, i))), [rows, rowKey]);
   const [own, setOwn] = useState(defaultSelected == null ? null : String(defaultSelected));
   const current = selected !== undefined ? (selected == null ? null : String(selected)) : own;
   const selIndex = current == null ? -1 : keys.indexOf(current);
@@ -161,7 +163,10 @@ export function DataTable({
     }
   };
 
-  const cols = columns.map((c) => ({ ...c, fit: c.fit ?? Boolean(c.numeric), label: c.label ?? (typeof c.header === 'string' ? c.header : c.key) }));
+  const cols = useMemo(
+    () => columns.map((c) => ({ ...c, fit: c.fit ?? Boolean(c.numeric), label: c.label ?? (typeof c.header === 'string' ? c.header : c.key) })),
+    [columns],
+  );
   const head = (
     <thead>
       <tr>

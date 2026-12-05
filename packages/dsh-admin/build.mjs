@@ -15,7 +15,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const fromRoot = createRequire(join(here, '../../package.json'));
 const { build } = createRequire(fromRoot.resolve('astro/package.json'))('esbuild');
 const VERSION = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')).version;
-const HOOKS = ['createContext', 'createElement', 'Fragment', 'useCallback', 'useContext', 'useEffect', 'useLayoutEffect', 'useMemo', 'useRef', 'useState', 'useSyncExternalStore'];
+const HOOKS = ['createContext', 'createElement', 'Fragment', 'memo', 'useCallback', 'useContext', 'useEffect', 'useLayoutEffect', 'useMemo', 'useRef', 'useState', 'useSyncExternalStore'];
 
 const hostReact = {
   name: 'host-react',
@@ -45,6 +45,7 @@ const out = await build({
   globalName: '__awPlugin',
   jsx: 'automatic',
   target: 'es2022',
+  minify: true,
   legalComments: 'none',
   define: { __PTECH_ADMIN_VERSION__: JSON.stringify(VERSION) },
   plugins: [hostReact],

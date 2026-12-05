@@ -62,6 +62,7 @@ const notEmpty = (list) => (Array.isArray(list) && list.length ? list : null);
  * mounted component re-renders from the same snapshot. `IDLE` is what the web
  * platform reads: there is no "this machine" there at all.
  */
+const visible = () => typeof document === 'undefined' || document.visibilityState === 'visible';
 const IDLE = { loaded: false, info: null, consent: null, consentError: null, error: null };
 const machineStore = {
   snapshot: IDLE,
@@ -73,7 +74,9 @@ const machineStore = {
     this.host = host;
     this.listeners.add(listener);
     if (!this.timer) {
-      this.timer = setInterval(() => void this.tick(), 15_000);
+      this.timer = setInterval(() => {
+        if (visible()) void this.tick();
+      }, 15_000);
       void this.tick();
     }
     return () => {
