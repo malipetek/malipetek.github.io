@@ -55,6 +55,9 @@ const onboardingStore = {
 
 export const __onboardingStore = onboardingStore;
 
+export const isOnboardingSnapshot = (snap) =>
+  Boolean(snap && Array.isArray(snap.steps) && snap.steps.length && snap.progress && snap.state);
+
 const stepStateLabel = (state, required) =>
   state === 'done' ? 'done'
     : state === 'skipped' ? 'skipped'
@@ -78,7 +81,10 @@ export function ProjectOnboarding({ project, refresh }) {
     return () => window.removeEventListener('focus', onFocus);
   }, [load]);
 
-  const snap = storeState.snap;
+  // Only a well-formed snapshot drives the guide. A reply without steps (an
+  // older Worker, a generic mock, an error body) means "no guide", never a
+  // crash that blanks the whole Setup tab.
+  const snap = isOnboardingSnapshot(storeState.snap) ? storeState.snap : null;
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [busyAction, setBusyAction] = useState(null);

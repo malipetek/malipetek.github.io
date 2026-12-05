@@ -219,3 +219,11 @@ test('OnboardingVisual renders tailored SVG illustrations for every onboarding s
     assert.match(svg, /<svg[^>]*role="img"/, `${kind} renders accessible SVG`);
   }
 });
+
+test('a reply without steps renders no guide instead of crashing the Setup tab', () => {
+  for (const reply of [{}, { ok: true }, { steps: [] }, { steps: 'x', progress: {}, state: {} }]) {
+    assert.doesNotThrow(() => view.renderGuide(reply));
+    assert.equal(view.renderGuide(reply), '');
+  }
+  assert.match(view.renderGuide(SAMPLE_SNAP), /aw-onb/);
+});

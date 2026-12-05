@@ -41,14 +41,18 @@ const PRIMITIVES_CSS = `
 .ui-moremenu-anchor { display: inline-flex; flex: none; }
 
 /* —— StateIndicator: 6px dot + label, transparent background —— */
+/* Baseline alignment on the label (dot centred on its own) so the
+   indicator sits on the same text baseline as its row; with
+   align-items:center the text-less dot set the baseline and dropped the
+   label ~3px below neighbouring cells. */
 .ui-state {
-  display: inline-flex; align-items: center; gap: var(--ui-sp-1);
+  display: inline-flex; align-items: baseline; gap: var(--ui-sp-1);
   font-size: var(--ui-fs-sm); font-weight: 500; line-height: var(--ui-lh-tight);
   color: var(--ui-ink-2); background: transparent; white-space: nowrap;
 }
 .ui-state__dot {
   --ui-tone: var(--ui-ink-3);
-  width: 6px; height: 6px; border-radius: 50%; flex: none;
+  width: 6px; height: 6px; border-radius: 50%; flex: none; align-self: center;
   background: var(--ui-tone);
 }
 .ui-state[data-tone='ok'] .ui-state__dot { --ui-tone: var(--ui-ok); }
@@ -58,6 +62,10 @@ const PRIMITIVES_CSS = `
 .ui-state[data-ring] .ui-state__dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--ui-tone); }
 .ui-state[data-dashed] .ui-state__dot { background: transparent; border: 1px dashed var(--ui-tone); }
 .ui-state[data-live] .ui-state__dot { animation: ui-pulse 1.6s var(--ui-ease) infinite; }
+.ui-state { min-width: 0; max-width: 100%; }
+/* A long label (a node name, a blocking reason) ends in an ellipsis inside a
+   narrow card instead of being hard-clipped mid-word; title carries the rest. */
+.ui-state__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ui-state--dot-only { gap: 0; }
 @keyframes ui-pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .ui-state[data-live] .ui-state__dot { animation: none; } }
