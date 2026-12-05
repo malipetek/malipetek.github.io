@@ -73,7 +73,7 @@ export function StateIndicator({ state, label, tone, live, dotOnly = false, titl
       title={title ?? (dotOnly ? s.label : undefined)}
     >
       <span className="ui-state__dot" aria-hidden="true" />
-      <span className={dotOnly ? 'ui-sr' : undefined}>{s.label}</span>
+      <span className={dotOnly ? 'ui-sr' : 'ui-state__label'}>{s.label}</span>
     </span>
   );
 }

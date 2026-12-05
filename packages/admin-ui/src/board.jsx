@@ -316,7 +316,7 @@ function WorkInspector({ t, hit, onClose }) {
       </dl>
       {queued && !queued.eligible.length ? (
         <div className="ui-section">
-          <StateIndicator state="stuck" tone="bad" label={queued.reason || 'No node can take this'} />
+          <StateIndicator state="stuck" tone="bad" label={queued.reason || 'No node can take this'} title={queued.reason || 'No node can take this'} />
         </div>
       ) : null}
       {hit ? (
@@ -421,7 +421,7 @@ export function TicketCard({ t, draggable, cell, onKey, selected = false, onSele
       </div>
       <div className="aw-card__foot">
         {run ? (
-          <StateIndicator state="running" label={`${run.executor} on ${run.node_id ?? 'Harness'}`} />
+          <StateIndicator state="running" label={`${run.executor} on ${run.node_id ?? 'Harness'}`} title={`${run.executor} on ${run.node_id ?? 'Harness'}`} />
         ) : state === 'stalled' ? (
           <StateIndicator state="stalled" />
         ) : clientWaiting(t) ? (
@@ -436,7 +436,7 @@ export function TicketCard({ t, draggable, cell, onKey, selected = false, onSele
       </div>
       {queued && !queued.eligible.length ? (
         <p className="aw-card__warn">
-          <StateIndicator state="stuck" tone="bad" label={queued.reason || 'No node can take this'} />
+          <StateIndicator state="stuck" tone="bad" label={queued.reason || 'No node can take this'} title={queued.reason || 'No node can take this'} />
         </p>
       ) : null}
       {menu.menu}

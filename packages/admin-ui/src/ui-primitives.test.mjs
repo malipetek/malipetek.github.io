@@ -125,7 +125,7 @@ test('legacy primary Button carries data-primary; others do not', () => {
 test('StateIndicator: dot + label, tone and state attributes, live pulse flag', () => {
   const html = r(h(UI.StateIndicator, { state: 'stalled' }));
   assert.match(html, /class="ui-state" data-state="stalled" data-tone="bad"/);
-  assert.match(html, /<span class="ui-state__dot" aria-hidden="true"><\/span><span>Stalled<\/span>/);
+  assert.match(html, /<span class="ui-state__dot" aria-hidden="true"><\/span><span class="ui-state__label">Stalled<\/span>/);
   assert.match(r(h(UI.StateIndicator, { state: 'running' })), /data-live=""/);
   assert.match(r(h(UI.StateIndicator, { state: 'review', dotOnly: true })), /title="In review"[\s\S]*class="ui-sr">In review/);
   assert.doesNotMatch(r(h(UI.StateIndicator, { state: 'opted_out' })), />opted_out</);

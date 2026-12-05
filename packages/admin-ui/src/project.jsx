@@ -378,7 +378,7 @@ function CaptainDigest({ project, needs, movingCount, rulesCount, refresh, setTa
                     Approve
                   </Button>
                 ) : (
-                  <Button size="sm" kind="ghost" onClick={() => openTicket(ticket.id)}>
+                  <Button size="sm" onClick={() => openTicket(ticket.id)}>
                     Review
                   </Button>
                 )}
@@ -401,7 +401,8 @@ function CaptainDigest({ project, needs, movingCount, rulesCount, refresh, setTa
           disabled={busy}
           onChange={e => setCommand(e.target.value)}
         />
-        <Button type="submit" kind="primary" size="sm" busy={busy} disabled={!command.trim()}>
+        {/* Not a primary: the page header's "Add work" is this view's one primary (P2/B1). */}
+        <Button type="submit" busy={busy} disabled={!command.trim()}>
           Send
         </Button>
       </form>
@@ -595,7 +596,7 @@ function Guardrails({ project, refresh }) {
         </Field>
       </div>
       <div className="aw-project__actions">
-        <Button kind="primary" size="sm" busy={state.busy} disabled={!capValid} disabledReason="Enter the cap in USD, 1.00 or more — or leave it blank." onClick={save}>
+        <Button size="sm" busy={state.busy} disabled={!capValid} disabledReason="Enter the cap in USD, 1.00 or more — or leave it blank." onClick={save}>
           Save guardrails
         </Button>
       </div>
@@ -742,7 +743,7 @@ function WatchmenDigest({ project, refresh }) {
         {project.lastDigestWeek ? <p className="aw-muted"><Tag>Last digest: {project.lastDigestWeek}</Tag></p> : null}
       </div>
       <div className="aw-project__actions">
-        <Button kind="primary" size="sm" busy={state.busy} disabled={!capValid} disabledReason="Enter a whole number from 1 to 10." onClick={save}>
+        <Button size="sm" busy={state.busy} disabled={!capValid} disabledReason="Enter a whole number from 1 to 10." onClick={save}>
           Save Watchmen &amp; digest
         </Button>
         <Button size="sm" busy={state.busy} onClick={runNow}>Run watchmen now</Button>
@@ -1777,7 +1778,7 @@ function Hosting({ project, refresh }) {
               <p className="aw-muted">Each ticket branch gets a preview; {detected.productionBranch || 'main'} goes live.</p>
               {target ? <p className="aw-muted">Fleet currently deploys to {target.name} instead.</p> : null}
               <div className="aw-project__actions">
-                <Button size="sm" kind="primary" busy={write.busy} onClick={useDetected}>Use it</Button>
+                <Button size="sm" busy={write.busy} onClick={useDetected}>Use it</Button>
               </div>
             </div>
           ) : (

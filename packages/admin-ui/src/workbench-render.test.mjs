@@ -116,8 +116,10 @@ test('ProjectView Overview leads with what needs attention; the map waits behind
   const overviewHtml=rendered.renderProjectOverview();
   assert.match(overviewHtml,/aria-label="Needs attention"/);
   // Review waits on a decision, so it comes before the newer plain request.
-  assert.match(overviewHtml,/class="aw-mono">#11<\/span><strong>Menu layout<\/strong>/);
-  assert.match(overviewHtml,/class="aw-mono">#10<\/span><strong>Update hours<\/strong>/);
+  const review=overviewHtml.search(/#11<\/span><span class="aw-captain__rowtitle">Menu layout<\/span>/);
+  const plain=overviewHtml.search(/#10<\/span><span class="aw-captain__rowtitle">Update hours<\/span>/);
+  assert.ok(review>=0&&plain>=0,'both waiting items render in the Needs you digest');
+  assert.ok(review<plain,'the item waiting on review comes first');
   assert.match(overviewHtml,/aria-label="Project health"/);
   assert.match(overviewHtml,/Live at bakery\.example\.com · 1 stalled build · 0\/1 checks ok/);
   assert.match(overviewHtml,/>Show map<\/button>/);

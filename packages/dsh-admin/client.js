@@ -22,13 +22,13 @@ var __awPlugin = (() => {
   };
   var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/dsh-admin/src/client.jsx
+  // packages/dsh-admin/src/client.jsx
   var client_exports = {};
   __export(client_exports, {
     default: () => client_default
   });
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/dsh-admin/src/ticket-chat.mjs
+  // packages/dsh-admin/src/ticket-chat.mjs
   function linkedTicketDetail(detail, ticketId, sessionId, thread = false) {
     if (typeof sessionId !== "string" || sessionId === "" || detail?.ticket?.id !== ticketId) return null;
     if (thread) return detail;
@@ -272,7 +272,7 @@ ${packet.outcome}`);
     }
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/dsh-admin/src/confirm-ask.mjs
+  // packages/dsh-admin/src/confirm-ask.mjs
   function createConfirmAsk({ host = null, warn = () => {
   } } = {}) {
     return function confirmAsk(ask) {
@@ -287,7 +287,7 @@ ${packet.outcome}`);
     };
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/dsh-admin/superagent-start.mjs
+  // packages/dsh-admin/superagent-start.mjs
   async function startSuperagent({ sessions, open, brief, title, preset, cwd, remember }) {
     if (typeof sessions?.create !== "function") throw new Error("This host cannot start a conversation.");
     const sessionId = await sessions.create(cwd ? { cwd } : {});
@@ -311,7 +311,7 @@ ${packet.outcome}`);
     return String(sessionId);
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/dsh-admin/picked-directory.mjs
+  // packages/dsh-admin/picked-directory.mjs
   function pickedDirectory(result) {
     if (result === null || result === void 0) return null;
     if (typeof result === "string") return result.trim() === "" ? null : result;
@@ -326,7 +326,7 @@ ${packet.outcome}`);
   var R = globalThis.__AW_REACT__;
   var { createContext, createElement, Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } = R;
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/run-evidence.js
+  // packages/admin-ui/src/run-evidence.js
   var sortedRuns = (runs = []) => [...runs].sort((a, b) => Number(b.id) - Number(a.id));
   var selectedRun = (runs, id) => id == null ? sortedRuns(runs)[0] ?? null : runs.find((run) => String(run.id) === String(id)) ?? null;
   var recordedPatch = (run) => [run?.diff, run?.diff_stat].find((text) => typeof text === "string" && text.trim()) ?? null;
@@ -342,7 +342,7 @@ ${packet.outcome}`);
     return null;
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/request-state.js
+  // packages/admin-ui/src/request-state.js
   function createStepRequest(api, runId, publish) {
     let state = { steps: null, error: null }, after = 0, generation = 0, inflight = null;
     return {
@@ -410,7 +410,7 @@ ${packet.outcome}`);
     return { access, identity, results: Object.fromEntries(paths.map((path, i) => [path, results[i]])) };
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/store.js
+  // packages/admin-ui/src/store.js
   var AdminContext = createContext(null);
   var useAdmin = () => useContext(AdminContext);
   var EMPTY = {
@@ -532,7 +532,7 @@ ${packet.outcome}`);
     return { seconds: seconds2, running, open };
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/src/lib/pricing.js
+  // src/lib/pricing.js
   var HOURLY_USD = 100;
   var ATTENTION = [
     {
@@ -584,7 +584,7 @@ ${packet.outcome}`);
     return `${Math.floor(s / 3600)}h ${String(Math.floor(s % 3600 / 60)).padStart(2, "0")}m`;
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/format.js
+  // packages/admin-ui/src/format.js
   var chargeOf = (t) => billOf({
     humanSeconds: t.human_seconds ?? 0,
     aiMicroUsd: t.ai_micro_usd ?? 0,
@@ -711,7 +711,7 @@ ${packet.outcome}`);
     };
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/ui/layer.js
+  // packages/admin-ui/src/ui/layer.js
   var layers = [];
   var isTop = (token) => layers[layers.length - 1] === token;
   function useLayer() {
@@ -743,7 +743,7 @@ ${packet.outcome}`);
     return R2.createElement(type, key === void 0 ? rest : { ...rest, key }, ...children);
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/ui/menu.jsx
+  // packages/admin-ui/src/ui/menu.jsx
   var cx = (...parts) => parts.filter(Boolean).join(" ");
   function Menu({ items, at, anchor, onClose, label = "Actions" }) {
     const ref = useRef(null);
@@ -888,7 +888,7 @@ ${packet.outcome}`);
     );
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/ui.jsx
+  // packages/admin-ui/src/ui.jsx
   var modalSeq = 0;
   var cx2 = (...parts) => parts.filter(Boolean).join(" ");
   function useMedia(query) {
@@ -1322,7 +1322,7 @@ ${packet.outcome}`);
     return /* @__PURE__ */ jsx("svg", { width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: WEIGHT[name] ?? 1.5, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true", focusable: "false", children: /* @__PURE__ */ jsx("path", { d: PATHS[name] ?? PATHS.list }) });
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/requeue.mjs
+  // packages/admin-ui/src/requeue.mjs
   var plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
   var seconds = (value) => typeof value === "number" ? value : typeof value === "string" && value ? Date.parse(value) / 1e3 : NaN;
   function lastRun(runs = []) {
@@ -1368,7 +1368,7 @@ ${packet.outcome}`);
     };
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/send-back.jsx
+  // packages/admin-ui/src/send-back.jsx
   function SendBackDialog({ ticket, messages = null, runs = [], onClose, onDone }) {
     const { api, notify } = useAdmin();
     const brief = messages ? requeueBrief({ messages, runs }) : null;
@@ -1433,7 +1433,7 @@ ${packet.outcome}`);
     );
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/row-navigation.mjs
+  // packages/admin-ui/src/row-navigation.mjs
   var NEXT_KEYS = /* @__PURE__ */ new Set(["j", "ArrowDown"]);
   var PREV_KEYS = /* @__PURE__ */ new Set(["k", "ArrowUp"]);
   function nextRowIndex(current, count, key) {
@@ -1446,7 +1446,7 @@ ${packet.outcome}`);
     return null;
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/ui/tokens.js
+  // packages/admin-ui/src/ui/tokens.js
   var TYPE = Object.freeze({ xs: 11, sm: 12, md: 13, lg: 15, xl: 18 });
   var SPACE = Object.freeze([0, 4, 8, 12, 16, 24, 32]);
   var RADII = Object.freeze({ sm: 4, md: 6, lg: 8 });
@@ -1588,7 +1588,7 @@ ${block(Object.entries(TOKENS))}
 }
 `;
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/ui/css.js
+  // packages/admin-ui/src/ui/css.js
   var PRIMITIVES_CSS = `
 .ui {
   font-family: var(--ui-font);
@@ -1625,14 +1625,18 @@ ${block(Object.entries(TOKENS))}
 .ui-moremenu-anchor { display: inline-flex; flex: none; }
 
 /* \u2014\u2014 StateIndicator: 6px dot + label, transparent background \u2014\u2014 */
+/* Baseline alignment on the label (dot centred on its own) so the
+   indicator sits on the same text baseline as its row; with
+   align-items:center the text-less dot set the baseline and dropped the
+   label ~3px below neighbouring cells. */
 .ui-state {
-  display: inline-flex; align-items: center; gap: var(--ui-sp-1);
+  display: inline-flex; align-items: baseline; gap: var(--ui-sp-1);
   font-size: var(--ui-fs-sm); font-weight: 500; line-height: var(--ui-lh-tight);
   color: var(--ui-ink-2); background: transparent; white-space: nowrap;
 }
 .ui-state__dot {
   --ui-tone: var(--ui-ink-3);
-  width: 6px; height: 6px; border-radius: 50%; flex: none;
+  width: 6px; height: 6px; border-radius: 50%; flex: none; align-self: center;
   background: var(--ui-tone);
 }
 .ui-state[data-tone='ok'] .ui-state__dot { --ui-tone: var(--ui-ok); }
@@ -1642,6 +1646,10 @@ ${block(Object.entries(TOKENS))}
 .ui-state[data-ring] .ui-state__dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--ui-tone); }
 .ui-state[data-dashed] .ui-state__dot { background: transparent; border: 1px dashed var(--ui-tone); }
 .ui-state[data-live] .ui-state__dot { animation: ui-pulse 1.6s var(--ui-ease) infinite; }
+.ui-state { min-width: 0; max-width: 100%; }
+/* A long label (a node name, a blocking reason) ends in an ellipsis inside a
+   narrow card instead of being hard-clipped mid-word; title carries the rest. */
+.ui-state__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ui-state--dot-only { gap: 0; }
 @keyframes ui-pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .ui-state[data-live] .ui-state__dot { animation: none; } }
@@ -1838,7 +1846,7 @@ ${block(Object.entries(TOKENS))}
 `;
   var UI_CSS = TOKENS_CSS + PRIMITIVES_CSS;
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/ui/state.js
+  // packages/admin-ui/src/ui/state.js
   var S = (tone2, label, extra = {}) => Object.freeze({ tone: tone2, label, ...extra });
   var STATE_MAP = Object.freeze({
     // tickets
@@ -1886,7 +1894,7 @@ ${block(Object.entries(TOKENS))}
     };
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/ui/behavior.js
+  // packages/admin-ui/src/ui/behavior.js
   function tableKeyAction(e, current, count) {
     if (!e || e.metaKey || e.ctrlKey || e.altKey) return null;
     if (e.key === "ContextMenu" || e.shiftKey && e.key === "F10") return { type: "menu" };
@@ -1926,7 +1934,7 @@ ${block(Object.entries(TOKENS))}
     return null;
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/ui/primitives.jsx
+  // packages/admin-ui/src/ui/primitives.jsx
   var storage = () => typeof window === "undefined" ? null : window.localStorage;
   function UiStyles() {
     return /* @__PURE__ */ jsx("style", { "data-ui-styles": "v2", children: UI_CSS });
@@ -1959,7 +1967,7 @@ ${block(Object.entries(TOKENS))}
         title: title ?? (dotOnly ? s.label : void 0),
         children: [
           /* @__PURE__ */ jsx("span", { className: "ui-state__dot", "aria-hidden": "true" }),
-          /* @__PURE__ */ jsx("span", { className: dotOnly ? "ui-sr" : void 0, children: s.label })
+          /* @__PURE__ */ jsx("span", { className: dotOnly ? "ui-sr" : "ui-state__label", children: s.label })
         ]
       }
     );
@@ -2201,7 +2209,7 @@ ${block(Object.entries(TOKENS))}
   }
   var HOST_MODES = Object.freeze(["embedded", "standalone"]);
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/board.jsx
+  // packages/admin-ui/src/board.jsx
   function useFilters() {
     const { api, boardProject, setBoardProject } = useAdmin();
     const [kind, setKind] = useState("all");
@@ -2412,7 +2420,7 @@ ${block(Object.entries(TOKENS))}
           " ago"
         ] })
       ] }),
-      queued && !queued.eligible.length ? /* @__PURE__ */ jsx("div", { className: "ui-section", children: /* @__PURE__ */ jsx(StateIndicator, { state: "stuck", tone: "bad", label: queued.reason || "No node can take this" }) }) : null,
+      queued && !queued.eligible.length ? /* @__PURE__ */ jsx("div", { className: "ui-section", children: /* @__PURE__ */ jsx(StateIndicator, { state: "stuck", tone: "bad", label: queued.reason || "No node can take this", title: queued.reason || "No node can take this" }) }) : null,
       hit ? /* @__PURE__ */ jsxs("div", { className: "ui-section", children: [
         /* @__PURE__ */ jsx("h3", { className: "ui-section__title", children: "Matched in the thread" }),
         /* @__PURE__ */ jsx("p", { className: "ui-quote", children: hit })
@@ -2495,13 +2503,13 @@ ${block(Object.entries(TOKENS))}
             t.kind === "system" ? /* @__PURE__ */ jsx("span", { children: MINE_LABEL }) : t.client_name || t.client_email ? /* @__PURE__ */ jsx("span", { title: t.client_email, children: t.client_name || t.client_email }) : null
           ] }),
           /* @__PURE__ */ jsxs("div", { className: "aw-card__foot", children: [
-            run ? /* @__PURE__ */ jsx(StateIndicator, { state: "running", label: `${run.executor} on ${run.node_id ?? "Harness"}` }) : state === "stalled" ? /* @__PURE__ */ jsx(StateIndicator, { state: "stalled" }) : clientWaiting(t) ? /* @__PURE__ */ jsx(StateIndicator, { state: "waiting", tone: "warn", label: "Awaiting reply" }) : null,
+            run ? /* @__PURE__ */ jsx(StateIndicator, { state: "running", label: `${run.executor} on ${run.node_id ?? "Harness"}`, title: `${run.executor} on ${run.node_id ?? "Harness"}` }) : state === "stalled" ? /* @__PURE__ */ jsx(StateIndicator, { state: "stalled" }) : clientWaiting(t) ? /* @__PURE__ */ jsx(StateIndicator, { state: "waiting", tone: "warn", label: "Awaiting reply" }) : null,
             !run && t.executor ? /* @__PURE__ */ jsx(MetaChip, { children: t.executor }) : null,
             listOf(t.requires).map((r) => /* @__PURE__ */ jsx(MetaChip, { children: r }, r)),
             /* @__PURE__ */ jsx("span", { className: "aw-toolbar__fill" }),
             cost ? /* @__PURE__ */ jsx("span", { className: "aw-muted", children: money(cost) }) : null
           ] }),
-          queued && !queued.eligible.length ? /* @__PURE__ */ jsx("p", { className: "aw-card__warn", children: /* @__PURE__ */ jsx(StateIndicator, { state: "stuck", tone: "bad", label: queued.reason || "No node can take this" }) }) : null,
+          queued && !queued.eligible.length ? /* @__PURE__ */ jsx("p", { className: "aw-card__warn", children: /* @__PURE__ */ jsx(StateIndicator, { state: "stuck", tone: "bad", label: queued.reason || "No node can take this", title: queued.reason || "No node can take this" }) }) : null,
           menu.menu
         ]
       }
@@ -2815,7 +2823,7 @@ ${block(Object.entries(TOKENS))}
     ] });
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/superagent-brief.js
+  // packages/admin-ui/src/superagent-brief.js
   function scopeLine(scope, label) {
     if (!scope || scope === "all") return "";
     if (scope.startsWith("t:")) return `Scope: ticket ${label} (${scope})`;
@@ -2840,7 +2848,7 @@ ${String(text)}` : String(text);
     return `${(space > max * 0.6 ? cut.slice(0, space) : cut).trimEnd()}\u2026`;
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/superagent.jsx
+  // packages/admin-ui/src/superagent.jsx
   var ABILITIES = [
     { icon: "inbox", title: "Read the work", detail: "Tickets with their threads, the queue, nodes, running runs and cost." },
     { icon: "ticket", title: "Move a ticket", detail: "Approve, decline, set status, reply to the client, write a private note." },
@@ -3047,7 +3055,7 @@ ${String(text)}` : String(text);
     ] });
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/src/lib/attachments.js
+  // src/lib/attachments.js
   var FILE_LIMITS = {
     /** Per file. */
     bytes: 10 * 1024 * 1024,
@@ -3095,7 +3103,7 @@ ${String(text)}` : String(text);
     return null;
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/src/lib/locales.js
+  // src/lib/locales.js
   var LOCALES = [
     { code: "en-US", native: "English (United States)", english: "English (United States)", m2m: "en" },
     { code: "am", native: "\u12A0\u121B\u122D\u129B", english: "Amharic", m2m: "am", beta: true },
@@ -3142,7 +3150,7 @@ ${String(text)}` : String(text);
     return typeof code === "string" && /^en(-|$)/i.test(code);
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/superagent-ask.jsx
+  // packages/admin-ui/src/superagent-ask.jsx
   function AskSuperagentButton({ scope, label, ask, title }) {
     const { host, notify } = useAdmin();
     const superagent = host?.superagent ?? null;
@@ -3164,7 +3172,7 @@ ${String(text)}` : String(text);
     return /* @__PURE__ */ jsx(Button, { size: "sm", kind: "ghost", busy: asking, title, onClick: () => void run(), children: "Ask the superagent" });
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/markdown.js
+  // packages/admin-ui/src/markdown.js
   var MAX_INLINE_DEPTH = 4;
   function markdownInline(input, depth = 0) {
     const text = String(input ?? "");
@@ -3247,7 +3255,7 @@ ${String(text)}` : String(text);
     return blocks;
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/review.jsx
+  // packages/admin-ui/src/review.jsx
   var portalTicketUrl = (id) => `https://ptechsolutions.net/portal/admin#ticket=${id}`;
   function newestDiff(runs) {
     return [...runs ?? []].sort((a, b) => b.id - a.id).find((run) => recordedPatch(run)) ?? null;
@@ -3498,7 +3506,7 @@ ${String(text)}` : String(text);
     });
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/submit-state.js
+  // packages/admin-ui/src/submit-state.js
   function createSubmission() {
     let busy = false, pending2 = null;
     const queueOnly = async () => {
@@ -3536,7 +3544,7 @@ ${String(text)}` : String(text);
     };
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/mention-delivery.js
+  // packages/admin-ui/src/mention-delivery.js
   var visibleRecipients = (recipients, internal) => recipients.filter((person) => !internal || person.memberType === "trusted_developer");
   async function deliverMentions({ api, projectId, ticketId, messageId, recipientUserIds, requestId }) {
     if (!recipientUserIds?.length) return { ok: true, deliveries: [] };
@@ -3557,7 +3565,7 @@ ${String(text)}` : String(text);
     };
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/mention-recipients.jsx
+  // packages/admin-ui/src/mention-recipients.jsx
   function MentionRecipients({ api, projectId, onChange, disabled = false, internal = false }) {
     const [open, setOpen] = useState(false);
     const [state, setState] = useState({ projectId: null, internal: null, recipients: [], loading: true, error: false });
@@ -3616,7 +3624,7 @@ ${String(text)}` : String(text);
     ] });
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/ticket-assistant.mjs
+  // packages/admin-ui/src/ticket-assistant.mjs
   var ASSISTANT_BADGE_MAX = 24;
   function assistantName(ticket) {
     const value = ticket?.assistant_app;
@@ -3635,7 +3643,7 @@ ${String(text)}` : String(text);
     return name === null ? null : `Filed by the client's assistant (${name}) through PTech's MCP server`;
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/project-picker-model.mjs
+  // packages/admin-ui/src/project-picker-model.mjs
   var norm = (value) => typeof value === "string" ? value.trim().toLowerCase() : "";
   var clientLabel = (client) => client?.name || client?.email || "Unnamed client";
   function groupProjects(projects = [], { query = "", clientEmail = null } = {}) {
@@ -3666,7 +3674,7 @@ ${String(text)}` : String(text);
   }
   var flatItems = (groups) => groups.flatMap((g) => g.items);
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/project-picker.jsx
+  // packages/admin-ui/src/project-picker.jsx
   var NONE = { id: null, name: "No project" };
   function ProjectPicker({ projects = [], value = null, clientEmail = null, onChange, disabled = false }) {
     const [open, setOpen] = useState(false);
@@ -3815,7 +3823,7 @@ ${String(text)}` : String(text);
     ] });
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/ticket.jsx
+  // packages/admin-ui/src/ticket.jsx
   var PRIMARY = {
     new: [
       ["approved", "Approve", "primary"],
@@ -4831,7 +4839,7 @@ ${String(text)}` : String(text);
     );
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/ui/injected-styles.js
+  // packages/admin-ui/src/ui/injected-styles.js
   function InjectedStyles({ id, css }) {
     useLayoutEffect(() => {
       if (typeof document === "undefined") return void 0;
@@ -4848,7 +4856,7 @@ ${String(text)}` : String(text);
     return null;
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/projects-model.mjs
+  // packages/admin-ui/src/projects-model.mjs
   function projectRows(projects, clients, { query = "", scope = "all" } = {}) {
     const byProject = /* @__PURE__ */ new Map();
     for (const client of clients ?? []) {
@@ -4870,7 +4878,7 @@ ${String(text)}` : String(text);
     return clients.length === 1 ? first2 : `${first2} +${clients.length - 1}`;
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/health.jsx
+  // packages/admin-ui/src/health.jsx
   var tone = (status) => status === "ok" ? "ok" : status === "fail" ? "bad" : "warn";
   function CheckRow({ check }) {
     return /* @__PURE__ */ jsxs("li", { className: cx2("aw-health__row", `aw-health__row--${tone(check.status)}`), children: [
@@ -4969,7 +4977,7 @@ ${String(text)}` : String(text);
     ] });
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/machine.jsx
+  // packages/admin-ui/src/machine.jsx
   var CONSENT_VERSION = 1;
   var LEND = {
     "dsh-go": { label: "Flash", plan: "OpenCode Go \xB7 DeepSeek v4.1 flash", note: "counts against the OpenCode Go plan\u2019s limits" },
@@ -5338,7 +5346,7 @@ ${String(text)}` : String(text);
     ] });
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/toolbox.jsx
+  // packages/admin-ui/src/toolbox.jsx
   var TARGETS = [
     { value: "claude", label: "Claude Code" },
     { value: "opencode", label: "OpenCode" }
@@ -5526,7 +5534,7 @@ ${String(text)}` : String(text);
     ] });
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/post-length.js
+  // packages/admin-ui/src/post-length.js
   var POST_MAX = { x: 280, linkedin: 3e3 };
   var LINK = /https?:\/\/\S+/g;
   var postMax = (channel) => POST_MAX[channel] ?? 3e3;
@@ -5546,7 +5554,7 @@ ${SITE_LINK}` : SITE_LINK;
     return postLength(next, channel) <= postMax(channel) ? next : null;
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/settings-link.js
+  // packages/admin-ui/src/settings-link.js
   var SETTINGS_SECTION_IDS = Object.freeze(["queue", "machine", "portal", "marketing", "seo", "account"]);
   var ALIASES = {
     "work-queue": "queue",
@@ -5591,7 +5599,7 @@ ${SITE_LINK}` : SITE_LINK;
     return () => window.removeEventListener(EVENT, listener);
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/marketing.jsx
+  // packages/admin-ui/src/marketing.jsx
   var CONTACT_STATUSES = ["new", "queued", "contacted", "replied", "paused", "opted_out", "bounced"];
   var MESSAGE_STATUSES = ["draft", "scheduled", "sending", "sent", "failed", "cancelled"];
   var CHANNELS = [
@@ -8849,7 +8857,7 @@ ${SITE_LINK}` : SITE_LINK;
     );
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/seo.jsx
+  // packages/admin-ui/src/seo.jsx
   var DAY = 864e5;
   var SEO_INSPECTOR_W = 320;
   var SEVERITY_ORDER = { high: 0, medium: 1, low: 2 };
@@ -10850,14 +10858,14 @@ ${SITE_LINK}` : SITE_LINK;
     ] });
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/desktop-app.js
+  // packages/admin-ui/src/desktop-app.js
   var DESKTOP_APP = Object.freeze({
     url: "https://downloads.ptechsolutions.net/ptech-admin-mac-arm64.dmg",
     label: "PTech Admin for Mac",
     requirement: "Apple Silicon Macs (M1 or newer)"
   });
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/fleet.jsx
+  // packages/admin-ui/src/fleet.jsx
   var pct3 = (a, b) => b ? Math.round(a / b * 100) : 0;
   var capabilityLabel = (id, caps) => caps.find((c) => c.id === id)?.label ?? ({
     "os:darwin": "macOS",
@@ -12428,7 +12436,7 @@ ${SITE_LINK}` : SITE_LINK;
     ] });
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/factory-ops-model.mjs
+  // packages/admin-ui/src/factory-ops-model.mjs
   var CONNECTOR_STATUS_LABEL = Object.freeze({
     healthy: "Healthy",
     degraded: "Degraded",
@@ -12720,7 +12728,7 @@ ${SITE_LINK}` : SITE_LINK;
     };
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/factory-ops.jsx
+  // packages/admin-ui/src/factory-ops.jsx
   var isoWhen = (value) => {
     if (!value) return "\u2014";
     const date = typeof value === "number" ? new Date(value < 1e12 ? value * 1e3 : value) : new Date(value);
@@ -13048,7 +13056,7 @@ ${SITE_LINK}` : SITE_LINK;
     ] });
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/styles.js
+  // packages/admin-ui/src/styles.js
   var LIGHT2 = PALETTE.light;
   var STYLES = `
 .aw {
@@ -13359,7 +13367,8 @@ ${SITE_LINK}` : SITE_LINK;
 .aw-card__meta > span + span::before { content: '\xB7'; margin-right: 6px; color: var(--aw-ink-3); }
 .aw-card__foot { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 6px; font-size: var(--aw-type-xs); }
 .aw-card__foot:empty { display: none; }
-.aw-card__warn { display: flex; gap: 6px; align-items: baseline; margin: 6px 0 0; font-size: var(--aw-type-xs); color: var(--aw-bad-ink); }
+.aw-card__foot > .ui-state { flex: 0 1 auto; }
+.aw-card__warn { display: flex; gap: 6px; align-items: baseline; min-width: 0; margin: 6px 0 0; font-size: var(--aw-type-xs); color: var(--aw-bad-ink); }
 
 /* \u2014\u2014\u2014\u2014\u2014 tables: 36px rows, hairlines, numeric right \u2014\u2014\u2014\u2014\u2014 */
 
@@ -13399,7 +13408,7 @@ button.aw-file:hover { background: var(--aw-hover); }
 .aw-ticket__head { padding-bottom: var(--aw-space-3); border-bottom: 1px solid var(--aw-hairline); }
 .aw-ticket__head h2 { font-size: var(--aw-type-xl); font-weight: 600; margin: 4px 0 0; line-height: 1.3; overflow-wrap: anywhere; }
 .aw-ticket__crumbs { display: flex; gap: 0 var(--aw-space-2); flex-wrap: wrap; align-items: center; font-size: var(--aw-type-sm); color: var(--aw-ink-2); }
-.aw-ticket__crumbs > span + span::before { content: '\xB7'; margin-right: var(--aw-space-2); color: var(--aw-ink-3); }
+.aw-ticket__crumbs > span:not(:last-child)::after { content: '\xB7'; margin-left: var(--aw-space-2); color: var(--aw-ink-3); }
 .aw-ticket__head .aw-banner { margin: var(--aw-space-3) 0 0; }
 .aw-ticket__actions { display: flex; align-items: center; gap: var(--aw-space-2); flex-wrap: wrap; padding-bottom: var(--aw-space-3); border-bottom: 1px solid var(--aw-hairline); }
 .aw-timeline { list-style: none; margin: 0; padding: var(--aw-space-2) 0 var(--aw-space-4); display: flex; flex-direction: column; flex: 1; }
@@ -14948,15 +14957,18 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
 .aw-captain__steer input {
   flex: 1 1 auto;
   min-width: 0;
-  height: 34px;
-  padding: 0 12px;
-  border: 1px solid var(--ui-border, var(--aw-hairline));
-  border-radius: 8px;
+  height: var(--ui-ctl-h, var(--aw-control-h, 28px));
+  padding: 0 10px;
+  border: 1px solid var(--ui-border-strong, var(--aw-hairline-strong));
+  border-radius: var(--ui-r-md, var(--aw-radius-md));
   background: var(--ui-bg, var(--aw-surface));
   color: var(--ui-ink, var(--aw-ink));
-  font-size: var(--ui-fs-sm, var(--aw-type-sm));
+  font: inherit;
+  font-size: var(--ui-fs-md, var(--aw-type-md));
 }
+.aw-captain__steer input::placeholder { color: var(--ui-ink-3, var(--aw-ink-3)); }
 .aw-captain__steer input:focus { border-color: var(--ui-accent, var(--aw-accent)); outline: none; }
+.aw-captain__steer input:focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-accent, var(--aw-accent)) 22%, transparent); }
 .aw-captain__notice { font-size: var(--ui-fs-sm, var(--aw-type-sm)); color: var(--ui-ok, var(--aw-ok)); }
 .aw-captain__err { font-size: var(--ui-fs-sm, var(--aw-type-sm)); color: var(--ui-bad, var(--aw-bad)); }
 .aw-cadence { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
@@ -15019,7 +15031,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
 
 `;
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/solutions.js
+  // packages/admin-ui/src/solutions.js
   var SOLUTION_CATALOG = [
     {
       id: "web",
@@ -15270,7 +15282,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     }
   ];
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/project-solutions.jsx
+  // packages/admin-ui/src/project-solutions.jsx
   var pathFor = (project) => `/admin/projects/${encodeURIComponent(project.id)}`;
   var CLIENT_PORTAL_URL = "https://ptechsolutions.net/portal";
   var SHORT = {
@@ -15835,7 +15847,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     );
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/onboarding-visuals.jsx
+  // packages/admin-ui/src/onboarding-visuals.jsx
   var ACCENT2 = "var(--ui-accent, var(--orange))";
   var ACCENT_FILL = "color-mix(in srgb, var(--ui-accent, var(--orange)) 78%, var(--ui-ink, var(--ink)))";
   var ON_ACCENT = "var(--ui-bg, var(--bone))";
@@ -16220,7 +16232,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     return /* @__PURE__ */ jsx("svg", { viewBox: "0 0 600 280", role: "img", "aria-label": label, className: "aw-onb__svg", children: content });
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/project-onboarding.jsx
+  // packages/admin-ui/src/project-onboarding.jsx
   var pathFor2 = (project) => `/admin/projects/${encodeURIComponent(project.id)}`;
   var IDLE3 = { loaded: false, snap: null, error: null };
   var onboardingStore = {
@@ -16257,6 +16269,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
       this.emit();
     }
   };
+  var isOnboardingSnapshot = (snap) => Boolean(snap && Array.isArray(snap.steps) && snap.steps.length && snap.progress && snap.state);
   var stepStateLabel = (state, required) => state === "done" ? "done" : state === "skipped" ? "skipped" : state === "error" ? "needs fix" : state === "warning" ? "almost there" : required ? "required" : "optional";
   function ProjectOnboarding({ project, refresh }) {
     const { api, data, notify, setModal: setModal2, reload } = useAdmin();
@@ -16272,7 +16285,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
       window.addEventListener("focus", onFocus);
       return () => window.removeEventListener("focus", onFocus);
     }, [load]);
-    const snap = storeState.snap;
+    const snap = isOnboardingSnapshot(storeState.snap) ? storeState.snap : null;
     const [draft, setDraft] = useState("");
     const [sending, setSending] = useState(false);
     const [busyAction, setBusyAction] = useState(null);
@@ -16661,7 +16674,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     ] }) });
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/project-model.js
+  // packages/admin-ui/src/project-model.js
   function briefPayload(raw = {}, kind = "existing") {
     const answer = (value) => typeof value === "string" ? value.trim() : "";
     const what = answer(raw.what), goal = answer(raw.goal);
@@ -16765,7 +16778,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     };
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/project-world-model.mjs
+  // packages/admin-ui/src/project-world-model.mjs
   var ISO_COS = Math.cos(Math.PI / 6);
   var ISO_SIN = 0.5;
   var DEFAULT_ISO = Object.freeze({
@@ -17710,7 +17723,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     return { count: items.length, text: parts.join(" \xB7 "), items: rows.map(({ stamp, ...rest }) => rest) };
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/project-world.jsx
+  // packages/admin-ui/src/project-world.jsx
   var STATE_SPEC = {
     ok: { state: "ok", tone: "ok", key: "world.state.ok", fallback: "Healthy", live: false },
     active: { state: "running", tone: "info", key: "world.state.active", fallback: "Running", live: true },
@@ -18685,7 +18698,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     ] });
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/project-styles.js
+  // packages/admin-ui/src/project-styles.js
   var project_styles_default = `
 .aw-project { max-width: var(--aw-measure-table, 1180px); margin: 0 auto; width: 100%; min-width: 0; box-sizing: border-box; }
 /* Allow header meta chips and slug to wrap cleanly on narrow widths without clipping glyphs. */
@@ -18874,7 +18887,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
 }
 `;
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/project.jsx
+  // packages/admin-ui/src/project.jsx
   var errorText2 = (error) => error?.message || String(error || "Request failed");
   var pathFor3 = (project) => `/admin/projects/${encodeURIComponent(project.id)}`;
   var TABS = ["Overview", "Work", "Setup"];
@@ -19239,7 +19252,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
           ticket.proposed ? /* @__PURE__ */ jsx(Tag, { tone: "warn", children: "Proposed" }) : null,
           ticket.proposalSource ? /* @__PURE__ */ jsx(Tag, { children: ticket.proposalSource }) : null,
           /* @__PURE__ */ jsx("span", { className: "aw-muted aw-captain__age", children: ago(ticket.updated_at ?? ticket.created_at) }),
-          ticket.status === "new" || ticket.proposed ? /* @__PURE__ */ jsx(Button, { size: "sm", disabled: busy, onClick: () => void runSteer(`approve #${ticket.id}`), children: "Approve" }) : /* @__PURE__ */ jsx(Button, { size: "sm", kind: "ghost", onClick: () => openTicket(ticket.id), children: "Review" })
+          ticket.status === "new" || ticket.proposed ? /* @__PURE__ */ jsx(Button, { size: "sm", disabled: busy, onClick: () => void runSteer(`approve #${ticket.id}`), children: "Approve" }) : /* @__PURE__ */ jsx(Button, { size: "sm", onClick: () => openTicket(ticket.id), children: "Review" })
         ] })
       ] }, ticket.id)) }) : /* @__PURE__ */ jsx("p", { className: "aw-captain__calm", children: "Nothing waiting on a decision. Use the 1-line steer bar below to file work, save a permanent House Rule, or run Watchmen." }),
       /* @__PURE__ */ jsxs("form", { className: "aw-captain__steer", onSubmit: submit, children: [
@@ -19254,7 +19267,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
             onChange: (e) => setCommand(e.target.value)
           }
         ),
-        /* @__PURE__ */ jsx(Button, { type: "submit", kind: "primary", size: "sm", busy, disabled: !command.trim(), children: "Send" })
+        /* @__PURE__ */ jsx(Button, { type: "submit", busy, disabled: !command.trim(), children: "Send" })
       ] }),
       notice ? /* @__PURE__ */ jsx("p", { className: "aw-captain__notice", role: "status", children: notice }) : null,
       err ? /* @__PURE__ */ jsx("p", { className: "aw-captain__err", role: "alert", children: err }) : null
@@ -19426,7 +19439,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
         /* @__PURE__ */ jsx(Field, { label: "Protected areas (\u201CFrozen Corners\u201D)", hint: "One per line: a path, optionally followed by \u201C \u2014 note\u201D. Runs never touch these without the noted review.", children: /* @__PURE__ */ jsx("textarea", { rows: 4, value: areas, placeholder: "src/checkout \u2014 Requires senior review", onChange: (e) => setAreas(e.target.value) }) }),
         /* @__PURE__ */ jsx(Field, { label: "Slack channel ID", hint: "Optional. Extracted proposals and run notices post to this channel (e.g. C01234567). Blank means no Slack posting.", children: /* @__PURE__ */ jsx("input", { value: slack, maxLength: 64, placeholder: "C01234567", onChange: (e) => setSlack(e.target.value) }) })
       ] }),
-      /* @__PURE__ */ jsx("div", { className: "aw-project__actions", children: /* @__PURE__ */ jsx(Button, { kind: "primary", size: "sm", busy: state.busy, disabled: !capValid, disabledReason: "Enter the cap in USD, 1.00 or more \u2014 or leave it blank.", onClick: save, children: "Save guardrails" }) }),
+      /* @__PURE__ */ jsx("div", { className: "aw-project__actions", children: /* @__PURE__ */ jsx(Button, { size: "sm", busy: state.busy, disabled: !capValid, disabledReason: "Enter the cap in USD, 1.00 or more \u2014 or leave it blank.", onClick: save, children: "Save guardrails" }) }),
       /* @__PURE__ */ jsx(Feedback, { state })
     ] });
   }
@@ -19562,7 +19575,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
         ] }) }) : null
       ] }),
       /* @__PURE__ */ jsxs("div", { className: "aw-project__actions", children: [
-        /* @__PURE__ */ jsx(Button, { kind: "primary", size: "sm", busy: state.busy, disabled: !capValid, disabledReason: "Enter a whole number from 1 to 10.", onClick: save, children: "Save Watchmen & digest" }),
+        /* @__PURE__ */ jsx(Button, { size: "sm", busy: state.busy, disabled: !capValid, disabledReason: "Enter a whole number from 1 to 10.", onClick: save, children: "Save Watchmen & digest" }),
         /* @__PURE__ */ jsx(Button, { size: "sm", busy: state.busy, onClick: runNow, children: "Run watchmen now" }),
         /* @__PURE__ */ jsx(Button, { size: "sm", busy: state.busy, onClick: previewDigest, children: "Preview weekly digest" }),
         /* @__PURE__ */ jsx(Button, { size: "sm", busy: state.busy, onClick: sendDigest, children: "Send digest now" })
@@ -20509,7 +20522,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
             target.name,
             " instead."
           ] }) : null,
-          /* @__PURE__ */ jsx("div", { className: "aw-project__actions", children: /* @__PURE__ */ jsx(Button, { size: "sm", kind: "primary", busy: write.busy, onClick: useDetected, children: "Use it" }) })
+          /* @__PURE__ */ jsx("div", { className: "aw-project__actions", children: /* @__PURE__ */ jsx(Button, { size: "sm", busy: write.busy, onClick: useDetected, children: "Use it" }) })
         ] }) : /* @__PURE__ */ jsxs(Fragment2, { children: [
           /* @__PURE__ */ jsx("p", { className: "aw-muted", children: target ? `Fleet deploys previews from ticket branches and production from ${target.productionBranch} to the ${target.kind === "pages" ? "Pages project" : "Worker"} ${target.name}.` : "Pick where fleet runs deploy: previews from ticket branches, production from the production branch." }),
           listError(info.pages),
@@ -20650,7 +20663,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     ] });
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/workbench.js
+  // packages/admin-ui/src/workbench.js
   function projectCreationRequest(input, access) {
     const { name, slug, kind, code, repo, brief, ownerUserId } = input;
     if (access?.superAdmin) return { path: "/admin/projects", body: { name, slug, kind, code, repo, ...ownerUserId ? { ownerUserId } : {} } };
@@ -20692,7 +20705,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     return ["inbox", "board", "list"].includes(key) || key.startsWith("p:") || key.startsWith("t:");
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/admin-ui/src/app.jsx
+  // packages/admin-ui/src/app.jsx
   var isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || "");
   function useWorkbenchActions({ api, reload, setAsk, onNotify }) {
     const [toast, setToast] = useState(null);
@@ -21212,7 +21225,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     ] });
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/dsh-admin/native-project.mjs
+  // packages/dsh-admin/native-project.mjs
   async function openLocalProject({ projectId, mode = "session", appId }, { info, sessions, workspace, remote = {} }) {
     const local = await info({ projectId });
     if (!local.exists || !local.path) throw new Error("Configure an existing local checkout first.");
@@ -21236,7 +21249,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     return unwrap(await remote.session.openWorkspacePath({ path: local.path, ...mode === "reveal" ? { action: "reveal" } : appId ? { application: appId } : {} }));
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/dsh-admin/src/sidebar-presentation.mjs
+  // packages/dsh-admin/src/sidebar-presentation.mjs
   function sidebarTicketLabel(ticket) {
     return ticket.title?.trim() || ticket.title_en?.trim() || `Ticket #${ticket.id}`;
   }
@@ -21244,7 +21257,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     return `Open ${run.kind === "task" ? "my task" : "client ticket"} #${run.ticketId}`;
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/dsh-admin/src/conversation-meter.mjs
+  // packages/dsh-admin/src/conversation-meter.mjs
   var LOCK = "ptech-admin:conversation-time";
   var IDLE_MS = 6e4;
   var BATCH = 20;
@@ -21439,7 +21452,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     };
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/dsh-admin/src/conversation-git-graph.mjs
+  // packages/dsh-admin/src/conversation-git-graph.mjs
   async function graphEligibility(sessionId, signal, fetcher = globalThis.fetch) {
     try {
       const response = await fetcher("api/admin/command", {
@@ -21493,7 +21506,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     return createElement(SessionGraph, { key: sessionId, sessionId });
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/dsh-admin/src/panel-transport.mjs
+  // packages/dsh-admin/src/panel-transport.mjs
   function panelTransport(legacy, { desktop = false, fetcher = globalThis.fetch } = {}) {
     async function quiet(line) {
       try {
@@ -21515,7 +21528,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     return Object.assign(desktop ? quiet : (line) => legacy(line), { quiet });
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/dsh-admin/src/conversation-history.mjs
+  // packages/dsh-admin/src/conversation-history.mjs
   var byNewest = (a, b) => b.at - a.at || (b.kind === "run") - (a.kind === "run") || b.item.id - a.item.id;
   function taskHistoryEvents(messages = [], runs = []) {
     return [
@@ -21549,7 +21562,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     return groups;
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/dsh-admin/src/conversation-history.jsx
+  // packages/dsh-admin/src/conversation-history.jsx
   var clock2 = (unix) => unix ? new Date(unix * 1e3).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : "";
   function ConversationHistory({ api, ticketId, openTicket }) {
     const [{ ticket, messages, runs, loading, error }] = useTicket(api, ticketId);
@@ -21632,7 +21645,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     ] });
   }
 
-  // ../../../.cache/malipetek-runner/worktrees/malipetek.github.io-feat-ticket-chat-full-text/packages/dsh-admin/src/client.jsx
+  // packages/dsh-admin/src/client.jsx
   var PANEL_ID = "admin";
   var NAMESPACE = "admin";
   var CLIENT_VERSION = "3.9.0";
@@ -23495,7 +23508,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     .pta-page{height:100%;overflow-y:auto;box-sizing:border-box;min-width:0;flex:1 1 auto;width:100%;padding:26px 30px 56px;max-width:1120px;margin:0 auto;color:var(--dsw-alias-label-primary,inherit);font-size:13px;line-height:1.45}
     .pta-head{display:flex;align-items:flex-start;gap:18px;margin:0 0 18px}
     .pta-head h1{margin:0;font-size:24px;line-height:1.15;font-weight:650;letter-spacing:-0.02em}
-    .pta-head p{margin:6px 0 0;font-size:13px;opacity:.65;max-width:620px}
+    .pta-head p{margin:6px 0 0;font-size:13px;color:var(--dsw-alias-label-secondary,inherit);max-width:620px}
     .pta-head__actions{display:flex;align-items:center;gap:8px;margin-left:auto;padding-top:2px}
     @media (hover:hover){.pta-row .pta-actions{opacity:0;pointer-events:none;transition:opacity 120ms ease}.pta-row:hover .pta-actions,.pta-row:focus-visible .pta-actions,.pta-row:focus-within .pta-actions{opacity:1;pointer-events:auto}}
     .pta-section{margin:0 0 22px}
@@ -23513,24 +23526,27 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     .pta-row__state{flex:0 0 auto}
     .pta-row__chip{flex:0 0 auto;max-width:190px}
 .pta-palette__scrim{position:fixed;inset:0;z-index:80;display:flex;justify-content:center;align-items:flex-start;padding-top:12vh;background:rgba(0,0,0,.38)}
-    .pta-palette{width:min(560px,calc(100vw - 32px));max-height:60vh;display:flex;flex-direction:column;border:1px solid var(--ui-border,rgba(127,127,127,.24));border-radius:12px;background:#23252a;color:var(--dsw-alias-label-primary,inherit);box-shadow:0 24px 64px rgba(0,0,0,.5);overflow:hidden}
+    .pta-palette{width:min(560px,calc(100vw - 32px));max-height:60vh;display:flex;flex-direction:column;border:1px solid var(--ui-border,rgba(127,127,127,.24));border-radius:12px;background:var(--dsw-specific-menu,var(--dsw-alias-bg-elevated,#23252a));backdrop-filter:var(--dsw-menu-backdrop-filter,none);color:var(--dsw-alias-label-primary,inherit);box-shadow:var(--dsw-elevation-panel,0 24px 64px rgba(0,0,0,.5));overflow:hidden}
     .pta-palette__input{width:100%;box-sizing:border-box;border:0;border-bottom:1px solid var(--ui-border,rgba(127,127,127,.18));background:transparent;color:inherit;font:inherit;font-size:14px;padding:14px 16px;outline:none}
-    .pta-palette__input::placeholder{color:inherit;opacity:.4}
+    .pta-palette__input::placeholder{color:var(--dsw-alias-label-tertiary,inherit);opacity:1}
+    .pta-palette__input:focus-visible{box-shadow:inset 0 -2px 0 var(--ui-accent,var(--dsw-alias-brand-primary,#ff5a1f))}
     .pta-palette__list{overflow:auto;padding:4px 0}
     .pta-palette__row{display:flex;align-items:baseline;gap:12px;width:100%;box-sizing:border-box;border:0;background:transparent;color:inherit;font:inherit;text-align:left;padding:9px 16px;cursor:pointer}
-    .pta-palette__row--active{background:rgba(255,255,255,.07);box-shadow:inset 2px 0 0 #ff5a1f}
+    .pta-palette__row:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.08))}
+    .pta-palette__row--active,.pta-palette__row--active:hover{background:var(--ui-bg-selected,var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14)));box-shadow:inset 2px 0 0 var(--ui-accent,var(--dsw-alias-brand-primary,#ff5a1f))}
     .pta-palette__label{flex:0 0 auto;font-weight:500;font-size:13px}
-    .pta-palette__hint{flex:1;min-width:0;font-size:11.5px;opacity:.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .pta-palette__empty{margin:0;padding:16px;font-size:12.5px;opacity:.6}
-    .pta-palette__foot{display:flex;align-items:center;gap:12px;padding:7px 16px;border-top:1px solid var(--ui-border,rgba(127,127,127,.18));font-size:10.5px;opacity:.45;flex:none}
+    .pta-palette__hint{flex:1;min-width:0;font-size:11.5px;color:var(--dsw-alias-label-tertiary,inherit);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .pta-palette__empty{margin:0;padding:16px;font-size:12.5px;color:var(--dsw-alias-label-secondary,inherit)}
+    .pta-palette__foot{display:flex;align-items:center;gap:12px;padding:7px 16px;border-top:1px solid var(--ui-border,rgba(127,127,127,.18));font-size:11px;color:var(--dsw-alias-label-tertiary,inherit);flex:none}
     .pta-palette__fill{flex:1}
     .pta-agentdock{position:fixed;right:18px;bottom:46px;z-index:70;width:400px;max-width:calc(100vw - 24px);max-height:52vh;display:flex;flex-direction:column;border:1px solid var(--ui-border,rgba(127,127,127,.24));border-radius:12px;background:var(--dsw-alias-bg-elevated,#23252a);color:var(--dsw-alias-label-primary,inherit);box-shadow:0 18px 48px rgba(0,0,0,.45);overflow:hidden;font-size:12.5px}
     .pta-agentdock__head{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid var(--ui-border,rgba(127,127,127,.18));flex:none}
-    .pta-agentdock__head strong{font-size:12px;letter-spacing:.04em;text-transform:uppercase;opacity:.75}
-    .pta-agentdock__meta{font-size:11.5px;opacity:.55}
+    .pta-agentdock__head strong{font-size:12px;font-weight:600}
+    .pta-agentdock__meta{font-size:11.5px;color:var(--dsw-alias-label-tertiary,inherit)}
     .pta-agentdock__fill{flex:1}
-    .pta-agentdock__hint{font-size:10.5px;opacity:.4;border:1px solid var(--ui-border,rgba(127,127,127,.24));border-radius:4px;padding:0 4px}
-    .pta-agentdock__close{border:0;background:transparent;color:inherit;font-size:16px;line-height:1;opacity:.55;cursor:pointer;padding:0 2px}
+    .pta-agentdock__hint{font-size:11px;color:var(--dsw-alias-label-tertiary,inherit);border:1px solid var(--ui-border,rgba(127,127,127,.24));border-radius:4px;padding:0 4px}
+    .pta-agentdock__close{display:inline-grid;place-items:center;width:22px;height:22px;border:0;border-radius:5px;background:transparent;color:var(--dsw-alias-label-secondary,inherit);font-size:16px;line-height:1;cursor:pointer;padding:0}
+    .pta-agentdock__close:hover{color:var(--dsw-alias-label-primary,inherit);background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.1))}
     .pta-agentdock__list{overflow:auto;padding:2px 0 6px}
     .pta-agentdock__row{display:flex;align-items:center;gap:8px;padding:7px 12px;border-bottom:1px solid var(--ui-border,rgba(127,127,127,.10));min-width:0}
     .pta-agentdock__row:last-child{border-bottom:0}
@@ -23538,15 +23554,16 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     .pta-agentdock__dot{flex:none;width:7px;height:7px;border-radius:50%;background:var(--ui-ink-3,#888)}
     .pta-agentdock__dot--live{background:var(--ui-info,#5b9cf5)}
     .pta-agentdock__dot--bad{background:var(--ui-bad,#e5484d)}
-    .pta-agentdock__dot--done{background:var(--ui-done,#30a46c)}
+    .pta-agentdock__dot--done{background:var(--ui-ok,var(--dsw-alias-state-success-primary,#30a46c))}
     .pta-agentdock__title{flex:1 1 14ch;min-width:8ch;border:0;background:transparent;color:inherit;font:inherit;font-weight:500;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;padding:0}
     .pta-agentdock__title:hover{text-decoration:underline}
-    .pta-agentdock__detail{flex:0 1 auto;min-width:0;font-size:11px;opacity:.55;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .pta-agentdock__age{flex:none;font-size:11px;opacity:.55;font-variant-numeric:tabular-nums}
+    .pta-agentdock__title:focus-visible,.pta-agentdock__stop:focus-visible,.pta-agentdock__close:focus-visible{outline:2px solid var(--ui-focus,var(--dsw-alias-brand-primary,#ff5a1f));outline-offset:1px}
+    .pta-agentdock__detail{flex:0 1 auto;min-width:0;font-size:11px;color:var(--dsw-alias-label-tertiary,inherit);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .pta-agentdock__age{flex:none;font-size:11px;color:var(--dsw-alias-label-tertiary,inherit);font-variant-numeric:tabular-nums}
     .pta-agentdock__stop{flex:none;border:1px solid var(--ui-border,rgba(127,127,127,.28));border-radius:5px;background:transparent;color:inherit;font-size:11px;padding:1px 6px;cursor:pointer;opacity:.8}
     .pta-agentdock__stop:hover{opacity:1;border-color:var(--ui-accent,#ff5a1f)}
-    .pta-agentdock__empty{margin:0;padding:14px 12px;font-size:12px;opacity:.6;line-height:1.5}
-    .pta-agentdock__label{margin:8px 12px 2px;font-size:10.5px;letter-spacing:.05em;text-transform:uppercase;opacity:.4}
+    .pta-agentdock__empty{margin:0;padding:14px 12px;font-size:12px;color:var(--dsw-alias-label-secondary,inherit);line-height:1.5}
+    .pta-agentdock__label{margin:8px 12px 2px;font-size:11px;font-weight:500;color:var(--dsw-alias-label-tertiary,inherit)}
 .pta-native-task,.pta-native-history{min-height:0;padding-bottom:calc(var(--dsh-composer-height, 96px) + 12px);box-sizing:border-box}
     .pta-native-task .aw-ticket,.pta-native-history > *{min-height:0}
     .pta-inbox{position:relative;display:flex;flex-direction:row;height:100%;min-height:0;min-width:0;width:100%;overflow:hidden;background:transparent;container-type:inline-size;container-name:pta-inbox}
@@ -23570,13 +23587,12 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     @media (max-width:900px){.pta-inbox__scrim{display:block;position:absolute;inset:0;z-index:9;background:var(--ui-scrim,rgba(0,0,0,.32))}.pta-inbox .pta-inbox__inspector{position:absolute;top:0;right:0;bottom:0;z-index:10;width:min(380px,calc(100% - 24px));max-width:100%;border-top:0;border-left:1px solid var(--ui-border,rgba(127,127,127,.22));background:var(--ui-bg-subtle,var(--dsw-alias-bg-elevated,#23252a));box-shadow:var(--ui-shadow,0 12px 32px rgba(0,0,0,.32))}}
     @container pta-inbox (max-width:740px){.pta-inbox__scrim{display:block;position:absolute;inset:0;z-index:9;background:var(--ui-scrim,rgba(0,0,0,.32))}.pta-inbox .pta-inbox__inspector{position:absolute;top:0;right:0;bottom:0;z-index:10;width:min(380px,calc(100% - 24px));max-width:100%;border-top:0;border-left:1px solid var(--ui-border,rgba(127,127,127,.22));background:var(--ui-bg-subtle,var(--dsw-alias-bg-elevated,#23252a));box-shadow:var(--ui-shadow,0 12px 32px rgba(0,0,0,.32))}.pta-inbox .pta-inbox__inspector .ui-resize{display:none}}
     .pta-dot{flex:0 0 auto;width:7px;height:7px;border-radius:50%}
-    .pta-id{flex:0 0 auto;font-variant-numeric:tabular-nums;font-size:11.5px;opacity:.6}
+    .pta-id{flex:0 0 auto;font-variant-numeric:tabular-nums;font-size:11.5px;color:var(--dsw-alias-label-tertiary,inherit)}
     .pta-title{flex:1 1 260px;min-width:16ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
     .pta-tag{flex:0 1 auto;padding:1px 5px;border-radius:4px;border:1px solid var(--dsw-alias-border-secondary,rgba(127,127,127,.3));font-size:10px;opacity:.8;max-width:130px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .pta-tag--client{border-color:transparent;background:var(--dsw-alias-bg-secondary,rgba(127,127,127,.14));opacity:.75}
-    .pta-meta{flex:0 0 auto;font-size:11px;opacity:.55;white-space:nowrap}
-    .pta-hint{margin:6px 2px 10px;font-size:10.5px;opacity:.45}
-    .pta-warn{flex:0 1 auto;min-width:0;max-width:150px;overflow:hidden;text-overflow:ellipsis;font-size:11px;color:var(--dsw-alias-state-warning-primary,#d18f2e);white-space:nowrap}
+    .pta-meta{flex:0 0 auto;font-size:11px;color:var(--dsw-alias-label-tertiary,inherit);white-space:nowrap}
+        .pta-warn{flex:0 1 auto;min-width:0;max-width:150px;overflow:hidden;text-overflow:ellipsis;font-size:11px;color:var(--dsw-alias-state-warning-primary,#d18f2e);white-space:nowrap}
     .pta-fill{flex:0 0 8px;min-width:8px}
     .pta-actions{display:inline-flex;align-items:center;gap:5px;flex:0 0 auto;position:absolute;right:10px;top:50%;transform:translateY(-50%);padding:4px 6px 4px 22px;border-radius:6px;background:linear-gradient(90deg,transparent,var(--dsw-alias-bg-secondary,rgba(127,127,127,.12)) 20px)}
     .pta-btn{height:23px;padding:0 8px;border:1px solid var(--dsw-alias-border-secondary,rgba(127,127,127,.34));border-radius:5px;background:transparent;color:inherit;font:inherit;font-size:11.5px;line-height:1;white-space:nowrap;cursor:pointer}
@@ -23591,15 +23607,16 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     .pta-iconbtn:hover{background:var(--dsw-alias-bg-secondary,rgba(127,127,127,.1))}
     .pta-settings{padding:20px 24px;max-width:680px}
     .pta-settings h2{margin:0 0 4px;font-size:17px}
-    .pta-settings__intro{margin:0 0 14px;font-size:12.5px;opacity:.65;line-height:1.45}
+    .pta-settings__intro{margin:0 0 14px;font-size:12.5px;color:var(--dsw-alias-label-secondary,inherit);line-height:1.45}
     .pta-settings__row{display:flex;align-items:center;gap:16px;padding:14px 0;border-top:1px solid var(--dsw-alias-border-secondary,rgba(127,127,127,.22))}
     .pta-settings__label{display:block;font-size:13px}
-    .pta-settings__hint{display:block;margin-top:2px;font-size:12px;opacity:.6}
+    .pta-settings__hint{display:block;margin-top:2px;font-size:12px;color:var(--dsw-alias-label-secondary,inherit)}
     .pta-settings__text{flex:1;min-width:0}
     .pta-settings__error{margin:10px 0 0;font-size:12px;color:var(--dsw-alias-state-danger-primary,#e5534b)}
     .pta-switch{display:inline-flex;align-items:center;box-sizing:border-box;width:38px;height:22px;padding:2px;border:0;border-radius:11px;background:var(--dsw-alias-bg-secondary,rgba(127,127,127,.35));cursor:pointer}
     .pta-switch[aria-checked=true]{justify-content:flex-end;background:var(--dsw-alias-state-success-primary,#2f9e5b)}
     .pta-switch:disabled{cursor:wait}
+    .pta-switch:focus-visible,.pta-btn:focus-visible,.pta-iconbtn:focus-visible,.pta-filter:focus-visible,.pta-seg button:focus-visible,.pta-mode:focus-visible,.pta-dock__toggle:focus-visible,.pta-dock__chip:focus-visible,.pta-dock__pull:focus-visible,.pta-hist__tickets button:focus-visible,.pta-hist__reload:focus-visible{outline:2px solid var(--ui-focus,var(--dsw-alias-brand-primary,#ff5a1f));outline-offset:1px}
     .pta-switch__knob{width:18px;height:18px;border-radius:9px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.3)}
     .pta-confirm{position:fixed;inset:0;z-index:2147482999;display:grid;place-items:center;padding:20px;background:rgba(0,0,0,.35);pointer-events:auto}
     .pta-confirm__box{width:min(440px,100%);padding:16px 18px;border:1px solid var(--dsw-alias-border-secondary,rgba(127,127,127,.3));border-radius:12px;background:var(--dsw-alias-bg-elevated,#23252a);box-shadow:0 18px 50px rgba(0,0,0,.35);font-size:13px;line-height:1.45}
@@ -23610,11 +23627,11 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     .pta-dot--danger{background:var(--dsw-alias-state-danger-primary,#e5534b)}
     .pta-task-row{border-bottom:0;border-radius:6px;padding:6px 8px;align-items:flex-start}
     .pta-task-row--run{padding:3px 8px 3px 23px;font-size:11.5px}
-    .pta-task-row--more{padding:2px 8px 2px 23px;font-size:11px;opacity:.6}
+    .pta-task-row--more{padding:2px 8px 2px 23px;font-size:11px;color:var(--dsw-alias-label-tertiary,inherit)}
     .pta-pill{display:inline-flex;align-items:center;height:19px;padding:0 7px;border:1px solid currentColor;border-radius:10px;font-size:10.5px;line-height:1;white-space:nowrap;opacity:.9}
     .pta-empty{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:28px 24px;border:1px dashed var(--dsw-alias-border-secondary,rgba(127,127,127,.3));border-radius:12px}
     .pta-empty h3{margin:0;font-size:15px}
-    .pta-empty p{margin:0;opacity:.65;max-width:560px}
+    .pta-empty p{margin:0;color:var(--dsw-alias-label-secondary,inherit);max-width:560px}
     .pta-empty__mark{display:flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:50%;background:var(--dsw-alias-state-success-secondary,rgba(47,158,91,.16));color:var(--dsw-alias-state-success-primary,#2f9e5b);font-weight:700}
     .pta-signin{display:flex;flex-direction:column;align-items:flex-start;gap:8px;max-width:560px;padding:16px 18px;border:1px solid var(--dsw-alias-border-secondary,rgba(127,127,127,.26));border-radius:10px;background:var(--dsw-alias-bg-secondary,rgba(127,127,127,.05))}
     .pta-signin p{margin:0;font-size:12.5px;opacity:.8}
@@ -23623,9 +23640,9 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     .pta-link:hover{text-decoration:underline}
     .pta-search{height:28px;min-width:220px;box-sizing:border-box;padding:0 9px;border:1px solid var(--dsw-alias-border-secondary,rgba(127,127,127,.28));border-radius:6px;background:var(--dsw-alias-bg-secondary,rgba(127,127,127,.06));color:inherit;font:inherit;font-size:12px}
     .pta-filters{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
-    .pta-filter{height:24px;padding:0 9px;border:1px solid transparent;border-radius:12px;background:transparent;color:inherit;font:inherit;font-size:11.5px;opacity:.62;cursor:pointer}
-    .pta-filter:hover{opacity:.9;background:var(--dsw-alias-bg-secondary,rgba(127,127,127,.08))}
-    .pta-filter.is-active{opacity:1;border-color:var(--dsw-alias-border-secondary,rgba(127,127,127,.32));background:var(--dsw-alias-bg-secondary,rgba(127,127,127,.12))}
+    .pta-filter{height:24px;padding:0 9px;border:1px solid transparent;border-radius:12px;background:transparent;color:var(--dsw-alias-label-secondary,inherit);font:inherit;font-size:11.5px;cursor:pointer}
+    .pta-filter:hover{color:var(--dsw-alias-label-primary,inherit);background:var(--dsw-alias-bg-secondary,rgba(127,127,127,.08))}
+    .pta-filter.is-active{color:var(--dsw-alias-label-primary,inherit);border-color:var(--dsw-alias-border-secondary,rgba(127,127,127,.32));background:var(--dsw-alias-bg-secondary,rgba(127,127,127,.12))}
     .pta-tree-note{display:flex;align-items:center;min-height:28px;box-sizing:border-box;padding:0 8px 0 calc(var(--dsh-sidebar-row-padding,12px) + 34px + var(--dsh-sidebar-label-gap,6px));color:var(--dsw-alias-label-tertiary,rgba(127,127,127,.7));font-size:12px;line-height:18px;user-select:none}
     .pta-tree-note--nested{padding-inline-start:calc(var(--dsh-sidebar-row-padding,12px) + 46px + var(--dsh-sidebar-label-gap,6px))}
     .pta-run-shortcut{display:grid;place-items:center;width:16px;height:20px;padding:0;border:0;border-radius:3px;background:transparent;color:inherit;cursor:pointer}
@@ -23650,10 +23667,10 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     .pta-dock__chip{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 6px;border:0;border-radius:var(--dsw-radius-sm,6px);background:transparent;color:var(--dsw-alias-label-secondary,inherit);font:inherit;font-size:12px;white-space:nowrap;cursor:pointer}
     .pta-dock__chip:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.1))}
     .pta-dock__chip:disabled{cursor:default}
-    .pta-dock__dot{width:7px;height:7px;border-radius:50%;background:#9aa0a6}
-    .pta-dock__ws[data-state=ready] .pta-dock__dot{background:#3fb950}
-    .pta-dock__ws[data-state=missing] .pta-dock__dot,.pta-dock__ws[data-state=conflict] .pta-dock__dot{background:#d29922}
-    .pta-dock__ws[data-state=unavailable] .pta-dock__dot{background:#f85149}
+    .pta-dock__dot{width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-label-tertiary,#9aa0a6)}
+    .pta-dock__ws[data-state=ready] .pta-dock__dot{background:var(--dsw-alias-state-success-primary,#2f9e5b)}
+    .pta-dock__ws[data-state=missing] .pta-dock__dot,.pta-dock__ws[data-state=conflict] .pta-dock__dot{background:var(--dsw-alias-state-warning-primary,#d18f2e)}
+    .pta-dock__ws[data-state=unavailable] .pta-dock__dot{background:var(--dsw-alias-state-danger-primary,#e5534b)}
     .pta-dock__actions{display:inline-flex;gap:2px;flex:none}
     .pta-dock__thread{border-top:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.18));padding:6px 8px 6px 10px;align-items:center}
     .pta-dock__thread-text{flex:1 1 auto;min-width:0;font-size:12px;line-height:17px;color:var(--dsw-alias-label-secondary,inherit)}
@@ -23674,13 +23691,13 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     .pta-hist__item{position:relative;display:grid;grid-template-columns:44px 14px 1fr;align-items:baseline;gap:6px;padding:3px 0}
     .pta-hist__item time{font-variant-numeric:tabular-nums;font-size:12px;color:var(--dsw-alias-label-tertiary,rgba(127,127,127,.8))}
     .pta-hist__item:not(:last-child)::after{content:"";position:absolute;left:56px;top:17px;bottom:-5px;width:1px;background:var(--dsw-alias-border-l1,rgba(127,127,127,.22))}
-    .pta-hist__dot{justify-self:center;width:8px;height:8px;border-radius:50%;background:#9aa0a6;transform:translateY(-1px)}
-    .pta-hist__item[data-type=run] .pta-hist__dot{background:#58a6ff}
-    .pta-hist__item[data-type=land] .pta-hist__dot{background:#3fb950}
-    .pta-hist__item[data-status=done] .pta-hist__dot{background:#3fb950}
+    .pta-hist__dot{justify-self:center;width:8px;height:8px;border-radius:50%;background:var(--dsw-alias-label-tertiary,#9aa0a6);transform:translateY(-1px)}
+    .pta-hist__item[data-type=run] .pta-hist__dot{background:var(--dsw-alias-state-business-primary,#4c8dff)}
+    .pta-hist__item[data-type=land] .pta-hist__dot{background:var(--dsw-alias-state-success-primary,#2f9e5b)}
+    .pta-hist__item[data-status=done] .pta-hist__dot{background:var(--dsw-alias-state-success-primary,#2f9e5b)}
     .pta-hist__item[data-status="in review"] .pta-hist__dot{background:var(--dsw-alias-state-warning-primary,#d18f2e)}
     .pta-hist__item[data-status="in progress"] .pta-hist__dot,.pta-hist__item[data-status=approved] .pta-hist__dot{background:var(--dsw-alias-state-business-primary,#4c8dff)}
-    .pta-hist__item[data-status=declined] .pta-hist__dot{background:#f85149}
+    .pta-hist__item[data-status=declined] .pta-hist__dot{background:var(--dsw-alias-state-danger-primary,#e5534b)}
     .pta-hist__text{min-width:0;overflow-wrap:anywhere}
     .pta-hist__text strong{font-weight:550}
     .pta-hist__detail{color:var(--dsw-alias-label-secondary,inherit)}
@@ -23698,7 +23715,7 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
     .pta-mode:hover{color:var(--dsw-alias-label-secondary,inherit)}
     .pta-mode.is-active{color:var(--dsw-alias-label-primary,inherit);background:var(--dsw-specific-menu,var(--dsw-alias-bg-elevated,#23252a));box-shadow:0 1px 2px rgba(0,0,0,.18)}
     .pta-mode:disabled{opacity:.35;cursor:default}
-    .pta-hint{min-width:0;font-size:12px;color:var(--dsw-alias-label-tertiary,rgba(127,127,127,.7));overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .pta-hint{margin:6px 2px 10px;min-width:0;font-size:12px;color:var(--dsw-alias-label-tertiary,rgba(127,127,127,.7));overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .pta-facts{display:flex;flex-wrap:wrap;gap:4px 12px;padding:0 0 8px;margin:0 0 8px;border-bottom:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.18));font-size:12px;color:var(--dsw-alias-label-tertiary,rgba(127,127,127,.72))}
     .pta-facts strong{font-weight:500;color:var(--dsw-alias-label-secondary,inherit)}
     .pta-thread{display:flex;flex-direction:column;gap:8px}
