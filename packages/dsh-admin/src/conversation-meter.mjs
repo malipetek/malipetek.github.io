@@ -171,6 +171,7 @@ export function createConversationMeter({ api, locks, now, foreground }) {
 
   return {
     retain, observe, readFailed, resume, tick, suspend,
+    active: () => Boolean(owner?.enabled),
     revision: () => revision,
     snapshot: key => views.get(key)?.snapshot ?? EMPTY,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },

@@ -20,7 +20,7 @@ import { superagentSection } from './superagent-prompt.mjs';
 import { TICKET_THREADS, prepareThread, pullThread, threadState, withRepoToken } from './ticket-thread.mjs';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { access, link, mkdir, readdir, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
+import { access, link, mkdir, open, readdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { homedir, hostname } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join } from 'node:path';
@@ -570,13 +570,35 @@ function resolveEndpoint(stored) {
   return LEGACY_ENDPOINTS.has(bare.toLowerCase()) ? DEFAULT_ENDPOINT : stored;
 }
 
+const GET_CACHE_MS = 4_000;
+const IDENTITY_CACHE_MS = 30_000;
+const LOCAL_NODE_CACHE_MS = 5_000;
+const NODE_LOG_TAIL_BYTES = 16 * 1024;
+const getCache = new Map();
+const inflightGets = new Map();
+let configCache = null;
+let localNodeCache = null;
+let localNodeInflight = null;
+
+function clearGetCache() {
+  getCache.clear();
+  inflightGets.clear();
+}
+
 /**
  * The stored connection settings.
  * @returns `{ endpoint, token }`; `token` is empty when signed out.
  */
 async function loadConfig() {
-  const stored = await readJson(CONFIG_PATH, {});
-  return {
+  let mtimeMs = -1;
+  try {
+    mtimeMs = (await stat(CONFIG_PATH)).mtimeMs;
+  } catch {
+    mtimeMs = -1;
+  }
+  if (configCache && configCache.mtimeMs === mtimeMs) return configCache.value;
+  const stored = mtimeMs === -1 ? {} : await readJson(CONFIG_PATH, {});
+  const value = {
     endpoint: resolveEndpoint(stored.endpoint),
     token: typeof stored.token === 'string' ? stored.token : '',
     // Notifications are on unless the admin turned them off (`/admin notify off`).
@@ -585,6 +607,8 @@ async function loadConfig() {
     // the desktop bridge; when it can, the Host stops shelling out to osascript.
     nativeNotify: stored.nativeNotify === true,
   };
+  configCache = { mtimeMs, value };
+  return value;
 }
 
 /**
@@ -593,6 +617,8 @@ async function loadConfig() {
  * @param config - `{ endpoint, token, notify? }`.
  */
 async function saveConfig(config) {
+  configCache = null;
+  clearGetCache();
   await writeText(
     CONFIG_PATH,
     JSON.stringify({
@@ -764,42 +790,66 @@ async function request(config, path, init = {}) {
     throw error;
   }
 
-  const url = `${config.endpoint.replace(/\/+$/, '')}${path}`;
-  let response;
-  try {
-    response = await fetch(url, {
-      method: init.method ?? 'GET',
-      headers: { authorization: `Bearer ${config.token}`, 'content-type': 'application/json' },
-      body: init.body === undefined ? undefined : JSON.stringify(init.body),
-      signal: AbortSignal.timeout(init.timeoutMs ?? REQUEST_TIMEOUT_MS),
-    });
-  } catch (cause) {
-    const error = new Error(`Could not reach ${url}: ${cause?.message ?? String(cause)}`);
-    error.code = 'network';
-    throw error;
+  const method = (init.method ?? 'GET').toUpperCase();
+  const cacheable = method === 'GET' && init.raw !== true && init.noCache !== true;
+  const cacheKey = cacheable ? `${config.endpoint}\0${config.token}\0${path}` : null;
+  if (!cacheable && method !== 'GET') clearGetCache();
+  if (cacheKey) {
+    const hit = getCache.get(cacheKey);
+    const ttl = path === '/portal/me' ? IDENTITY_CACHE_MS : GET_CACHE_MS;
+    if (hit && Date.now() - hit.at < ttl) return structuredClone(hit.value);
+    const pending = inflightGets.get(cacheKey);
+    if (pending) return pending.then((value) => structuredClone(value));
   }
 
-  // `raw: true`: the body is bytes, not JSON. Errors still map the same way.
-  if (init.raw === true && response.ok) {
-    return { bytes: Buffer.from(await response.arrayBuffer()), headers: response.headers };
-  }
+  const execute = async () => {
+    const url = `${config.endpoint.replace(/\/+$/, '')}${path}`;
+    let response;
+    try {
+      response = await fetch(url, {
+        method,
+        headers: { authorization: `Bearer ${config.token}`, 'content-type': 'application/json' },
+        body: init.body === undefined ? undefined : JSON.stringify(init.body),
+        signal: AbortSignal.timeout(init.timeoutMs ?? REQUEST_TIMEOUT_MS),
+      });
+    } catch (cause) {
+      const error = new Error(`Could not reach ${url}: ${cause?.message ?? String(cause)}`);
+      error.code = 'network';
+      throw error;
+    }
 
-  const text = await response.text();
-  let payload = null;
-  try {
-    payload = text.length > 0 ? JSON.parse(text) : null;
-  } catch {
-    payload = null;
-  }
+    // `raw: true`: the body is bytes, not JSON. Errors still map the same way.
+    if (init.raw === true && response.ok) {
+      return { bytes: Buffer.from(await response.arrayBuffer()), headers: response.headers };
+    }
 
-  if (!response.ok) {
-    const code = typeof payload?.error === 'string' ? payload.error : `http_${response.status}`;
-    const error = new Error(explain(code, response.status));
-    error.code = code;
-    error.status = response.status;
-    throw error;
-  }
-  return payload;
+    const text = await response.text();
+    let payload = null;
+    try {
+      payload = text.length > 0 ? JSON.parse(text) : null;
+    } catch {
+      payload = null;
+    }
+
+    if (!response.ok) {
+      if (response.status === 401 || response.status === 403) clearGetCache();
+      const code = typeof payload?.error === 'string' ? payload.error : `http_${response.status}`;
+      const error = new Error(explain(code, response.status));
+      error.code = code;
+      error.status = response.status;
+      throw error;
+    }
+    if (cacheKey) {
+      if (getCache.size > 128) getCache.clear();
+      getCache.set(cacheKey, { at: Date.now(), value: payload });
+    }
+    return payload;
+  };
+
+  if (!cacheKey) return execute();
+  const promise = execute().finally(() => inflightGets.delete(cacheKey));
+  inflightGets.set(cacheKey, promise);
+  return promise.then((value) => structuredClone(value));
 }
 
 /**
@@ -845,7 +895,25 @@ function explain(code, status) {
  * @param config - `{ endpoint, token }`.
  * @returns the snapshot written.
  */
+async function pollNotifications(config) {
+  const [tickets, runs] = await Promise.all([
+    request(config, '/admin/tickets'),
+    request(config, '/admin/runs').catch(() => null),
+  ]);
+  const snapshot = {
+    tickets: Array.isArray(tickets?.tickets) ? tickets.tickets : [],
+    runs: {
+      running: Array.isArray(runs?.running) ? runs.running : [],
+      recent: Array.isArray(runs?.recent) ? runs.recent : [],
+    },
+  };
+  await publishEvents(config, snapshot).catch((error) => {
+    ctxLogger?.warn?.(`admin: notifications: ${error?.message ?? String(error)}`);
+  });
+}
+
 async function refresh(config) {
+  clearGetCache();
   const [tickets, clients, projects, runs, runner, nodes, queue, local, settings] = await Promise.all([
     request(config, '/admin/tickets'),
     request(config, '/admin/clients'),
@@ -1242,28 +1310,52 @@ const forgetNode = (config, nodeId) =>
  * The local node as this machine sees it: whether launchd has it loaded and
  * running, its own status file, and the tail of its log.
  */
-async function localNode() {
-  const uid = process.getuid?.() ?? 501;
-  let service = { loaded: false, state: 'not installed', pid: null, lastExit: null };
+async function readLogTail(filePath, maxBytes = NODE_LOG_TAIL_BYTES, lines = 40) {
+  let handle;
   try {
-    const { stdout } = await execFileP('/bin/launchctl', ['print', `gui/${uid}/${NODE_LABEL}`], { timeout: 5000 });
-    service = {
-      loaded: true,
-      state: stdout.match(/\n\s*state = (\S+)/)?.[1] ?? 'unknown',
-      pid: Number(stdout.match(/\n\s*pid = (\d+)/)?.[1]) || null,
-      lastExit: stdout.match(/last exit code = ([^\n]+)/)?.[1] ?? null,
-    };
+    handle = await open(filePath, 'r');
+    const { size } = await handle.stat();
+    if (size === 0) return '';
+    const start = Math.max(0, size - maxBytes);
+    const length = size - start;
+    const buffer = Buffer.allocUnsafe(length);
+    const { bytesRead } = await handle.read(buffer, 0, length, start);
+    return buffer.subarray(0, bytesRead).toString('utf8').split('\n').slice(-lines).join('\n');
   } catch {
-    /* not loaded */
+    return '';
+  } finally {
+    await handle?.close().catch(() => undefined);
   }
-  const status = await readJson(NODE_STATUS, null);
-  let log = '';
-  try {
-    log = (await readFile(NODE_LOG, 'utf8')).split('\n').slice(-40).join('\n');
-  } catch {
-    /* no log yet */
+}
+
+async function localNode({ fresh = false } = {}) {
+  if (!fresh && localNodeCache && Date.now() - localNodeCache.at < LOCAL_NODE_CACHE_MS) {
+    return localNodeCache.value;
   }
-  return { label: NODE_LABEL, service, status, log };
+  if (!fresh && localNodeInflight) return localNodeInflight;
+  const run = (async () => {
+    const uid = process.getuid?.() ?? 501;
+    let service = { loaded: false, state: 'not installed', pid: null, lastExit: null };
+    try {
+      const { stdout } = await execFileP('/bin/launchctl', ['print', `gui/${uid}/${NODE_LABEL}`], { timeout: 5000 });
+      service = {
+        loaded: true,
+        state: stdout.match(/\n\s*state = (\S+)/)?.[1] ?? 'unknown',
+        pid: Number(stdout.match(/\n\s*pid = (\d+)/)?.[1]) || null,
+        lastExit: stdout.match(/last exit code = ([^\n]+)/)?.[1] ?? null,
+      };
+    } catch {
+      /* not loaded */
+    }
+    const [status, log] = await Promise.all([readJson(NODE_STATUS, null), readLogTail(NODE_LOG)]);
+    const value = { label: NODE_LABEL, service, status, log };
+    localNodeCache = { at: Date.now(), value };
+    return value;
+  })().finally(() => {
+    localNodeInflight = null;
+  });
+  localNodeInflight = run;
+  return run;
 }
 
 /**
@@ -1271,6 +1363,7 @@ async function localNode() {
  * fleet/install.sh, which writes the LaunchAgent and starts it.
  */
 async function controlLocalNode(verb) {
+  localNodeCache = null;
   const uid = process.getuid?.() ?? 501;
   const domain = `gui/${uid}`;
   switch (verb) {
@@ -1542,6 +1635,9 @@ function makeCommandHandler(ctx) {
         }
 
         case 'localinfo': {
+          if (rest[0] === 'folders') {
+            return { kind: 'success', text: JSON.stringify({ runGrouping }) };
+          }
           const [local, runner] = await Promise.all([localNode(), loadRunner()]);
           return {
             kind: 'success',
@@ -1975,6 +2071,7 @@ function startBridge(ctx, handleAdmin) {
       ? { 'access-control-allow-origin': origin, 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'POST', vary: 'origin' }
       : {};
     const send = (status, body) => {
+      if (res.writableEnded || req.destroyed) return;
       res.writeHead(status, { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' });
       res.end(JSON.stringify(body));
     };
@@ -2106,6 +2203,7 @@ export function groupFleetRuns(registry, { superagentFolder = SUPERAGENT_WORKSPA
   void pass();
   runGrouping.now = pass;
   const timer = setInterval(() => void pass(), GROUP_EVERY_MS);
+  if (typeof timer.unref === 'function') timer.unref();
   return () => { clearInterval(timer); if (runGrouping.now === pass) runGrouping.now = null; };
 }
 
@@ -3200,14 +3298,11 @@ export function apply(ctx) {
   ctx.effect(() => {
     const tick = async () => {
       const config = await loadConfig();
-      if (config.token.length === 0) {
-        await writeFailure(config.endpoint, 'Not signed in. Paste a portal session token to load the portal.');
-        return;
-      }
+      if (config.token.length === 0) return;
       try {
-        await refresh(config);
+        await pollNotifications(config);
       } catch (error) {
-        await writeFailure(config.endpoint, error?.message ?? String(error));
+        ctxLogger?.warn?.(`admin: poll: ${error?.message ?? String(error)}`);
       }
     };
     void tick();

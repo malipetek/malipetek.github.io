@@ -46,11 +46,15 @@ export function createLocalProjects({ authorize, getLocal, setLocal, gitToken, c
     if (!project || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(project.slug)) throw new Error('Project has no valid local slug.');
     return { project, local: await getLocal(project.slug) ?? {} };
   }
-  async function info({ projectId }) {
+  async function localDir({ projectId }) {
     const { project, local } = await context(projectId);
     const path = local.path ? absolute(local.path) : null;
     let exists = false;
     try { exists = (await stat(path)).isDirectory(); } catch { /* missing mapping */ }
+    return { project, local, path, exists };
+  }
+  async function info({ projectId }) {
+    const { project, local, path, exists } = await localDir({ projectId });
     const repository = exists && await isGit(path);
     return { projectId: project.id, slug: project.slug, path, exists, found: exists, configured: local.configured ?? Boolean(local.path), isGit: repository, verify: local.verify ?? '', baseRef: local.baseRef ?? '' };
   }
@@ -70,7 +74,7 @@ export function createLocalProjects({ authorize, getLocal, setLocal, gitToken, c
     return info({ projectId });
   }
   async function files({ projectId, action, path = '', range = {} }) {
-    const local = await info({ projectId });
+    const local = await localDir({ projectId });
     if (!local.exists) throw new Error('Configure an existing local checkout first.');
     const root = await realpath(local.path);
     if (typeof path !== 'string' || isAbsolute(path) || path.includes('\0') || path.split(/[\\/]/).some(p => p === '..' || p === '.git')) throw new Error('Path must stay inside the project checkout.');
@@ -119,11 +123,13 @@ export function createLocalProjects({ authorize, getLocal, setLocal, gitToken, c
     const statusUnavailableReason = configNames === null ? 'Cannot safely inspect repository configuration.'
       : configNames.split('\0').some(name => /^filter\..*\.(?:clean|process|smudge)$/i.test(name)) ? 'Automatic status is disabled because this checkout configures executable Git filters. Review it in your trusted Git application.' : null;
     const [branch, head, status, remoteNames] = await Promise.all([probe(['symbolic-ref', '--quiet', '--short', 'HEAD']), probe(['rev-parse', '--verify', 'HEAD']), statusUnavailableReason ? null : probe(['status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=all']), probe(['remote'])]);
-    const remotes = [];
-    for (const name of (remoteNames ?? '').split('\n').filter(Boolean).slice(0, 20)) {
-      const url = await probe(['remote', 'get-url', '--', name]);
-      remotes.push({ name, url: url ? sanitizeRemote(url) : '[unavailable]' });
-    }
+    const remoteList = (remoteNames ?? '').split('\n').filter(Boolean).slice(0, 20);
+    const remotes = await Promise.all(
+      remoteList.map(async (name) => {
+        const url = await probe(['remote', 'get-url', '--', name]);
+        return { name, url: url ? sanitizeRemote(url) : '[unavailable]' };
+      }),
+    );
     return { isGit: true, root: local.path, branch, head, dirty: status === null ? null : status.length > 0, statusUnavailableReason, submoduleWorktreesIncluded: false, remotes, reviewAvailable: true };
   }
   async function clone({ projectId, parentPath, directoryName }) {

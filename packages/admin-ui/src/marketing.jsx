@@ -333,17 +333,22 @@ export function MarketingView() {
   // Bumped after any action, so the tab that owns its own list reloads too.
   const [tick, setTick] = useState(0);
 
+  const needContacts = tab === 'contacts' || modal?.kind === 'compose';
   const desk = useResource(() => api('GET', '/admin/marketing'), [api], { keepOnError: true });
   const people = useResource(() => {
+    if (!needContacts) return null;
     const search = new URLSearchParams(Object.entries(filters).filter(([, v]) => v)).toString();
     return api('GET', `/admin/marketing/contacts${search ? `?${search}` : ''}`);
-  }, [api, filters]);
+  }, [api, filters, needContacts]);
   const overview = desk.data;
   const contacts = people.data?.contacts ?? [];
   const paging = { total: people.data?.total ?? contacts.length, page: people.data?.page ?? 200 };
   const { reload: reloadDesk } = desk;
   const { reload: reloadPeople } = people;
-  const load = useCallback(() => { reloadDesk(); reloadPeople(); }, [reloadDesk, reloadPeople]);
+  const load = useCallback(() => {
+    reloadDesk();
+    if (needContacts) reloadPeople();
+  }, [reloadDesk, reloadPeople, needContacts]);
   usePoll(load, 30_000, [load]);
 
   const refresh = useCallback(() => {

@@ -539,6 +539,12 @@ function FileChips({ ticketId, files: list }) {
 
 const STEP_POLL_MS = 3000;
 const STEP_MARK = { tool: '›', text: '·', error: '!', node: '◦' };
+const STEP_TIME_FORMAT =
+  typeof Intl !== 'undefined'
+    ? new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    : null;
+const formatStepTime = (at) => (STEP_TIME_FORMAT ? STEP_TIME_FORMAT.format(at * 1000) : new Date(at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+const pageVisible = () => typeof document === 'undefined' || document.visibilityState === 'visible';
 
 /**
  * What the agent is doing, while it does it: the node streams its tool calls,
@@ -557,13 +563,30 @@ function RunSteps({ run, live }) {
     if (!open) return undefined;
     let alive = true;
     let timer = null;
+    const schedule = () => {
+      clearTimeout(timer);
+      timer = setTimeout(pull, STEP_POLL_MS);
+    };
     const pull = async () => {
+      if (!pageVisible()) {
+        if (alive && live) schedule();
+        return;
+      }
       const data = await request.pull();
       // A failed live pull must not stop the polling loop.
-      if (alive && (live || data?.live)) timer = setTimeout(pull, STEP_POLL_MS);
+      if (alive && (live || data?.live)) schedule();
     };
+    const onVisible = () => {
+      if (alive && live && pageVisible()) void pull();
+    };
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
     void pull();
-    return () => { alive = false; clearTimeout(timer); request.invalidate(); };
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
+      request.invalidate();
+    };
   }, [open, request, live, retry]);
   // Follow the newest step while live, unless the reader scrolled up.
   useEffect(() => {
@@ -586,7 +609,7 @@ function RunSteps({ run, live }) {
       <ol className="aw-steps" ref={listRef}>
         {steps.map((step) => (
           <li key={step.seq} className={`aw-step--${step.kind}`}>
-            <time>{new Date(step.at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time>
+            <time>{formatStepTime(step.at)}</time>
             <b className="aw-step__mark" aria-hidden="true">{STEP_MARK[step.kind] ?? '·'}</b>
             <span>{step.text}</span>
           </li>

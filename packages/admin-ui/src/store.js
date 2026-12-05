@@ -106,11 +106,30 @@ export function useTicket(api, id) {
  * something was touched in the last minute. Seconds are sent every 20s.
  */
 const IDLE_AFTER_MS = 60_000;
+const ACTIVITY_EVENTS = ['pointermove', 'keydown', 'scroll', 'pointerdown'];
 let lastInput = Date.now();
-if (typeof window !== 'undefined') {
-  for (const type of ['pointermove', 'keydown', 'scroll', 'pointerdown']) {
-    window.addEventListener(type, () => (lastInput = Date.now()), { passive: true, capture: true });
+let activityListeners = 0;
+const markInput = () => {
+  const now = Date.now();
+  if (now - lastInput >= 1000) lastInput = now;
+};
+function retainActivityListeners() {
+  if (typeof window === 'undefined') return () => {};
+  if (activityListeners === 0) {
+    lastInput = Date.now();
+    for (const type of ACTIVITY_EVENTS) {
+      window.addEventListener(type, markInput, { passive: true, capture: true });
+    }
   }
+  activityListeners += 1;
+  return () => {
+    activityListeners = Math.max(0, activityListeners - 1);
+    if (activityListeners === 0) {
+      for (const type of ACTIVITY_EVENTS) {
+        window.removeEventListener(type, markInput, { capture: true });
+      }
+    }
+  };
 }
 
 export function useMeter(api, ticket, active) {
@@ -126,6 +145,7 @@ export function useMeter(api, ticket, active) {
   useEffect(() => {
     // The desktop header has the only writer lease. Keep Workbench read-only.
     if (!id || conversationMeter) return undefined;
+    const releaseActivity = retainActivityListeners();
     const flush = () => {
       const n = pending.current;
       if (n <= 0) return;
@@ -142,9 +162,10 @@ export function useMeter(api, ticket, active) {
     }, 1000);
     return () => {
       clearInterval(tick);
+      releaseActivity();
       flush();
     };
-  }, [api, id, open, active]);
+  }, [api, id, open, active, conversationMeter]);
 
   return { seconds, running, open };
 }
