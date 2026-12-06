@@ -227,11 +227,11 @@ const indexSource = readFileSync(join(here, 'index.js'), 'utf8');
 const projectOperationsSource = readFileSync(join(here, 'project-operations.mjs'), 'utf8');
 const baseline = JSON.parse(readFileSync(join(here, 'superagent-parity.baseline.json'), 'utf8'));
 
-test('the six admin tools are all the extractor sees', () => {
+test('the seven admin tools are all the extractor sees', () => {
   const { tools } = extractSuperagentEndpoints({ indexSource, projectOperationsSource });
   assert.deepEqual(
     tools.map((tool) => tool.name).sort(),
-    ['admin_directory', 'admin_fleet', 'admin_project_local', 'admin_project_operations', 'admin_tickets', 'admin_work'],
+    ['admin_directory', 'admin_fleet', 'admin_project_local', 'admin_project_operations', 'admin_superagent_inbox', 'admin_tickets', 'admin_work'],
   );
 });
 

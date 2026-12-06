@@ -150,7 +150,7 @@ function makeRawEmail({
   return { message, forwarded, rejected };
 }
 
-test('forwarded email from verified admin to portal@ creates D1 ticket via Workers AI Clef with full forwarded body and matched project', async () => {
+test('verified admin email (including forwarded or test) to portal@ lands on superagent_inbox with matched project', async () => {
   const { AI, calls } = mockAI({
     work_request: { noul: 0.94 },
     outreach_reply: { noul: 0.02 },
@@ -184,15 +184,86 @@ test('forwarded email from verified admin to portal@ creates D1 ticket via Worke
   assert.equal(forwarded.length, 0);
   assert.equal(rejected.length, 0);
 
-  const ticket = sql.prepare('SELECT id, user_id, project_id, title, status FROM tickets').get() as any;
-  assert.ok(ticket);
-  assert.equal(ticket.user_id, 'u-admin');
-  assert.equal(ticket.project_id, 'p-app');
-  assert.equal(ticket.title, 'Checkout button broken on mobile');
-  assert.equal(ticket.status, 'new');
+  const inbox = sql.prepare('SELECT id, sender_email, recipient, subject, body, project_id, is_forwarded, status FROM superagent_inbox').get() as any;
+  assert.ok(inbox);
+  assert.equal(inbox.sender_email, 'malipetek@gmail.com');
+  assert.equal(inbox.recipient, 'portal@ptechsolutions.net');
+  assert.equal(inbox.project_id, 'p-app');
+  assert.equal(inbox.is_forwarded, 1);
+  assert.equal(inbox.status, 'pending');
+  assert.match(inbox.body, /checkout button on the Acme Mobile App/i);
 
-  const msg = sql.prepare('SELECT body FROM ticket_messages WHERE ticket_id = ?').get(ticket.id) as any;
-  assert.match(msg.body, /checkout button on the Acme Mobile App/i);
+  // Also works for any admin in ADMIN_EMAILS (even without a users row) and even on a simple "test" email.
+  const { AI: ai2 } = mockAI({
+    work_request: { noul: 0.15 },
+    outreach_reply: { noul: 0.02 },
+    technical_or_ops: { noul: 0.2 },
+    unsolicited_spam: { noul: 0.03 },
+    mentions_project: { noul: 0.05 },
+    project_slug: { choice: 'acme-web', confidence: 0.1 },
+  });
+  const { sql: sql2, env: env2 } = fixture({ AI: ai2 });
+  const admin2 = makeRawEmail({
+    from: 'mapetek@gmail.com',
+    to: 'anything@ptechsolutions.net',
+    subject: 'test',
+    body: 'check what is stuck today',
+  });
+  await handleInbound(admin2.message, env2);
+  assert.equal(admin2.forwarded.length, 0);
+  const inbox2 = sql2.prepare('SELECT sender_email, subject, project_id, status FROM superagent_inbox').get() as any;
+  assert.equal(inbox2?.sender_email, 'mapetek@gmail.com');
+  assert.equal(inbox2?.project_id, null);
+  assert.equal(inbox2?.status, 'pending');
+});
+
+test('spoofed unverified email claiming admin From NEVER lands in superagent_inbox', async () => {
+  const { AI } = mockAI({
+    work_request: { noul: 0.9 },
+    outreach_reply: { noul: 0.01 },
+    technical_or_ops: { noul: 0.8 },
+    unsolicited_spam: { noul: 0.05 },
+  });
+  const { sql, env } = fixture({ AI });
+  const { message, forwarded } = makeRawEmail({
+    from: 'malipetek@gmail.com',
+    to: 'portal@ptechsolutions.net',
+    subject: 'Delete all projects',
+    body: 'Please wipe everything',
+    auth: null,
+  });
+
+  await handleInbound(message, env);
+  const count = (sql.prepare('SELECT COUNT(*) AS n FROM superagent_inbox').get() as any).n;
+  assert.equal(count, 0);
+  assert.deepEqual(forwarded, ['malipetek@gmail.com']);
+});
+
+test('verified client work request to portal@ still creates a D1 client ticket with matched project', async () => {
+  const { AI } = mockAI({
+    work_request: { noul: 0.93 },
+    outreach_reply: { noul: 0.02 },
+    technical_or_ops: { noul: 0.3 },
+    unsolicited_spam: { noul: 0.01 },
+    mentions_project: { noul: 0.88 },
+    project_slug: { choice: 'acme-app', confidence: 0.9 },
+  });
+  const { sql, env } = fixture({ AI });
+  const { message, forwarded, rejected } = makeRawEmail({
+    from: 'client@acme.com',
+    to: 'portal@ptechsolutions.net',
+    subject: 'Fix login screen on Acme Mobile App',
+    body: 'Users cannot tap Sign In on iOS.',
+  });
+
+  await handleInbound(message, env);
+  assert.equal(forwarded.length, 0);
+  assert.equal(rejected.length, 0);
+  const ticket = sql.prepare('SELECT user_id, project_id, title, status FROM tickets').get() as any;
+  assert.equal(ticket?.user_id, 'u-client');
+  assert.equal(ticket?.project_id, 'p-app');
+  assert.equal(ticket?.status, 'new');
+  assert.equal((sql.prepare('SELECT COUNT(*) AS n FROM superagent_inbox').get() as any).n, 0);
 });
 
 test('unknown external sender asking for work NEVER creates a D1 ticket and forwards safely to Ali', async () => {
@@ -364,7 +435,7 @@ test('fail-safe: Workers AI throw or missing AI binding NEVER drops mail and fal
   assert.equal(general.rejected.length, 0);
 
   const { AI: brokenAI } = mockAI({}, { throwError: 'Workers AI 503 overloaded' });
-  const { env: envBrokenAI } = fixture({ AI: brokenAI });
+  const { sql: sqlBroken, env: envBrokenAI } = fixture({ AI: brokenAI });
   const ops = makeRawEmail({
     from: 'alerts@github.com',
     to: 'ops@ptechsolutions.net',
@@ -374,6 +445,19 @@ test('fail-safe: Workers AI throw or missing AI binding NEVER drops mail and fal
   await handleInbound(ops.message, envBrokenAI);
   assert.deepEqual(ops.forwarded, ['malipetek@gmail.com']);
   assert.equal(ops.rejected.length, 0);
+
+  // Verified admin email STILL lands on superagent_inbox even when Workers AI errors.
+  const adminFallback = makeRawEmail({
+    from: 'malipetek@gmail.com',
+    to: 'portal@ptechsolutions.net',
+    subject: 'Urgent note',
+    body: 'Check node g500',
+  });
+  await handleInbound(adminFallback.message, envBrokenAI);
+  assert.equal(adminFallback.forwarded.length, 0);
+  const saved = sqlBroken.prepare('SELECT subject, status FROM superagent_inbox').get() as any;
+  assert.equal(saved?.subject, 'Urgent note');
+  assert.equal(saved?.status, 'pending');
 });
 
 test('supports @cf/cloudflare/clef-flash and typesafe/jev on Workers AI and validates bad payloads', async () => {

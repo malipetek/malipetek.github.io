@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { shorten, superagentBrief, superagentTitle } from './superagent-brief.js';
+import { shorten, superagentBrief, superagentEmailBrief, superagentEmailTitle, superagentTitle } from './superagent-brief.js';
 
 test('the whole system needs no scope line: the prompt is the ask', () => {
   assert.equal(superagentBrief({ text: 'Which previews are waiting?' }), 'Which previews are waiting?');
@@ -32,4 +32,24 @@ test('a long ask is cut at a word, and a short one is untouched', () => {
   assert.match(long, /…$/);
   assert.doesNotMatch(long, / ,/);
   assert.equal(shorten('first line\nsecond line'), 'first line');
+});
+
+test('emailed admin requests carry scope, metadata, and Superagent title prefix', () => {
+  const item = {
+    id: 7,
+    sender_email: 'malipetek@gmail.com',
+    recipient: 'portal@ptechsolutions.net',
+    subject: 'Update footer phone number',
+    body: 'Please change the phone number on Petek Koleji.',
+    project_id: 'p-1',
+    project_name: 'Petek Koleji',
+    is_forwarded: 1,
+    attachments_json: JSON.stringify([{ name: 'logo.png', bytes: 1200 }]),
+  };
+  const brief = superagentEmailBrief(item);
+  assert.match(brief, /^Scope: project “Petek Koleji” \(p:p-1\)/);
+  assert.match(brief, /Inbound admin email \(inbox #7\)/);
+  assert.match(brief, /Forwarded: yes/);
+  assert.match(brief, /Attachments: logo\.png/);
+  assert.equal(superagentEmailTitle(item), 'Superagent · Petek Koleji — Email: Update footer phone number');
 });
