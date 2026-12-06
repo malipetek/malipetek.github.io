@@ -13,6 +13,7 @@
  * hour — a node cloning a client's repo holds nothing of theirs overnight.
  */
 import { Hono } from 'hono';
+import { assertProjectAccess, authenticateNode } from './nodeAuth.ts';
 import { now, sessionUser } from './portal.ts';
 import { corsHeaders, type Env, type HonoEnv } from './shared.ts';
 import type { Context } from 'hono';
@@ -548,17 +549,21 @@ github.post('/admin/github/reconcile', async (c) => {
 
 /** A node's clone/push token for a GitHub-connected project. One hour, contents+PR scope. */
 github.post('/node/git-token', async (c) => {
-  const auth = c.req.header('authorization') ?? '';
-  if (!c.env.RUNNER_TOKEN || auth !== `Bearer ${c.env.RUNNER_TOKEN}`) return c.json({ error: 'unauthorized' }, 401);
+  const header = c.req.header('authorization') ?? '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+  const auth = await authenticateNode(c.env, token);
+  if (!auth) return c.json({ error: 'unauthorized' }, 401);
   const body = (await c.req.json().catch(() => null)) as { slug?: unknown } | null;
   const slug = typeof body?.slug === 'string' ? body.slug : '';
   const project = await c.env.DB.prepare('SELECT id, repo, github_installation_id FROM projects WHERE slug = ?')
     .bind(slug)
     .first<{ id: string; repo: string | null; github_installation_id: number | null }>();
-  if (!project?.github_installation_id || !project.repo) return c.json({ error: 'not_github' }, 404);
-  const repoName = project.repo.split('github.com/').pop()?.replace(/\.git$/, '').split('/') ?? [];
+  if (!project) return c.json({ error: 'not_github' }, 404);
+  if (!assertProjectAccess(auth, project.id)) return c.json({ error: 'forbidden' }, 403);
+  if (!project.github_installation_id || !project.repo) return c.json({ error: 'not_github' }, 404);
+  const parts = repoParts(project.repo);
   try {
-    const out = await installationToken(c.env, project.github_installation_id, repoName.length === 2 ? [repoName[1]] : undefined);
+    const out = await installationToken(c.env, project.github_installation_id, parts ? [parts.name] : undefined);
     return c.json({ ok: true, token: out.token, expiresAt: out.expiresAt, repo: project.repo });
   } catch (error) {
     return c.json({ error: 'github', message: (error as Error).message }, 502);
