@@ -508,6 +508,7 @@ interface Mail {
   subject: string;
   text: string;
   replyTo?: string;
+  headers?: Record<string, string>;
 }
 
 /** Mail to a client (unpinned MAILER binding). Failures are logged, not thrown. */
@@ -3461,8 +3462,8 @@ portal.get('/admin/superagent/inbox', async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT i.id, i.sender_email, i.recipient, i.subject, i.body, i.project_id,
             p.slug AS project_slug, p.name AS project_name,
-            i.is_forwarded, i.triage_json, i.attachments_json, i.status, i.session_id,
-            i.created_at, i.handled_at
+            i.is_forwarded, i.triage_json, i.attachments_json, i.message_id,
+            i.status, i.session_id, i.created_at, i.handled_at, i.replied_at, i.reply_body
        FROM superagent_inbox i
        LEFT JOIN projects p ON p.id = i.project_id
       ${validStatus ? 'WHERE i.status = ?' : ''}
@@ -3490,8 +3491,8 @@ portal.post('/admin/superagent/inbox/:id/claim', async (c) => {
   const item = await c.env.DB.prepare(
     `SELECT i.id, i.sender_email, i.recipient, i.subject, i.body, i.project_id,
             p.slug AS project_slug, p.name AS project_name,
-            i.is_forwarded, i.triage_json, i.attachments_json, i.status, i.session_id,
-            i.created_at, i.handled_at
+            i.is_forwarded, i.triage_json, i.attachments_json, i.message_id,
+            i.status, i.session_id, i.created_at, i.handled_at, i.replied_at, i.reply_body
        FROM superagent_inbox i
        LEFT JOIN projects p ON p.id = i.project_id
       WHERE i.id = ?`,
@@ -3500,6 +3501,43 @@ portal.post('/admin/superagent/inbox/:id/claim', async (c) => {
     .first<Record<string, unknown>>();
   if (!item) return reply(c, { error: 'not_found' }, 404);
   return reply(c, { claimed: Boolean(claimed), item });
+});
+
+portal.post('/admin/superagent/inbox/:id/reply', async (c) => {
+  if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
+  const id = Number(c.req.param('id'));
+  if (!Number.isInteger(id) || id <= 0) return reply(c, { error: 'invalid_id' }, 400);
+  const payload = (await c.req.json().catch(() => ({}))) as { body?: unknown };
+  const text = typeof payload.body === 'string' ? payload.body.trim().slice(0, MAX_BODY_CHARS) : '';
+  if (!text) return reply(c, { error: 'empty_body' }, 400);
+
+  const item = await c.env.DB.prepare(
+    `SELECT id, sender_email, recipient, subject, message_id FROM superagent_inbox WHERE id = ?`,
+  )
+    .bind(id)
+    .first<{ id: number; sender_email: string; recipient: string; subject: string; message_id: string | null }>();
+  if (!item) return reply(c, { error: 'not_found' }, 404);
+  if (!isAdminEmail(c.env, item.sender_email)) return reply(c, { error: 'recipient_not_admin' }, 403);
+
+  const subject = /^\s*re\s*:/i.test(item.subject) ? item.subject : `Re: ${item.subject}`;
+  const replyTo = item.recipient || c.env.PORTAL_FROM_EMAIL || 'portal@ptechsolutions.net';
+  const headers: Record<string, string> | undefined = item.message_id
+    ? { 'In-Reply-To': item.message_id, References: item.message_id }
+    : undefined;
+
+  const sent = await mailClient(c.env, item.sender_email, { subject, text, replyTo, ...(headers ? { headers } : {}) });
+  if (!sent) return reply(c, { error: 'mail_send_failed' }, 502);
+
+  const t = now();
+  await c.env.DB.prepare(
+    `UPDATE superagent_inbox
+        SET replied_at = ?, reply_body = ?, status = 'started', handled_at = COALESCE(handled_at, ?)
+      WHERE id = ?`,
+  )
+    .bind(t, text, t, id)
+    .run();
+
+  return reply(c, { ok: true, id, to: item.sender_email, subject, replied_at: t });
 });
 
 portal.patch('/admin/superagent/inbox/:id', async (c) => {
