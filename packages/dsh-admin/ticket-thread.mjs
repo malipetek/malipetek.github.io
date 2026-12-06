@@ -21,7 +21,8 @@
  * @module @malipetek/dsh-admin/ticket-thread
  */
 import { execFile } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -81,6 +82,18 @@ const exists = async (path) => {
 /** The branch a ticket's work lives on, then the preview, then whatever the remote calls its default. */
 export async function pickBranch(dir, ticketId, git = runGit) {
   const wanted = [`malipetek/ticket-${ticketId}`, 'preview'];
+  // `git clone` already fetched refs/remotes/origin/*; read them locally before falling back to ls-remote.
+  const local = await git(['for-each-ref', '--format=%(refname:short)', 'refs/remotes/origin'], { cwd: dir });
+  if (local.code === 0 && local.stdout.trim() !== '') {
+    const names = new Set(
+      local.stdout
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith('origin/') && line !== 'origin/HEAD')
+        .map((line) => line.slice('origin/'.length)),
+    );
+    if (names.size > 0) return wanted.find((name) => names.has(name)) ?? null;
+  }
   const heads = await git(['ls-remote', '--heads', 'origin'], { cwd: dir });
   const names = new Set(heads.stdout.split('\n').map((line) => line.split('refs/heads/')[1]).filter(Boolean));
   return wanted.find((name) => names.has(name)) ?? null;
@@ -92,6 +105,24 @@ export async function pickBranch(dir, ticketId, git = runGit) {
  */
 export async function threadState(dir, git = runGit) {
   if (!dir || !(await exists(join(dir, '.git')))) return 'none';
+  if (git === runGit) {
+    try {
+      const [cfg, wtCfg] = await Promise.all([
+        readFile(join(dir, '.git', 'config'), 'utf8'),
+        readFile(join(dir, '.git', 'config.worktree'), 'utf8').catch(() => ''),
+      ]);
+      // git config --get core.sparseCheckout checks config.worktree after config (worktree wins).
+      const combined = `${cfg}\n${wtCfg}`;
+      let sparse = false;
+      for (const line of combined.split(/\r?\n/)) {
+        const match = /^\s*sparseCheckout\s*=\s*(\S+)/i.exec(line);
+        if (match) sparse = match[1].toLowerCase() === 'true';
+      }
+      return sparse ? 'history' : 'checkout';
+    } catch {
+      /* fall through to git config (e.g. gitfile worktree) */
+    }
+  }
   const sparse = await git(['config', '--get', 'core.sparseCheckout'], { cwd: dir });
   return sparse.stdout.trim() === 'true' ? 'history' : 'checkout';
 }
@@ -101,11 +132,14 @@ export async function pulledSibling(root, slug, dir, git = runGit) {
   let names = [];
   try { names = await readdir(root); } catch { return null; }
   const prefix = `${slug}-ticket-`;
-  for (const name of names.filter((n) => n.startsWith(prefix) && /^\d+$/.test(n.slice(prefix.length))).sort()) {
-    const candidate = join(root, name);
-    if (candidate !== dir && (await threadState(candidate, git)) === 'checkout') return candidate;
-  }
-  return null;
+  const candidates = names
+    .filter((n) => n.startsWith(prefix) && /^\d+$/.test(n.slice(prefix.length)))
+    .sort()
+    .map((name) => join(root, name))
+    .filter((candidate) => candidate !== dir);
+  const states = await Promise.all(candidates.map((candidate) => threadState(candidate, git)));
+  const index = states.indexOf('checkout');
+  return index === -1 ? null : candidates[index];
 }
 
 /**
@@ -133,18 +167,32 @@ export async function prepareThread({ root = TICKET_THREADS, slug, ticketId, rep
   // whole tree out (file contents fetched as needed). Never borrow the
   // sibling's objects with --reference: a sibling that began history-only
   // lacks file contents, and --dissociate then fails ("cannot repack").
-  const how = sibling ? ['--filter=blob:none'] : ['--filter=blob:none', '--sparse'];
-  const cloned = await git(['clone', ...how, '--quiet', repo, dir], { cwd: root, timeoutMs: 300_000 });
-  if (cloned.code !== 0) {
+  // Stage in a sibling temp dir and move entries into `dir` so an already-open
+  // empty ticket folder keeps its inode and never collides with `git clone`.
+  const how = sibling ? ['--filter=blob:none', '--no-checkout'] : ['--filter=blob:none', '--sparse', '--no-checkout'];
+  const staging = join(root, `.cloning-${slug}-${ticketId}-${randomBytes(4).toString('hex')}`);
+  try {
+    const cloned = await git(['clone', ...how, '--quiet', repo, staging], { cwd: root, timeoutMs: 300_000 });
+    if (cloned.code !== 0) {
+      await mkdir(dir, { recursive: true });
+      return { dir, state: 'none', branch: null, error: (cloned.stderr.trim().split('\n').pop() || 'git clone failed').slice(0, 300) };
+    }
+    const branch = await pickBranch(staging, ticketId, git);
+    if (branch) {
+      await git(['checkout', '--quiet', '-B', branch, `origin/${branch}`], { cwd: staging });
+    } else {
+      await git(['checkout', '--quiet', 'HEAD'], { cwd: staging });
+    }
     await mkdir(dir, { recursive: true });
-    return { dir, state: 'none', branch: null, error: (cloned.stderr.trim().split('\n').pop() || 'git clone failed').slice(0, 300) };
+    for (const entry of await readdir(staging)) {
+      const dest = join(dir, entry);
+      if (await exists(dest)) continue;
+      await rename(join(staging, entry), dest);
+    }
+    return { dir, state: sibling ? 'checkout' : 'history', branch };
+  } finally {
+    await rm(staging, { recursive: true, force: true }).catch(() => undefined);
   }
-  const branch = await pickBranch(dir, ticketId, git);
-  if (branch) {
-    await git(['fetch', '--quiet', 'origin', `${branch}:refs/remotes/origin/${branch}`], { cwd: dir });
-    await git(['checkout', '--quiet', '-B', branch, `origin/${branch}`], { cwd: dir });
-  }
-  return { dir, state: sibling ? 'checkout' : 'history', branch };
 }
 
 /** Turn the history-only clone into a full checkout of its current branch. */

@@ -1733,14 +1733,59 @@ function apply(ctx) {
     }
   }
 
+  let openTicketSeq = 0;
+
+  /**
+   * Find an already-loaded local session for `ticketId` in the session catalog
+   * so switching between opened tickets takes ~15ms with zero network round-trips.
+   */
+  function findLocalTicketSession(ticketId) {
+    const id = Number(ticketId);
+    if (!Number.isSafeInteger(id) || id <= 0) return null;
+    const rows = Object.values(ctx.sessions?.list?.getSnapshot?.()?.byId ?? {});
+    let threadMatch = null;
+    let runMatch = null;
+    for (const row of rows) {
+      if (!row?.id || typeof row.cwd !== 'string') continue;
+      const info = ticketFromCwd(`${row.cwd}${SEP}${row.title ?? ''}`);
+      if (info?.ticketId !== id) continue;
+      if (info.thread) {
+        if (!threadMatch || (row.updatedAt ?? 0) > (threadMatch.updatedAt ?? 0)) threadMatch = row;
+      } else if (!runMatch || (row.updatedAt ?? 0) > (runMatch.updatedAt ?? 0)) {
+        runMatch = row;
+      }
+    }
+    return runMatch ?? threadMatch;
+  }
+
   /**
    * Open a ticket's latest run conversation when it has one; otherwise (or on
    * any failure) open the ticket in Admin. The run fields are the same ones
    * the Tasks tab hands `host.conversation.open`.
    */
   async function openTicketRun(ticket) {
+    const seq = ++openTicketSeq;
+    const ws = workspace;
+    const docks = nativeConversation?.docks;
+    const docked = typeof docks?.set === 'function';
+    // Instant path: switching to a ticket that already has a local session needs no network wait.
+    if (desktop && typeof ws?.openSession === 'function') {
+      const local = findLocalTicketSession(ticket.id);
+      if (local && (docked || !local.blank)) {
+        if (docked) docks.set(local.id, true);
+        if (archivedIds().includes(local.id) && typeof ws.unarchiveSession === 'function') {
+          await ws.unarchiveSession(local.id).catch(() => undefined);
+        }
+        if (seq !== openTicketSeq) return;
+        await ws.openSession(local.id);
+        nativeConversation?.selectView?.(local.id, 'chat');
+        return;
+      }
+    }
+    let detail = null;
     try {
-      const detail = await api('GET', `/admin/tickets/${ticket.id}`);
+      detail = await api('GET', `/admin/tickets/${ticket.id}`);
+      if (seq !== openTicketSeq) return;
       const runs = Array.isArray(detail?.runs) ? detail.runs : [];
       for (let i = runs.length - 1; i >= 0; i -= 1) {
         const run = runs[i];
@@ -1752,7 +1797,9 @@ function apply(ctx) {
     } catch (error) {
       console.warn(`admin: could not open a run for ticket ${ticket.id}:`, error?.message ?? error);
     }
-    if (await openTicketThread(ticket)) return;
+    if (seq !== openTicketSeq) return;
+    if (await openTicketThread(ticket, null, { detail, seq })) return;
+    if (seq !== openTicketSeq) return;
     openTicket({ ticketId: ticket.id });
   }
 
@@ -1763,11 +1810,20 @@ function apply(ctx) {
    * remote's branches; the composer stays locked until the repo is pulled.
    * @returns true when the conversation opened.
    */
-  async function openTicketThread(ticket, onError = null) {
+  async function openTicketThread(ticket, onError = null, { detail = null, seq = openTicketSeq } = {}) {
     const ws = workspace;
     if (!desktop || typeof ws?.openSession !== 'function' || typeof ctx.sessions?.create !== 'function') return false;
     try {
-      const out = await adminOperation({ operation: 'ticket-thread', ticketId: ticket.id });
+      const t = detail?.ticket ?? ticket;
+      const out = await adminOperation({
+        operation: 'ticket-thread',
+        ticketId: ticket.id,
+        fast: true,
+        slug: t?.project_slug ?? undefined,
+        projectId: t?.project_id ?? undefined,
+        title: t?.title_en || t?.title || undefined,
+      });
+      if (seq !== openTicketSeq) return true;
       if (!out?.dir) {
         onError?.(out?.error ? `Could not open the ticket folder: ${out.error}` : 'Could not open the ticket folder.');
         return false;
@@ -1785,7 +1841,8 @@ function apply(ctx) {
       // session docked on the ticket, and "Brief me" asks for a briefing.
       const docks = nativeConversation?.docks;
       const docked = typeof docks?.set === 'function';
-      const sessionId = existing && (docked || !existing.blank) ? existing.id : await startTicketThread({
+      const reused = Boolean(existing && (docked || !existing.blank));
+      const sessionId = reused ? existing.id : await startTicketThread({
         sessions: ctx.sessions,
         sessionId: existing?.id ?? null,
         cwd: out.dir,
@@ -1794,13 +1851,18 @@ function apply(ctx) {
         docked,
         system: ticket.kind === 'system' || Boolean(ticket.proposed),
       });
+      if (seq !== openTicketSeq) return true;
       if (docked) docks.set(sessionId, true);
-      // Group it under its ticket's workspace now, not on the next 30-second pass.
-      await adminOperation({ operation: 'group-now' });
-      if (typeof ctx.sessions?.refresh === 'function') await ctx.sessions.refresh().catch(() => undefined);
       if (archivedIds().includes(sessionId) && typeof ws.unarchiveSession === 'function') await ws.unarchiveSession(sessionId).catch(() => undefined);
       await ws.openSession(sessionId);
       nativeConversation?.selectView?.(sessionId, 'chat');
+      // Group under its ticket's workspace and refresh the sidebar in the background after opening.
+      if (!reused) {
+        void (async () => {
+          await adminOperation({ operation: 'group-now' }).catch(() => undefined);
+          if (typeof ctx.sessions?.refresh === 'function') await ctx.sessions.refresh().catch(() => undefined);
+        })();
+      }
       return true;
     } catch (error) {
       console.warn(`admin: could not open the chat for ticket ${ticket.id}:`, error?.message ?? error);
@@ -3786,8 +3848,14 @@ function apply(ctx) {
       if (!sessionId || !cwd) return;
       const out = await adminOperation({ operation: 'ticket-thread-state', cwd });
       setState(out?.state ?? 'none');
+      if (out?.error) setError(`Could not clone the repository: ${out.error}`);
     }, [sessionId, cwd]);
     useEffect(() => { void refresh(); }, [refresh]);
+    useEffect(() => {
+      if (state !== 'cloning') return undefined;
+      const timer = setInterval(() => void refresh(), 1_500);
+      return () => clearInterval(timer);
+    }, [state, refresh]);
     useEffect(() => {
       const blocks = nativeConversation?.blocks;
       if (!sessionId || typeof blocks?.set !== 'function') return undefined;
@@ -3818,9 +3886,11 @@ function apply(ctx) {
     if (thread.state === 'checkout') return null;
     const who = ticket?.worked_by === 'client_agent' ? 'The client’s own agent works this ticket over the portal. ' : '';
     const bare = thread.state === 'none' || thread.state === 'cloning';
-    const text = bare
-      ? 'The repository is not cloned into this ticket’s folder yet, so Git Graph has nothing to show.'
-      : `${who}Git Graph shows the remote’s history; pull the repo to check out the ticket’s branch and chat with an agent here.`;
+    const text = thread.state === 'cloning'
+      ? 'Cloning the repository into this ticket’s folder in the background…'
+      : bare
+        ? 'The repository is not cloned into this ticket’s folder yet, so Git Graph has nothing to show.'
+        : `${who}Git Graph shows the remote’s history; pull the repo to check out the ticket’s branch and chat with an agent here.`;
     return <div className="pta-dock__row pta-dock__thread">
       <span className="pta-dock__thread-text">{thread.error || text}</span>
       {bare ? (
