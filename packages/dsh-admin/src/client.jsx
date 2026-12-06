@@ -26,6 +26,7 @@ import { ConversationGitGraph } from './conversation-git-graph.mjs';
 import { BoardView, ListView } from '../../admin-ui/src/board.jsx';
 import { ClientsView, FleetView, ProjectsView, SettingsView } from '../../admin-ui/src/fleet.jsx';
 import { SuperagentView } from '../../admin-ui/src/superagent.jsx';
+import { superagentEmailBrief, superagentEmailTitle } from '../../admin-ui/src/superagent-brief.js';
 import { isSettingsKey, openSettings, settingsSection } from '../../admin-ui/src/settings-link.js';
 import { MarketingView } from '../../admin-ui/src/marketing.jsx';
 import { SeoView } from '../../admin-ui/src/seo.jsx';
@@ -504,6 +505,59 @@ function apply(ctx) {
   const api = (method, path, body) => json(`api ${method} ${path}${body === undefined ? '' : ` ${JSON.stringify(body)}`}`);
   // The public portal (and non-desktop Harness clients) keep the legacy meter.
   api.conversationMeter = desktop;
+
+  /* ————— Admin emails routed to the Superagent ————— */
+  if (typeof ctx.sessions?.create === 'function') {
+    const SUPERAGENT_INBOX_MS = 20_000;
+    let drainingInbox = false;
+    const drainSuperagentInbox = async () => {
+      if (drainingInbox) return;
+      drainingInbox = true;
+      try {
+        const res = await api('GET', '/admin/superagent/inbox?status=pending&limit=10');
+        const pending = Array.isArray(res?.items) ? [...res.items].reverse() : [];
+        if (pending.length === 0) return;
+        const cwd = await json('superagent-cwd').then((value) => value?.cwd ?? null).catch(() => null);
+        for (const item of pending) {
+          const claimed = await api('POST', `/admin/superagent/inbox/${item.id}/claim`).catch(() => null);
+          if (!claimed?.claimed) continue;
+          const target = claimed.item ?? item;
+          try {
+            const sessionId = await startSuperagent({
+              sessions: ctx.sessions,
+              brief: superagentEmailBrief(target),
+              title: superagentEmailTitle(target),
+              preset: SUPERAGENT_PRESET,
+              cwd,
+              remember: (id) => {
+                try { globalThis.localStorage?.setItem(SUPERAGENT_SESSION, String(id)); } catch { /* ignore */ }
+              },
+            });
+            await api('PATCH', `/admin/superagent/inbox/${item.id}`, { sessionId }).catch(() => {});
+            window.dispatchEvent(new CustomEvent('admin:changed', { detail: { kind: 'superagent.email', inboxId: item.id, sessionId } }));
+          } catch {
+            // Put it back to pending so a transient session-creation error retries on the next poll.
+            await api('PATCH', `/admin/superagent/inbox/${item.id}`, { status: 'pending' }).catch(() => {});
+          }
+        }
+      } catch {
+        // Signed out, non-super-admin, offline, or Worker not yet migrated.
+      } finally {
+        drainingInbox = false;
+      }
+    };
+    const kickoff = setTimeout(() => void drainSuperagentInbox(), 2_500);
+    const interval = setInterval(() => {
+      if (pageVisible()) void drainSuperagentInbox();
+    }, SUPERAGENT_INBOX_MS);
+    const onFocus = () => { void drainSuperagentInbox(); };
+    window.addEventListener('focus', onFocus);
+    ctx.effect(() => () => {
+      clearTimeout(kickoff);
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    });
+  }
 
   /* ————— Ticket runs in the session list ————— */
 

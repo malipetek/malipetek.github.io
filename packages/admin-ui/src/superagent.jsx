@@ -6,9 +6,9 @@
  * conversation itself is a Harness session: starting one hands the brief to the
  * main view, where every tool call and approval card already lives.
  */
-import { useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ago, needsYou } from './format.js';
-import { superagentBrief, superagentTitle } from './superagent-brief.js';
+import { superagentBrief, superagentEmailBrief, superagentEmailTitle, superagentTitle } from './superagent-brief.js';
 import { useAdmin } from './store.js';
 import { Button, Dot, Empty, Icon, UiStyles } from './ui/index.js';
 
@@ -51,17 +51,76 @@ function briefingOf(data) {
 }
 
 export function SuperagentView() {
-  const { data, host, open } = useAdmin();
+  const { api, data, host, open } = useAdmin();
   const [scope, setScope] = useState('all');
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [started, setStarted] = useState(null);
+  const [inbox, setInbox] = useState([]);
+  const [inboxBusyId, setInboxBusyId] = useState(null);
   const composer = useRef(null);
   const superagent = host?.superagent ?? null;
   const available = Boolean(superagent?.start);
   const last = superagent?.last?.() ?? null;
   const briefing = useMemo(() => (data.loaded ? briefingOf(data) : null), [data]);
+
+  const loadInbox = useCallback(async () => {
+    try {
+      const res = await api('GET', '/admin/superagent/inbox?limit=15');
+      setInbox(Array.isArray(res?.items) ? res.items.filter((row) => row.status !== 'dismissed') : []);
+    } catch {
+      /* non-super-admin or older Worker */
+    }
+  }, [api]);
+
+  useEffect(() => {
+    void loadInbox();
+    const onChanged = () => { void loadInbox(); };
+    window.addEventListener('admin:changed', onChanged);
+    return () => window.removeEventListener('admin:changed', onChanged);
+  }, [loadInbox]);
+
+  const runInboxItem = async (row) => {
+    if (!available || inboxBusyId !== null) return;
+    setInboxBusyId(row.id);
+    setError(null);
+    try {
+      const claimed = await api('POST', `/admin/superagent/inbox/${row.id}/claim`);
+      const target = claimed?.item ?? row;
+      if (claimed?.claimed === false && target.session_id) {
+        superagent.open(target.session_id);
+        await loadInbox();
+        return;
+      }
+      const sessionId = await superagent.start({
+        brief: superagentEmailBrief(target),
+        title: superagentEmailTitle(target),
+      });
+      await api('PATCH', `/admin/superagent/inbox/${row.id}`, { sessionId });
+      setStarted(sessionId);
+      await loadInbox();
+    } catch (e) {
+      await api('PATCH', `/admin/superagent/inbox/${row.id}`, { status: 'pending' }).catch(() => {});
+      setError(e?.message ?? 'Could not start the emailed request.');
+    } finally {
+      setInboxBusyId(null);
+    }
+  };
+
+  const dismissInboxItem = async (row) => {
+    if (inboxBusyId !== null) return;
+    setInboxBusyId(row.id);
+    setError(null);
+    try {
+      await api('PATCH', `/admin/superagent/inbox/${row.id}`, { status: 'dismissed' });
+      await loadInbox();
+    } catch (e) {
+      setError(e?.message ?? 'Could not dismiss the email.');
+    } finally {
+      setInboxBusyId(null);
+    }
+  };
   const recent = useMemo(() => {
     try { return superagent?.recent?.() ?? []; } catch { return []; }
   }, [superagent, started]);
@@ -147,6 +206,53 @@ export function SuperagentView() {
               )}
             </div>
           </article>
+
+          {inbox.length > 0 ? (
+            <article className="aw-sa__turn">
+              <span className="aw-sa__avatar"><Icon name="inbox" size={14} /></span>
+              <div className="aw-sa__body">
+                <span className="aw-sa__who">Emailed to Superagent</span>
+                <ul className="aw-sa__recent">
+                  {inbox.map((row) => {
+                    const isPending = row.status === 'pending';
+                    const canOpen = Boolean(row.session_id && superagent?.open);
+                    return (
+                      <li key={row.id} className="aw-sa__inbox-item">
+                        <button
+                          type="button"
+                          className="aw-sa__recent-row"
+                          disabled={!canOpen && !(isPending && available)}
+                          onClick={() => {
+                            if (canOpen) superagent.open(row.session_id);
+                            else if (isPending && available) void runInboxItem(row);
+                          }}
+                        >
+                          <span className="aw-sa__recent-title">
+                            <Dot state={isPending ? 'warn' : 'ok'} />{' '}
+                            {row.subject}
+                            {row.project_name ? ` · ${row.project_name}` : ''}
+                          </span>
+                          <span className="aw-muted">
+                            {row.sender_email} · {ago(row.created_at)} ago
+                          </span>
+                        </button>
+                        {isPending && available ? (
+                          <Button size="sm" disabled={inboxBusyId === row.id} onClick={() => void runInboxItem(row)}>
+                            {inboxBusyId === row.id ? 'Starting…' : 'Run'}
+                          </Button>
+                        ) : null}
+                        {isPending ? (
+                          <Button size="sm" disabled={inboxBusyId === row.id} onClick={() => void dismissInboxItem(row)}>
+                            Dismiss
+                          </Button>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            </article>
+          ) : null}
 
           {recent.length > 0 ? (
             <article className="aw-sa__turn">

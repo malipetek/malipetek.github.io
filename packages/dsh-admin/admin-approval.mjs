@@ -19,6 +19,7 @@ export const WRITE_ACTIONS = {
   admin_project_local: ['configure', 'clone'],
   admin_project_operations: ['project.update', 'mentions.send', 'work.draft', 'work.queue'],
   admin_fleet: ['file_task', 'route', 'cancel', 'drain', 'undrain', 'node_control', 'factory_breaker_reset', 'factory_node_token_mint', 'factory_node_token_revoke', 'factory_vault_rewrap'],
+  admin_superagent_inbox: ['claim', 'update'],
 };
 
 const text = (value) => (typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined);
@@ -98,6 +99,10 @@ function describe(tool, action, args) {
       return `Revoke token ${text(args.tokenId) ?? ''} on node ${text(args.nodeId) ?? ''}?`;
     case 'admin_fleet factory_vault_rewrap':
       return 'Rewrap legacy vault secrets onto the current key ring?';
+    case 'admin_superagent_inbox claim':
+      return `Claim emailed superagent request ${ref('', args.id)}?`;
+    case 'admin_superagent_inbox update':
+      return `Update emailed superagent request ${ref('', args.id)} (${text(args.status) ?? 'session'})?`;
     default:
       return undefined;
   }

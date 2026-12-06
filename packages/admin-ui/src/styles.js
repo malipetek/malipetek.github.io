@@ -412,6 +412,8 @@ button.aw-file:hover { background: var(--aw-hover); }
 .aw-sa__line:hover > svg, .aw-sa__line:focus-visible > svg { opacity: 1; }
 .aw-sa__actions { display: flex; gap: var(--aw-space-2); padding-top: var(--aw-space-1); }
 .aw-sa__recent { display: flex; flex-direction: column; list-style: none; margin: 0; padding: 0; }
+.aw-sa__inbox-item { display: flex; align-items: center; gap: var(--aw-space-2); }
+.aw-sa__inbox-item > .aw-sa__recent-row { flex: 1; min-width: 0; }
 .aw-sa__recent-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--aw-space-4); width: 100%; margin: 0 calc(-1 * var(--aw-space-2)); padding: var(--aw-space-2); border: 0; border-radius: var(--aw-radius-lg); background: none; color: var(--aw-ink); font: inherit; font-size: var(--aw-type-md); cursor: pointer; text-align: left; }
 .aw-sa__recent-row:hover { background: var(--aw-hover); }
 .aw-sa__recent-row > .aw-muted, .aw-sa__live { flex: none; font-size: var(--aw-type-sm); }

@@ -44,3 +44,38 @@ export function shorten(ask, max = 48) {
   const space = cut.lastIndexOf(' ');
   return `${(space > max * 0.6 ? cut.slice(0, space) : cut).trimEnd()}…`;
 }
+
+/** Build the first prompt for an inbound admin email routed to the Superagent. */
+export function superagentEmailBrief(item) {
+  const scope = item?.project_id ? `p:${item.project_id}` : 'all';
+  const label = item?.project_name || item?.project_slug || '';
+  let attachments = [];
+  if (typeof item?.attachments_json === 'string' && item.attachments_json) {
+    try { attachments = JSON.parse(item.attachments_json); } catch { attachments = []; }
+  } else if (Array.isArray(item?.attachments)) {
+    attachments = item.attachments;
+  }
+  const attLine = attachments.length
+    ? `\nAttachments: ${attachments.map((a) => a?.name).filter(Boolean).join(', ')}`
+    : '';
+  const fwdLine = item?.is_forwarded ? '\nForwarded: yes' : '';
+  const text = [
+    `Inbound admin email (inbox #${item?.id ?? '?'})`,
+    `From: ${item?.sender_email ?? 'unknown'}`,
+    `To: ${item?.recipient ?? 'portal@ptechsolutions.net'}`,
+    `Subject: ${item?.subject ?? '(no subject)'}${fwdLine}${attLine}`,
+    '',
+    String(item?.body ?? '').trim() || '(empty body)',
+    '',
+    'Read this email and handle what the admin is asking for using your admin tools. Read freely; wait for approval before any write.',
+  ].join('\n');
+  return superagentBrief({ scope, label, text });
+}
+
+/** Build the Harness conversation title for an emailed Superagent item. */
+export function superagentEmailTitle(item) {
+  const scope = item?.project_id ? `p:${item.project_id}` : 'all';
+  const label = item?.project_name || item?.project_slug || '';
+  const ask = String(item?.subject || '').trim() || String(item?.body || '').trim() || 'Admin email';
+  return superagentTitle({ scope, label, ask: `Email: ${ask}` });
+}

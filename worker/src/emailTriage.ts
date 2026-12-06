@@ -79,6 +79,7 @@ export interface CatchAllTriageInput {
   envelopeFrom: string;
   headerFrom: string;
   verified: boolean;
+  isAdminSender?: boolean;
   subject: string;
   body: string;
   isForwarded: boolean;
@@ -99,7 +100,7 @@ export interface EmailTriageVerdict {
   model: string;
 }
 
-export type CatchAllChannel = 'ticket' | 'marketing' | 'forward_ops' | 'forward_general' | 'drop_spam';
+export type CatchAllChannel = 'superagent' | 'ticket' | 'marketing' | 'forward_ops' | 'forward_general' | 'drop_spam';
 
 export interface CatchAllDecision {
   channel: CatchAllChannel;
@@ -201,6 +202,15 @@ export function preTriageCatchAll(input: CatchAllTriageInput): CatchAllDecision 
 
 /** Safe fallback when Workers AI is unbound or inference errors/times out. */
 export function fallbackCatchAllRoute(input: CatchAllTriageInput, env: Env, reason: string, error?: string): CatchAllDecision {
+  if (input.verified && input.isAdminSender) {
+    return {
+      channel: 'superagent',
+      projectId: null,
+      reason: `${reason}:admin_superagent`,
+      mode: 'fallback',
+      error,
+    };
+  }
   const local = input.recipientLocal.trim().toLowerCase();
   if (OPS_LOCAL_PARTS.has(local)) {
     return {
@@ -233,14 +243,23 @@ function innerModelSelector(modelId: string): string | undefined {
 
 /** Build the Workers AI System One input payload for one catch-all email. */
 export function buildDecisionModelInput(input: CatchAllTriageInput, modelId = DEFAULT_EMAIL_TRIAGE_MODEL) {
-  const projects = input.verified && input.user ? input.candidateProjects.slice(0, MAX_CANDIDATE_PROJECTS) : [];
+  const projects =
+    input.verified && (input.user || input.isAdminSender)
+      ? input.candidateProjects.slice(0, MAX_CANDIDATE_PROJECTS)
+      : [];
   const includeProjectMatch = projects.length >= 2;
 
   const state: Record<string, string | boolean> = {
     recipient_local: printable(input.recipientLocal, 80),
     sender_email: printable(input.headerFrom || input.envelopeFrom, 160),
     sender_verified: input.verified,
-    sender_role: input.user ? input.user.role : input.isMarketingContact ? 'marketing_contact' : 'unknown',
+    sender_role: input.isAdminSender
+      ? 'admin'
+      : input.user
+        ? input.user.role
+        : input.isMarketingContact
+          ? 'marketing_contact'
+          : 'unknown',
     is_forwarded: input.isForwarded,
     has_attachments: input.attachmentNames.length > 0,
     subject: printable(input.subject, 300),
@@ -366,22 +385,38 @@ export function decideCatchAllRoute(
   const hasContent = input.body.trim().length > 0 || input.attachmentNames.length > 0;
   const canCreateTicket = input.verified && input.user !== null && hasContent;
 
-  // 1. Portal ticket: verified registered client/admin asking for project work.
+  const matchedProjectId = (() => {
+    if (
+      verdict.mentionsProject !== null &&
+      verdict.mentionsProject >= THRESHOLDS.yes &&
+      verdict.projectSlug
+    ) {
+      return input.candidateProjects.find((p) => p.slug === verdict.projectSlug)?.id ?? null;
+    }
+    return null;
+  })();
+
+  // 0. Verified admin emails on catch-all land directly on the Superagent,
+  //    enriched with Clef's matched project and triage scores.
+  if (input.verified && input.isAdminSender) {
+    return {
+      channel: 'superagent',
+      projectId: matchedProjectId,
+      reason: matchedProjectId ? 'admin_email_superagent_matched_project' : 'admin_email_superagent',
+      mode: 'workers_ai',
+      verdict,
+    };
+  }
+
+  // 1. Portal ticket: verified registered client asking for project work.
   const isPortalWork =
     verdict.workRequest >= THRESHOLDS.yes ||
     (local === 'portal' && verdict.workRequest >= THRESHOLDS.portalWorkYes && verdict.unsolicitedSpam < THRESHOLDS.no);
 
   if (canCreateTicket && isPortalWork && verdict.unsolicitedSpam < THRESHOLDS.yes) {
-    let projectId: string | null = null;
-    if (input.candidateProjects.length === 1 && input.user!.role === 'client') {
+    let projectId: string | null = matchedProjectId;
+    if (!projectId && input.candidateProjects.length === 1 && input.user!.role === 'client') {
       projectId = input.candidateProjects[0].id;
-    } else if (
-      verdict.mentionsProject !== null &&
-      verdict.mentionsProject >= THRESHOLDS.yes &&
-      verdict.projectSlug
-    ) {
-      const matched = input.candidateProjects.find((p) => p.slug === verdict.projectSlug);
-      if (matched) projectId = matched.id;
     }
     return {
       channel: 'ticket',

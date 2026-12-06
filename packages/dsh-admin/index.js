@@ -3002,6 +3002,48 @@ export function apply(ctx) {
     },
   }), 'admin: project operations tool');
 
+  ctx.effect(() => ctx.tools.register({
+    name: 'admin_superagent_inbox',
+    description: 'Read or manage inbound admin emails routed to the Superagent. Action "list" returns recent emailed requests; "claim" atomically starts handling one; "update" records its sessionId or marks it dismissed/pending.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['action'],
+      properties: {
+        action: { type: 'string', enum: ['list', 'claim', 'update'] },
+        id: { type: 'integer', minimum: 1, description: 'Inbox item ID (for claim and update).' },
+        status: { type: 'string', enum: ['pending', 'started', 'dismissed'], description: 'Filter for list, or new status for update.' },
+        sessionId: { type: 'string', description: 'Harness session ID to record on update.' },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+      },
+    },
+    output: { schema: { type: 'object', additionalProperties: false, required: ['message'], properties: { message: { type: 'string' } } }, render: (_args, value) => [{ type: 'text', text: value.message }] },
+    async execute({ action, id, status, sessionId, limit }) {
+      const config = await loadConfig();
+      if (action === 'list') {
+        const qs = new URLSearchParams();
+        if (status) qs.set('status', status);
+        if (limit) qs.set('limit', String(limit));
+        const suffix = qs.toString() ? `?${qs.toString()}` : '';
+        const result = await request(config, `/admin/superagent/inbox${suffix}`);
+        return { message: JSON.stringify(result) };
+      }
+      if (!Number.isInteger(id) || id <= 0) throw new Error('id is required.');
+      if (action === 'claim') {
+        const result = await request(config, `/admin/superagent/inbox/${id}/claim`, { method: 'POST' });
+        return { message: JSON.stringify(result) };
+      }
+      if (action === 'update') {
+        const body = {};
+        if (status !== undefined) body.status = status;
+        if (sessionId !== undefined) body.sessionId = sessionId;
+        const result = await request(config, `/admin/superagent/inbox/${id}`, { method: 'PATCH', body });
+        return { message: JSON.stringify(result) };
+      }
+      throw new Error(`Unknown action: ${action}`);
+    },
+  }), 'admin: superagent inbox tool');
+
   ctx.effect(() => {
     let dispose = null;
     try {

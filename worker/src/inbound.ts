@@ -231,13 +231,14 @@ async function createInboundTicket(
   return ticket.id;
 }
 
-async function candidateProjectsForUser(env: Env, user: TriageUser): Promise<TriageProject[]> {
-  if (user.role === 'admin') {
+async function candidateProjectsForUser(env: Env, user: TriageUser | null, isAdminSender: boolean): Promise<TriageProject[]> {
+  if (isAdminSender || user?.role === 'admin') {
     const { results } = await env.DB.prepare(
       `SELECT id, slug, name, repo, brief FROM projects ORDER BY created_at DESC LIMIT 12`,
     ).all<TriageProject>();
     return results ?? [];
   }
+  if (!user) return [];
   const { results } = await env.DB.prepare(
     `SELECT p.id, p.slug, p.name, p.repo, p.brief
        FROM projects p
@@ -416,6 +417,7 @@ export async function handleInbound(message: ForwardableEmailMessage, env: Env):
   const { subject, fullBody, isForwarded, headers, headerFrom, files } = await readBody(message);
   const senderVerdict = verifySender(headers, headerFrom);
   const senderAddress = headerFrom || from;
+  const isAdminSender = senderVerdict.ok && Boolean(headerFrom) && isAdminEmail(env, headerFrom);
 
   let user: TriageUser | null = null;
   let isMarketingContact = false;
@@ -428,8 +430,8 @@ export async function handleInbound(message: ForwardableEmailMessage, env: Env):
     ]);
     user = userRow ?? null;
     isMarketingContact = Boolean(contactRow);
-    if (user) {
-      candidateProjects = await candidateProjectsForUser(env, user);
+    if (user || isAdminSender) {
+      candidateProjects = await candidateProjectsForUser(env, user, isAdminSender);
     }
   }
 
@@ -438,6 +440,7 @@ export async function handleInbound(message: ForwardableEmailMessage, env: Env):
     envelopeFrom: from,
     headerFrom,
     verified: senderVerdict.ok,
+    isAdminSender,
     subject,
     body: fullBody,
     isForwarded,
@@ -454,7 +457,7 @@ export async function handleInbound(message: ForwardableEmailMessage, env: Env):
       from,
       headerFrom,
       verified: senderVerdict.ok,
-      senderRole: user?.role ?? (isMarketingContact ? 'marketing_contact' : 'unknown'),
+      senderRole: isAdminSender ? 'admin' : user?.role ?? (isMarketingContact ? 'marketing_contact' : 'unknown'),
       mode: decision.mode,
       channel: decision.channel,
       target: decision.target ?? null,
@@ -465,6 +468,44 @@ export async function handleInbound(message: ForwardableEmailMessage, env: Env):
   );
 
   switch (decision.channel) {
+    case 'superagent': {
+      if (!isAdminSender) {
+        await message.forward(env.OPS_FORWARD_EMAIL || 'malipetek@gmail.com');
+        return;
+      }
+      const t = now();
+      const attachmentsMeta = files.map((f) => ({ name: f.name, bytes: f.data.byteLength }));
+      const row = await env.DB.prepare(
+        `INSERT INTO superagent_inbox
+           (sender_email, recipient, subject, body, project_id, is_forwarded, triage_json, attachments_json, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+         RETURNING id`,
+      )
+        .bind(
+          headerFrom,
+          to,
+          (subject || '(no subject)').slice(0, 300),
+          fullBody || '(empty body)',
+          decision.projectId ?? null,
+          isForwarded ? 1 : 0,
+          decision.verdict ? JSON.stringify(decision.verdict) : null,
+          attachmentsMeta.length ? JSON.stringify(attachmentsMeta) : null,
+          t,
+        )
+        .first<{ id: number }>();
+      console.log(
+        'inbound_superagent',
+        JSON.stringify({
+          inboxId: row?.id ?? null,
+          to,
+          from: headerFrom,
+          projectId: decision.projectId ?? null,
+          chars: fullBody.length,
+          attachments: attachmentsMeta.length,
+        }),
+      );
+      return;
+    }
     case 'ticket': {
       if (!user) {
         // Defense in depth: never create a ticket without a verified portal user.

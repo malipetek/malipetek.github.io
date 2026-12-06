@@ -3432,7 +3432,8 @@ portal.patch('/portal/tickets/:id/budget', async (c) => {
  * sidebar polls it for the Admin entry's count.
  */
 portal.get('/admin/attention', async (c) => {
-  const scope = projectScope(c.get('user'));
+  const user = c.get('user');
+  const scope = projectScope(user);
   const row = await c.env.DB.prepare(
     `SELECT
        (SELECT count(*) FROM tickets t WHERE t.status = 'new' AND ${scope.sql}) AS approve,
@@ -3440,7 +3441,96 @@ portal.get('/admin/attention', async (c) => {
        (SELECT count(*) FROM tickets t WHERE t.client_waiting_since IS NOT NULL AND t.status NOT IN ('new', 'done', 'declined') AND ${scope.sql}) AS waiting,
        (SELECT count(*) FROM ticket_runs r JOIN tickets t ON t.id=r.ticket_id WHERE r.status = 'running' AND ${scope.sql}) AS running`,
   ).bind(...scope.bindings, ...scope.bindings, ...scope.bindings, ...scope.bindings).first<{ approve: number; review: number; waiting: number; running: number }>();
-  return reply(c, row ?? { approve: 0, review: 0, waiting: 0, running: 0 });
+  let superagentInbox = 0;
+  if (isSuperAdmin(user)) {
+    const sa = await c.env.DB.prepare(`SELECT count(*) AS n FROM superagent_inbox WHERE status = 'pending'`)
+      .first<{ n: number }>()
+      .catch(() => null);
+    superagentInbox = sa?.n ?? 0;
+  }
+  return reply(c, { ...(row ?? { approve: 0, review: 0, waiting: 0, running: 0 }), superagentInbox });
+});
+
+/* ————— Superagent email inbox (verified admin catch-all mail) ————— */
+
+portal.get('/admin/superagent/inbox', async (c) => {
+  if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
+  const status = c.req.query('status');
+  const validStatus = status === 'pending' || status === 'started' || status === 'dismissed' ? status : null;
+  const limit = Math.min(50, Math.max(1, Number(c.req.query('limit') ?? 30) || 30));
+  const { results } = await c.env.DB.prepare(
+    `SELECT i.id, i.sender_email, i.recipient, i.subject, i.body, i.project_id,
+            p.slug AS project_slug, p.name AS project_name,
+            i.is_forwarded, i.triage_json, i.attachments_json, i.status, i.session_id,
+            i.created_at, i.handled_at
+       FROM superagent_inbox i
+       LEFT JOIN projects p ON p.id = i.project_id
+      ${validStatus ? 'WHERE i.status = ?' : ''}
+      ORDER BY (i.status = 'pending') DESC, i.created_at DESC
+      LIMIT ?`,
+  )
+    .bind(...(validStatus ? [validStatus] : []), limit)
+    .all<Record<string, unknown>>();
+  return reply(c, { items: results ?? [] });
+});
+
+portal.post('/admin/superagent/inbox/:id/claim', async (c) => {
+  if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
+  const id = Number(c.req.param('id'));
+  if (!Number.isInteger(id) || id <= 0) return reply(c, { error: 'invalid_id' }, 400);
+  const t = now();
+  const claimed = await c.env.DB.prepare(
+    `UPDATE superagent_inbox
+        SET status = 'started', handled_at = ?
+      WHERE id = ? AND status = 'pending'
+      RETURNING id`,
+  )
+    .bind(t, id)
+    .first<{ id: number }>();
+  const item = await c.env.DB.prepare(
+    `SELECT i.id, i.sender_email, i.recipient, i.subject, i.body, i.project_id,
+            p.slug AS project_slug, p.name AS project_name,
+            i.is_forwarded, i.triage_json, i.attachments_json, i.status, i.session_id,
+            i.created_at, i.handled_at
+       FROM superagent_inbox i
+       LEFT JOIN projects p ON p.id = i.project_id
+      WHERE i.id = ?`,
+  )
+    .bind(id)
+    .first<Record<string, unknown>>();
+  if (!item) return reply(c, { error: 'not_found' }, 404);
+  return reply(c, { claimed: Boolean(claimed), item });
+});
+
+portal.patch('/admin/superagent/inbox/:id', async (c) => {
+  if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
+  const id = Number(c.req.param('id'));
+  if (!Number.isInteger(id) || id <= 0) return reply(c, { error: 'invalid_id' }, 400);
+  const body = (await c.req.json().catch(() => ({}))) as { status?: unknown; sessionId?: unknown };
+  const sets: string[] = [];
+  const binds: unknown[] = [];
+  if (body.status !== undefined) {
+    if (body.status !== 'pending' && body.status !== 'started' && body.status !== 'dismissed') {
+      return reply(c, { error: 'invalid_status' }, 400);
+    }
+    sets.push('status = ?');
+    binds.push(body.status);
+    sets.push('handled_at = ?');
+    binds.push(body.status === 'pending' ? null : now());
+  }
+  if (body.sessionId !== undefined) {
+    const sid = body.sessionId === null ? null : String(body.sessionId).trim().slice(0, 160) || null;
+    sets.push('session_id = ?');
+    binds.push(sid);
+  }
+  if (!sets.length) return reply(c, { error: 'nothing_to_update' }, 400);
+  const updated = await c.env.DB.prepare(
+    `UPDATE superagent_inbox SET ${sets.join(', ')} WHERE id = ? RETURNING id, status, session_id, handled_at`,
+  )
+    .bind(...binds, id)
+    .first<Record<string, unknown>>();
+  if (!updated) return reply(c, { error: 'not_found' }, 404);
+  return reply(c, { item: updated });
 });
 
 portal.get('/admin/tickets', async (c) => {
