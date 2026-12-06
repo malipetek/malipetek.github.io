@@ -76,6 +76,9 @@
     "REPLY_ADDRESS": "reply@ptechsolutions.net",
     // Outreach mail: cold and warm email, and the inbox replies land in.
     "MARKETING_FROM_EMAIL": "hello@ptechsolutions.net",
+    // Catch-all Email Routing destinations (verified Cloudflare Email Routing addresses).
+    "OPS_FORWARD_EMAIL": "malipetek@gmail.com",
+    "CATCHALL_FORWARD_EMAIL": "mapetek@gmail.com",
     // Amazon SES, when the desk's sender is set to it (keys are secrets).
     "AWS_SES_REGION": "us-east-1",
     // B7 lockdown: all active fleet nodes (macbook, g500) run on per-node ntk_ tokens.

@@ -132,6 +132,16 @@ export interface Env {
   DEV_RETURN_LINK?: string;
   /** Secret. DeepSeek API key: the ticket translation bridge (src/translate.ts). */
   DEEPSEEK_API_KEY?: string;
+  /** Secret. TypeSafe API key for Jev System One catch-all email routing (src/emailTriage.ts). */
+  TYPESAFE_API_KEY?: string;
+  /** Var, optional. TypeSafe System One model id (default jev-latest). */
+  TYPESAFE_MODEL?: string;
+  /** Var, tests only: base URL for TypeSafe System One calls. */
+  TYPESAFE_API_BASE?: string;
+  /** Var, optional. Verified Email Routing destination for technical/ops catch-all mail (defaults to ADMIN_EMAIL). */
+  OPS_FORWARD_EMAIL?: string;
+  /** Var, optional. Verified Email Routing destination for general catch-all fallback (defaults to mapetek@gmail.com). */
+  CATCHALL_FORWARD_EMAIL?: string;
   /**
    * Secret. DataForSEO API key — base64 of `login:password`, sent as
    * `Authorization: Basic <key>` by the SEO desk's Google rank check

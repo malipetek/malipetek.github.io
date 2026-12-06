@@ -1,0 +1,487 @@
+/*
+ * Catch-all email decision model (TypeSafe System One / Jev).
+ *
+ * All question wording, criteria, thresholds and the deterministic routing
+ * truth table live in this one module so routing behavior is auditable in a
+ * single place.
+ *
+ * Design:
+ *   - Judgments from Jev, decisions in code. Jev answers atomic, concrete
+ *     questions about the inbound email in one parallel System One request.
+ *   - Deterministic code maps calibrated probabilities + sender verification
+ *     state into one of five channels:
+ *       1. ticket          — verified portal client/admin asking for project work
+ *       2. marketing       — outreach reply, opt-out, or DMARC report
+ *       3. forward_ops     — technical/ops/billing/hosting or unverified work request → Ali
+ *       4. forward_general — general business mail or ambiguous cases → Akif catch-all
+ *       5. drop_spam       — strictly high-confidence unsolicited junk from unknown senders
+ *   - Fail-safe: a missing TYPESAFE_API_KEY or any API/network error NEVER drops
+ *     or bounces mail — it falls back deterministically to forwarding.
+ */
+import { isAutomatedReport } from './marketing.ts';
+import { primaryAdminEmail, type Env } from './shared.ts';
+
+export const DEFAULT_TYPESAFE_API_BASE = 'https://api.typesafe.ai';
+export const DEFAULT_TYPESAFE_MODEL = 'jev-latest';
+export const DEFAULT_CATCHALL_FORWARD_EMAIL = 'mapetek@gmail.com';
+const TRIAGE_TIMEOUT_MS = 12_000;
+const MAX_CANDIDATE_PROJECTS = 12;
+
+export const THRESHOLDS = {
+  yes: 0.7,
+  portalWorkYes: 0.5,
+  no: 0.3,
+  spamDrop: 0.9,
+  spamActionMax: 0.2,
+} as const;
+
+/** Local parts that belong to technical/ops even when Jev is unavailable. */
+export const OPS_LOCAL_PARTS = new Set([
+  'ops',
+  'admin',
+  'dev',
+  'tech',
+  'security',
+  'billing',
+  'support',
+  'portal',
+  'github',
+  'cloudflare',
+  'postmaster',
+  'hostmaster',
+  'abuse',
+  'alerts',
+  'noreply',
+  'no-reply',
+  'intercom',
+]);
+
+export interface TriageProject {
+  id: string;
+  slug: string;
+  name: string;
+  repo: string | null;
+  brief: string | null;
+}
+
+export interface TriageUser {
+  id: string;
+  email: string;
+  locale: string;
+  role: string;
+}
+
+export interface CatchAllTriageInput {
+  recipientLocal: string;
+  envelopeFrom: string;
+  headerFrom: string;
+  verified: boolean;
+  subject: string;
+  body: string;
+  isForwarded: boolean;
+  attachmentNames: string[];
+  user: TriageUser | null;
+  isMarketingContact: boolean;
+  candidateProjects: TriageProject[];
+}
+
+export interface EmailTriageVerdict {
+  workRequest: number;
+  outreachReply: number;
+  technicalOrOps: number;
+  unsolicitedSpam: number;
+  mentionsProject: number | null;
+  projectSlug: string | null;
+  projectConfidence: number | null;
+  model: string;
+}
+
+export type CatchAllChannel = 'ticket' | 'marketing' | 'forward_ops' | 'forward_general' | 'drop_spam';
+
+export interface CatchAllDecision {
+  channel: CatchAllChannel;
+  target?: string;
+  projectId?: string | null;
+  reason: string;
+  mode: 'deterministic' | 'jev' | 'fallback';
+  verdict?: EmailTriageVerdict;
+  error?: string;
+}
+
+const BASE_QUESTIONS = {
+  work_request: {
+    type: 'noul',
+    instructions:
+      'Does this email ask for work, a bug fix, a change, a feature, support, or action on a client website, app, or software project (including when a team member forwards a client request)?',
+    criteria: {
+      true: 'Describes a task, bug, site edit, design tweak, deployment issue, or client request that should be tracked as a project work ticket, or forwards a client message asking for work',
+      false:
+        'General business correspondence, sales or marketing outreach, a routine billing receipt/invoice, an account verification code, a newsletter, spam, or personal conversation with no project work task',
+    },
+  },
+  outreach_reply: {
+    type: 'noul',
+    instructions:
+      'Is this email a reply to cold outreach or a marketing email, a prospective lead responding to an outreach campaign, or a request to unsubscribe or opt out from outreach?',
+    criteria: {
+      true: 'Replies to cold outreach or a marketing pitch, asks to be removed/unsubscribed/opted out, or responds to sales outreach about building or improving their website',
+      false:
+        'An existing client support or project request, internal team message, vendor or SaaS notification, billing receipt, or unrelated business mail',
+    },
+  },
+  technical_or_ops: {
+    type: 'noul',
+    instructions:
+      'Is this email technical, engineering, infrastructure, hosting, domain/DNS, GitHub, Cloudflare, developer-account, portal, security, or software billing/ops mail meant for the lead engineer?',
+    criteria: {
+      true: 'Hosting, DNS, SSL, Cloudflare, GitHub, Apple Developer, Google Play, Stripe or SaaS developer billing/invoices, security alerts, server or Worker alerts, bug reports, or technical vendor notices',
+      false:
+        'General business inquiries, partnerships, non-technical administrative mail, or general correspondence for the business side',
+    },
+  },
+  unsolicited_spam: {
+    type: 'noul',
+    instructions:
+      'Is this email clearly unsolicited spam, phishing, mass promotional junk, or a scam with no legitimate business or account relationship?',
+    criteria: {
+      true: 'Obvious unsolicited spam blast, SEO or backlink solicitation spam, phishing attempt, crypto/gambling promo, or mass marketing junk',
+      false:
+        'A real human inquiry, client or partner email, transactional receipt, invoice, verification code, security alert, or reply from a contacted prospect',
+    },
+  },
+} as const;
+
+/** Sanitize strings for TypeSafe System One JSON payloads: no control chars, no lone surrogates. */
+export function printable(value: unknown, maxLen?: number): string {
+  const raw = String(value ?? '');
+  const wellFormed = typeof (raw as string & { toWellFormed?: () => string }).toWellFormed === 'function'
+    ? (raw as string & { toWellFormed: () => string }).toWellFormed()
+    : raw;
+  const clean = wellFormed
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return typeof maxLen === 'number' ? clean.slice(0, maxLen) : clean;
+}
+
+export function opsForwardEmail(env: Env): string {
+  return (env.OPS_FORWARD_EMAIL ?? '').trim().toLowerCase() || primaryAdminEmail(env) || 'malipetek@gmail.com';
+}
+
+export function catchAllForwardEmail(env: Env): string {
+  return (env.CATCHALL_FORWARD_EMAIL ?? '').trim().toLowerCase() || DEFAULT_CATCHALL_FORWARD_EMAIL;
+}
+
+/**
+ * Fast deterministic routes that need zero model tokens:
+ *   1. DMARC aggregate reports → marketing desk (logs dmarc_report quietly)
+ *   2. Verified known marketing contact (who is not a portal user) → marketing desk
+ */
+export function preTriageCatchAll(input: CatchAllTriageInput): CatchAllDecision | null {
+  if (isAutomatedReport({ headerFrom: input.headerFrom || input.envelopeFrom, subject: input.subject })) {
+    return {
+      channel: 'marketing',
+      reason: 'dmarc_automated_report',
+      mode: 'deterministic',
+    };
+  }
+  if (input.verified && input.isMarketingContact && !input.user) {
+    return {
+      channel: 'marketing',
+      reason: 'known_marketing_contact',
+      mode: 'deterministic',
+    };
+  }
+  return null;
+}
+
+/** Safe fallback when TYPESAFE_API_KEY is unset or the TypeSafe API errors/times out. */
+export function fallbackCatchAllRoute(input: CatchAllTriageInput, env: Env, reason: string, error?: string): CatchAllDecision {
+  const local = input.recipientLocal.trim().toLowerCase();
+  if (OPS_LOCAL_PARTS.has(local)) {
+    return {
+      channel: 'forward_ops',
+      target: opsForwardEmail(env),
+      reason: `${reason}:ops_alias`,
+      mode: 'fallback',
+      error,
+    };
+  }
+  return {
+    channel: 'forward_general',
+    target: catchAllForwardEmail(env),
+    reason: `${reason}:general_default`,
+    mode: 'fallback',
+    error,
+  };
+}
+
+/** Build the TypeSafe System One request payload for one catch-all email. */
+export function buildSystemOneRequest(input: CatchAllTriageInput, model = DEFAULT_TYPESAFE_MODEL) {
+  const projects = input.verified && input.user ? input.candidateProjects.slice(0, MAX_CANDIDATE_PROJECTS) : [];
+  const includeProjectMatch = projects.length >= 2;
+
+  const state: Record<string, string | boolean> = {
+    recipient_local: printable(input.recipientLocal, 80),
+    sender_email: printable(input.headerFrom || input.envelopeFrom, 160),
+    sender_verified: input.verified,
+    sender_role: input.user ? input.user.role : input.isMarketingContact ? 'marketing_contact' : 'unknown',
+    is_forwarded: input.isForwarded,
+    has_attachments: input.attachmentNames.length > 0,
+    subject: printable(input.subject, 300),
+    body_excerpt: printable(input.body, 2500),
+  };
+  if (input.attachmentNames.length > 0) {
+    state.attachment_names = printable(input.attachmentNames.slice(0, 10).join(', '), 300);
+  }
+  if (projects.length > 0) {
+    state.projects = printable(projects.map((p) => `${p.slug}: ${p.name}`).join('; '), 1000);
+  }
+
+  const questions: Record<string, Record<string, unknown>> = { ...BASE_QUESTIONS };
+  if (includeProjectMatch) {
+    const projectCriteria: Record<string, string> = {};
+    for (const p of projects) {
+      const details = [p.name, p.repo ? `repo: ${p.repo}` : '', p.brief ? printable(p.brief, 120) : '']
+        .filter(Boolean)
+        .join(' — ');
+      projectCriteria[p.slug] = details || p.slug;
+    }
+    questions.mentions_project = {
+      type: 'noul',
+      instructions: 'Does this email specifically refer to one of the projects listed in `state.projects`?',
+      criteria: {
+        true: 'Names or clearly identifies one specific project, site, domain, or repo from `state.projects`',
+        false: 'Does not identify a specific listed project, refers to a brand-new project, or is ambiguous',
+      },
+    };
+    questions.project_slug = {
+      type: 'choice',
+      instructions: 'Which project listed in `state.projects` is this email about?',
+      criteria: projectCriteria,
+    };
+  }
+
+  return { model, state, questions };
+}
+
+function readNoul(answers: Record<string, any> | undefined, key: string): number | null {
+  const val = answers?.[key]?.noul;
+  return typeof val === 'number' && Number.isFinite(val) ? val : null;
+}
+
+export type JevCallResult =
+  | { ok: true; verdict: EmailTriageVerdict }
+  | { ok: false; reason: string; error: string };
+
+/** Query TypeSafe System One (Jev) once with all triage questions bundled in parallel. */
+export async function askJevForEmail(
+  env: Env,
+  input: CatchAllTriageInput,
+  opts: { fetchImpl?: typeof fetch; timeoutMs?: number; retries?: number; backoffMs?: number } = {},
+): Promise<JevCallResult> {
+  const apiKey = (env.TYPESAFE_API_KEY ?? '').trim();
+  if (!apiKey) {
+    return { ok: false, reason: 'missing_api_key', error: 'TYPESAFE_API_KEY not configured' };
+  }
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const base = (env.TYPESAFE_API_BASE ?? DEFAULT_TYPESAFE_API_BASE).replace(/\/+$/, '');
+  const model = (env.TYPESAFE_MODEL ?? '').trim() || DEFAULT_TYPESAFE_MODEL;
+  const timeoutMs = opts.timeoutMs ?? TRIAGE_TIMEOUT_MS;
+  const retries = opts.retries ?? 1;
+  const backoffMs = opts.backoffMs ?? 500;
+  const payload = buildSystemOneRequest(input, model);
+
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const res = await fetchImpl(`${base}/v1/systemone`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${apiKey}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if ((res.status === 429 || res.status === 529) && attempt < retries) {
+        await new Promise((r) => setTimeout(r, backoffMs * 2 ** attempt));
+        continue;
+      }
+      if (!res.ok) {
+        const text = (await res.text().catch(() => '')).slice(0, 200);
+        return { ok: false, reason: `typesafe_http_${res.status}`, error: `HTTP ${res.status}: ${text}` };
+      }
+      const data = (await res.json()) as { model?: string; answers?: Record<string, any> };
+      const workRequest = readNoul(data.answers, 'work_request');
+      const outreachReply = readNoul(data.answers, 'outreach_reply');
+      const technicalOrOps = readNoul(data.answers, 'technical_or_ops');
+      const unsolicitedSpam = readNoul(data.answers, 'unsolicited_spam');
+      if (workRequest === null || outreachReply === null || technicalOrOps === null || unsolicitedSpam === null) {
+        return { ok: false, reason: 'typesafe_bad_payload', error: 'Missing required noul answers from TypeSafe response' };
+      }
+      const mentionsProject = readNoul(data.answers, 'mentions_project');
+      const projectSlug = typeof data.answers?.project_slug?.choice === 'string' ? data.answers.project_slug.choice : null;
+      const projectConfidence =
+        typeof data.answers?.project_slug?.confidence === 'number' && Number.isFinite(data.answers.project_slug.confidence)
+          ? data.answers.project_slug.confidence
+          : null;
+
+      return {
+        ok: true,
+        verdict: {
+          workRequest,
+          outreachReply,
+          technicalOrOps,
+          unsolicitedSpam,
+          mentionsProject,
+          projectSlug,
+          projectConfidence,
+          model: typeof data.model === 'string' ? data.model : model,
+        },
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false, reason: 'typesafe_fetch_error', error: msg.slice(0, 200) };
+    }
+  }
+}
+
+/**
+ * Pure deterministic truth table: maps Jev's calibrated probabilities + sender
+ * verification state into a single concrete routing decision.
+ */
+export function decideCatchAllRoute(
+  input: CatchAllTriageInput,
+  verdict: EmailTriageVerdict,
+  env: Env,
+): CatchAllDecision {
+  const local = input.recipientLocal.trim().toLowerCase();
+  const hasContent = input.body.trim().length > 0 || input.attachmentNames.length > 0;
+  const canCreateTicket = input.verified && input.user !== null && hasContent;
+
+  // 1. Portal ticket: verified registered client/admin asking for project work.
+  const isPortalWork =
+    verdict.workRequest >= THRESHOLDS.yes ||
+    (local === 'portal' && verdict.workRequest >= THRESHOLDS.portalWorkYes && verdict.unsolicitedSpam < THRESHOLDS.no);
+
+  if (canCreateTicket && isPortalWork && verdict.unsolicitedSpam < THRESHOLDS.yes) {
+    let projectId: string | null = null;
+    if (input.candidateProjects.length === 1 && input.user!.role === 'client') {
+      projectId = input.candidateProjects[0].id;
+    } else if (
+      verdict.mentionsProject !== null &&
+      verdict.mentionsProject >= THRESHOLDS.yes &&
+      verdict.projectSlug
+    ) {
+      const matched = input.candidateProjects.find((p) => p.slug === verdict.projectSlug);
+      if (matched) projectId = matched.id;
+    }
+    return {
+      channel: 'ticket',
+      projectId,
+      reason: projectId ? 'jev_work_request_matched_project' : 'jev_work_request',
+      mode: 'jev',
+      verdict,
+    };
+  }
+
+  // 2. Outreach / marketing reply or opt-out (non-portal senders or known contacts).
+  if (
+    verdict.outreachReply >= THRESHOLDS.yes &&
+    verdict.unsolicitedSpam < THRESHOLDS.yes &&
+    (!input.user || input.isMarketingContact)
+  ) {
+    return {
+      channel: 'marketing',
+      reason: 'jev_outreach_reply',
+      mode: 'jev',
+      verdict,
+    };
+  }
+
+  // 3. Lead engineer / technical & ops inbox (Ali).
+  //    Also catches unverified or unknown senders asking for project work so
+  //    real leads/clients emailing from an unregistered address are never lost.
+  if (verdict.workRequest >= THRESHOLDS.yes && verdict.unsolicitedSpam < THRESHOLDS.yes) {
+    return {
+      channel: 'forward_ops',
+      target: opsForwardEmail(env),
+      reason: input.user ? 'jev_unverified_work_request' : 'jev_external_work_request',
+      mode: 'jev',
+      verdict,
+    };
+  }
+
+  if (verdict.technicalOrOps >= THRESHOLDS.yes && verdict.unsolicitedSpam < THRESHOLDS.yes) {
+    return {
+      channel: 'forward_ops',
+      target: opsForwardEmail(env),
+      reason: 'jev_technical_or_ops',
+      mode: 'jev',
+      verdict,
+    };
+  }
+
+  // 4. Strict spam guard: ONLY drop when unknown sender, not a marketing contact,
+  //    spam >= 0.90, and every actionable signal is <= 0.20.
+  if (
+    !input.user &&
+    !input.isMarketingContact &&
+    verdict.unsolicitedSpam >= THRESHOLDS.spamDrop &&
+    verdict.workRequest <= THRESHOLDS.spamActionMax &&
+    verdict.outreachReply <= THRESHOLDS.spamActionMax &&
+    verdict.technicalOrOps <= THRESHOLDS.spamActionMax
+  ) {
+    return {
+      channel: 'drop_spam',
+      reason: 'jev_high_confidence_spam',
+      mode: 'jev',
+      verdict,
+    };
+  }
+
+  // 5. Ops/technical alias tie-breaker when Jev is ambiguous (0.3..0.7).
+  if (OPS_LOCAL_PARTS.has(local) && verdict.unsolicitedSpam < THRESHOLDS.yes) {
+    return {
+      channel: 'forward_ops',
+      target: opsForwardEmail(env),
+      reason: 'jev_ambiguous_ops_alias',
+      mode: 'jev',
+      verdict,
+    };
+  }
+
+  // 6. Default safe catch-all: general business / partnerships / ambiguous → Akif.
+  return {
+    channel: 'forward_general',
+    target: catchAllForwardEmail(env),
+    reason: 'jev_general_catchall',
+    mode: 'jev',
+    verdict,
+  };
+}
+
+/** Full catch-all email triage pipeline: deterministic fast-paths → Jev → fail-safe. */
+export async function triageCatchAllEmail(
+  env: Env,
+  input: CatchAllTriageInput,
+  opts: { fetchImpl?: typeof fetch; timeoutMs?: number } = {},
+): Promise<CatchAllDecision> {
+  const fast = preTriageCatchAll(input);
+  if (fast) return fast;
+
+  const jev = await askJevForEmail(env, input, opts);
+  if (!jev.ok) {
+    console.error(
+      'email_triage_unavailable',
+      JSON.stringify({
+        local: input.recipientLocal,
+        from: input.headerFrom || input.envelopeFrom,
+        reason: jev.reason,
+        error: jev.error,
+      }),
+    );
+    return fallbackCatchAllRoute(input, env, jev.reason, jev.error);
+  }
+  return decideCatchAllRoute(input, jev.verdict, env);
+}
