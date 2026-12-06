@@ -104,6 +104,25 @@ test('once one ticket of a project is pulled, its other tickets open pulled too'
   assert.equal(other.state, 'history');
 });
 
+test('prepare succeeds into an already-created empty folder without ls-remote or fetch', async (t) => {
+  const { repo, root } = remote(t);
+  const { runGit } = await import('./ticket-thread.mjs');
+  const dir = threadFolder(root, 'liftor-co', 12);
+  mkdirSync(dir, { recursive: true });
+  const commands = [];
+  const spy = async (args, opts) => {
+    commands.push(args[0]);
+    return runGit(args, opts);
+  };
+  const out = await prepareThread({ root, slug: 'liftor-co', ticketId: 12, repo, git: spy });
+  assert.equal(out.dir, dir);
+  assert.equal(out.state, 'history');
+  assert.equal(out.branch, 'preview');
+  assert.ok(existsSync(join(dir, 'package.json')));
+  assert.ok(!commands.includes('ls-remote'), 'must read fetched remote refs locally instead of ls-remote');
+  assert.ok(!commands.includes('fetch'), 'must not run a redundant fetch after clone');
+});
+
 test('a project token reaches git only through the environment, and the askpass file is gone afterwards', async () => {
   const calls = [];
   const fake = async (args, options) => { calls.push({ args, options }); return { code: 0, stdout: '', stderr: '' }; };

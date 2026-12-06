@@ -17,7 +17,7 @@
  * @module @malipetek/dsh-admin
  */
 import { superagentSection } from './superagent-prompt.mjs';
-import { TICKET_THREADS, prepareThread, pullThread, threadState, withRepoToken } from './ticket-thread.mjs';
+import { TICKET_THREADS, prepareThread, pullThread, pulledSibling, threadFolder, threadState, withRepoToken } from './ticket-thread.mjs';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { access, link, mkdir, open, readdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
@@ -793,7 +793,7 @@ async function request(config, path, init = {}) {
   const method = (init.method ?? 'GET').toUpperCase();
   const cacheable = method === 'GET' && init.raw !== true && init.noCache !== true;
   const cacheKey = cacheable ? `${config.endpoint}\0${config.token}\0${path}` : null;
-  if (!cacheable && method !== 'GET') clearGetCache();
+  if (!cacheable && method !== 'GET' && init.preserveCache !== true) clearGetCache();
   if (cacheKey) {
     const hit = getCache.get(cacheKey);
     const ttl = path === '/portal/me' ? IDENTITY_CACHE_MS : GET_CACHE_MS;
@@ -2349,25 +2349,88 @@ export function apply(ctx) {
     }, 'admin: ticket workspace policy');
   });
 
+  const cloningThreads = new Map();
+  const threadErrors = new Map();
+
+  function cachedTicketSummary(config, id) {
+    const hit = getCache.get(`${config.endpoint}\0${config.token}\0/admin/tickets`);
+    if (!hit || !Array.isArray(hit.value?.tickets)) return null;
+    return hit.value.tickets.find((t) => Number(t?.id) === id) ?? null;
+  }
+
   /**
    * A chat folder for a ticket no local run opened (a client's own agent works
    * it over the portal): a history-only clone of the project on the ticket's
    * branch. The client starts the session there; the composer stays locked
    * until `ticket-pull` checks the branch out.
    */
-  async function ticketThread(ticketId, reply) {
+  async function ticketThread(ticketId, reply, { fast = false, slug: hintSlug, projectId: hintProjectId, title: hintTitle } = {}) {
     const id = Number(ticketId);
     if (!Number.isSafeInteger(id) || id <= 0) return reply(400, { state: 'none', error: 'bad_ticket' });
     try {
       const config = await loadConfig();
-      const detail = await request(config, `/admin/tickets/${id}`);
-      const ticket = detail?.ticket;
-      if (!ticket?.project_slug) return reply(200, { state: 'none', error: 'no_project' });
+      let slug = typeof hintSlug === 'string' && hintSlug ? hintSlug : '';
+      let projectId = hintProjectId ?? null;
+      let title = typeof hintTitle === 'string' ? hintTitle : '';
+      if (!slug || projectId == null) {
+        const cached = cachedTicketSummary(config, id);
+        if (cached) {
+          if (!slug && typeof cached.project_slug === 'string') slug = cached.project_slug;
+          if (projectId == null && cached.project_id != null) projectId = cached.project_id;
+          if (!title) title = cached.title_en || cached.title || '';
+        }
+      }
+      if (!slug) {
+        const detail = await request(config, `/admin/tickets/${id}`);
+        const ticket = detail?.ticket;
+        slug = ticket?.project_slug ?? '';
+        projectId = ticket?.project_id ?? projectId;
+        title = ticket?.title_en || ticket?.title || title;
+      }
+      if (!slug) return reply(200, { state: 'none', error: 'no_project' });
+      const dir = threadFolder(TICKET_THREADS, slug, id);
+      if (!dir) return reply(200, { state: 'none', error: 'bad_ticket' });
+      if (cloningThreads.has(dir)) {
+        return reply(200, { dir, state: 'cloning', branch: null, hasRepo: true, title });
+      }
+      const existingState = await threadState(dir);
+      // Fast path: folder already exists and needs no git network call — skip projectGitToken entirely.
+      if (existingState === 'checkout') {
+        return reply(200, { dir, state: 'checkout', branch: null, hasRepo: true, title });
+      }
+      if (existingState === 'history' && !(await pulledSibling(TICKET_THREADS, slug, dir))) {
+        return reply(200, { dir, state: 'history', branch: null, hasRepo: true, title });
+      }
       const projects = await request(config, '/admin/projects');
-      const project = (projects?.projects ?? []).find((p) => p.id === ticket.project_id);
+      const project = (projects?.projects ?? []).find((p) => (projectId != null ? p.id === projectId : p.slug === slug));
+      if (!project?.repo) {
+        await mkdir(dir, { recursive: true });
+        return reply(200, { dir, state: 'none', branch: null, hasRepo: false, title });
+      }
+      // On first open (`fast: true`), create the folder immediately so the chat opens in <100ms
+      // and clone the repository in the background while the dock shows `cloning`.
+      if (fast && existingState === 'none') {
+        await mkdir(dir, { recursive: true });
+        threadErrors.delete(dir);
+        const job = (async () => {
+          try {
+            const token = await projectGitToken(config, project);
+            const out = await withRepoToken(token, (git) => prepareThread({ slug, ticketId: id, repo: project.repo, git }));
+            if (out?.error) threadErrors.set(dir, out.error);
+          } catch (error) {
+            threadErrors.set(dir, error?.message ?? String(error));
+          } finally {
+            cloningThreads.delete(dir);
+          }
+        })();
+        cloningThreads.set(dir, job);
+        return reply(200, { dir, state: 'cloning', branch: null, hasRepo: true, title });
+      }
+      threadErrors.delete(dir);
       const token = await projectGitToken(config, project);
-      const out = await withRepoToken(token, (git) => prepareThread({ slug: ticket.project_slug, ticketId: id, repo: project?.repo ?? null, git }));
-      return reply(200, { ...out, hasRepo: Boolean(project?.repo), title: ticket.title_en || ticket.title || '' });
+      const out = await withRepoToken(token, (git) => prepareThread({ slug, ticketId: id, repo: project.repo, git }));
+      if (out?.error) threadErrors.set(dir, out.error);
+      return reply(200, { ...out, hasRepo: true, title });
     } catch (error) {
       return reply(200, { state: 'none', error: error?.message ?? String(error) });
     }
@@ -2381,7 +2444,11 @@ export function apply(ctx) {
   async function projectGitToken(config, project) {
     if (!project?.id || !project?.repo) return null;
     try {
-      const out = await request(config, `/admin/projects/${encodeURIComponent(project.id)}/git-token`, { method: 'POST', body: {} });
+      const out = await request(config, `/admin/projects/${encodeURIComponent(project.id)}/git-token`, {
+        method: 'POST',
+        body: {},
+        preserveCache: true,
+      });
       return typeof out?.token === 'string' ? out.token : null;
     } catch {
       return null;
@@ -2391,7 +2458,12 @@ export function apply(ctx) {
   async function ticketThreadAction(operation, cwd, reply) {
     const dir = typeof cwd === 'string' ? cwd.replace(/\/+$/, '') : '';
     if (!dir.startsWith(`${TICKET_THREADS}/`) || dir.includes('..')) return reply(400, { state: 'none', error: 'not_a_ticket_folder' });
-    if (operation !== 'ticket-pull') return reply(200, { state: await threadState(dir) });
+    if (operation !== 'ticket-pull') {
+      if (cloningThreads.has(dir)) return reply(200, { state: 'cloning' });
+      const state = await threadState(dir);
+      const error = state === 'none' ? threadErrors.get(dir) : undefined;
+      return reply(200, { state, ...(error ? { error } : {}) });
+    }
     let token = null;
     try {
       const slug = /^(.+)-ticket-\d+$/.exec(dir.slice(TICKET_THREADS.length + 1))?.[1];
@@ -2501,7 +2573,14 @@ export function apply(ctx) {
             if (body?.operation === 'ticket-workspace-status' || body?.operation === 'ticket-workspace-restore') {
               return ticketWorkspace(body.operation, body.sessionId, reply);
             }
-            if (body?.operation === 'ticket-thread') return ticketThread(body.ticketId, reply);
+            if (body?.operation === 'ticket-thread') {
+              return ticketThread(body.ticketId, reply, {
+                fast: body?.fast === true,
+                slug: body?.slug,
+                projectId: body?.projectId,
+                title: body?.title,
+              });
+            }
             if (body?.operation === 'group-now') {
               await runGrouping.now?.();
               return reply(200, { ok: true, error: runGrouping.error ?? null });
