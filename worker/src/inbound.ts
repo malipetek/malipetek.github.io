@@ -475,10 +475,11 @@ export async function handleInbound(message: ForwardableEmailMessage, env: Env):
       }
       const t = now();
       const attachmentsMeta = files.map((f) => ({ name: f.name, bytes: f.data.byteLength }));
+      const messageId = message.headers.get('message-id')?.trim().slice(0, 250) || null;
       const row = await env.DB.prepare(
         `INSERT INTO superagent_inbox
-           (sender_email, recipient, subject, body, project_id, is_forwarded, triage_json, attachments_json, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+           (sender_email, recipient, subject, body, project_id, is_forwarded, triage_json, attachments_json, message_id, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
          RETURNING id`,
       )
         .bind(
@@ -490,6 +491,7 @@ export async function handleInbound(message: ForwardableEmailMessage, env: Env):
           isForwarded ? 1 : 0,
           decision.verdict ? JSON.stringify(decision.verdict) : null,
           attachmentsMeta.length ? JSON.stringify(attachmentsMeta) : null,
+          messageId,
           t,
         )
         .first<{ id: number }>();

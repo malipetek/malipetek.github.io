@@ -67,7 +67,7 @@ export function superagentEmailBrief(item) {
     '',
     String(item?.body ?? '').trim() || '(empty body)',
     '',
-    'Read this email and handle what the admin is asking for using your admin tools. Read freely; wait for approval before any write.',
+    `Read this email and handle what the admin is asking for using your admin tools. Always send your answer or status update back to the admin by email using admin_superagent_inbox with action "reply", id ${item?.id ?? 0}, and body. Read freely; any write to tickets, projects, clients, or fleet still waits for approval.`,
   ].join('\n');
   return superagentBrief({ scope, label, text });
 }

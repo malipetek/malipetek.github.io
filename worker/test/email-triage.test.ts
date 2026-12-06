@@ -11,6 +11,7 @@ import {
   type EmailTriageVerdict,
 } from '../src/emailTriage.ts';
 import { handleInbound } from '../src/inbound.ts';
+import { portal } from '../src/portal.ts';
 
 function mockAI(answers: Record<string, unknown>, opts: { throwError?: string; model?: string } = {}) {
   const calls: { model: string; input: any }[] = [];
@@ -510,4 +511,63 @@ test('supports @cf/cloudflare/clef-flash and typesafe/jev on Workers AI and vali
   assert.equal(full.channel, 'marketing');
   assert.equal(full.mode, 'workers_ai');
   assert.equal(goodAI.calls[0].model, 'typesafe/jev');
+});
+
+test('admin email saves Message-ID and POST /admin/superagent/inbox/:id/reply sends threaded reply via MAILER', async () => {
+  const { AI } = mockAI({
+    work_request: { noul: 0.1 },
+    outreach_reply: { noul: 0.02 },
+    technical_or_ops: { noul: 0.1 },
+    unsolicited_spam: { noul: 0.01 },
+  });
+  const { sql, env, sentMails } = fixture({ AI });
+  const { message } = makeRawEmail({
+    from: 'malipetek@gmail.com',
+    to: 'portal@ptechsolutions.net',
+    subject: 'test',
+    body: 'reply with ok',
+    extraHeaders: ['Message-ID: <msg-123@mail.gmail.com>'],
+  });
+  await handleInbound(message, env);
+
+  const row = sql.prepare('SELECT id, message_id FROM superagent_inbox').get() as any;
+  assert.equal(row?.message_id, '<msg-123@mail.gmail.com>');
+
+  // Seed an admin session token to call POST /admin/superagent/inbox/:id/reply
+  const token = 'test-admin-session-token';
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+  const tokenHash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  sql.prepare('INSERT INTO sessions(token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
+    .run(tokenHash, 'u-admin', 100, Math.floor(Date.now() / 1000) + 3600);
+
+  const res = await portal.request(
+    `/admin/superagent/inbox/${row.id}/reply`,
+    {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ body: 'ok' }),
+    },
+    env,
+  );
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as any;
+  assert.equal(body.ok, true);
+  assert.equal(body.to, 'malipetek@gmail.com');
+  assert.equal(body.subject, 'Re: test');
+
+  const mail = sentMails.find((s) => s.binding === 'MAILER')?.m;
+  assert.ok(mail);
+  assert.equal(mail.to, 'malipetek@gmail.com');
+  assert.equal(mail.subject, 'Re: test');
+  assert.equal(mail.text, 'ok');
+  assert.equal(mail.replyTo, 'portal@ptechsolutions.net');
+  assert.deepEqual(mail.headers, {
+    'In-Reply-To': '<msg-123@mail.gmail.com>',
+    References: '<msg-123@mail.gmail.com>',
+  });
+
+  const updated = sql.prepare('SELECT replied_at, reply_body, status FROM superagent_inbox WHERE id = ?').get(row.id) as any;
+  assert.ok(updated.replied_at > 0);
+  assert.equal(updated.reply_body, 'ok');
+  assert.equal(updated.status, 'started');
 });

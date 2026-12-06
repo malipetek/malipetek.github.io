@@ -13,6 +13,8 @@ test('reads pass without a card', () => {
     ['admin_fleet', { action: 'queue' }],
     ['admin_fleet', { action: 'factory_node_tokens_list', nodeId: 'n1' }],
     ['admin_work', { action: 'claim', ticketId: 214 }],
+    ['admin_superagent_inbox', { action: 'list' }],
+    ['admin_superagent_inbox', { action: 'reply', id: 1, body: 'ok' }],
     ['some_other_tool', { action: 'set_status' }],
   ]) assert.equal(writeApproval(name, args), null, `${name} ${JSON.stringify(args)}`);
 });

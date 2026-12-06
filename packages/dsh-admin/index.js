@@ -3004,21 +3004,22 @@ export function apply(ctx) {
 
   ctx.effect(() => ctx.tools.register({
     name: 'admin_superagent_inbox',
-    description: 'Read or manage inbound admin emails routed to the Superagent. Action "list" returns recent emailed requests; "claim" atomically starts handling one; "update" records its sessionId or marks it dismissed/pending.',
+    description: 'Read, manage, or reply by email to inbound admin emails routed to the Superagent. Action "list" returns recent emailed requests; "reply" emails the admin back in the same thread (admin recipients only, no approval card required); "claim" atomically starts handling one; "update" records its sessionId or marks it dismissed/pending.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       required: ['action'],
       properties: {
-        action: { type: 'string', enum: ['list', 'claim', 'update'] },
-        id: { type: 'integer', minimum: 1, description: 'Inbox item ID (for claim and update).' },
+        action: { type: 'string', enum: ['list', 'reply', 'claim', 'update'] },
+        id: { type: 'integer', minimum: 1, description: 'Inbox item ID (for reply, claim, and update).' },
+        body: { type: 'string', description: 'Plain-text email reply body (for reply).' },
         status: { type: 'string', enum: ['pending', 'started', 'dismissed'], description: 'Filter for list, or new status for update.' },
         sessionId: { type: 'string', description: 'Harness session ID to record on update.' },
         limit: { type: 'integer', minimum: 1, maximum: 50 },
       },
     },
     output: { schema: { type: 'object', additionalProperties: false, required: ['message'], properties: { message: { type: 'string' } } }, render: (_args, value) => [{ type: 'text', text: value.message }] },
-    async execute({ action, id, status, sessionId, limit }) {
+    async execute({ action, id, body: replyBody, status, sessionId, limit }) {
       const config = await loadConfig();
       if (action === 'list') {
         const qs = new URLSearchParams();
@@ -3029,6 +3030,12 @@ export function apply(ctx) {
         return { message: JSON.stringify(result) };
       }
       if (!Number.isInteger(id) || id <= 0) throw new Error('id is required.');
+      if (action === 'reply') {
+        const text = typeof replyBody === 'string' ? replyBody.trim() : '';
+        if (!text) throw new Error('body is required for reply.');
+        const result = await request(config, `/admin/superagent/inbox/${id}/reply`, { method: 'POST', body: { body: text } });
+        return { message: JSON.stringify(result) };
+      }
       if (action === 'claim') {
         const result = await request(config, `/admin/superagent/inbox/${id}/claim`, { method: 'POST' });
         return { message: JSON.stringify(result) };
