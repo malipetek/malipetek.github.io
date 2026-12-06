@@ -1,7 +1,7 @@
 /*
  * Inbound mail (Cloudflare Email Routing → this Worker).
  *
- * Three doors:
+ * Four doors:
  *   reply+<ticket>.<c|a>.<sig>@…  a reply to a ticket email. The sig must match
  *                                 (HMAC, see portal.ts) AND the envelope sender
  *                                 must be the ticket's client (c) or one of
@@ -17,10 +17,15 @@
  *   hello@…                       outreach. A reply or an opt-out stops that
  *                                 contact's sequence; bounces are recorded;
  *                                 everything else is forwarded to Ali.
+ *   <anything else>@…             catch-all. Triaged by TypeSafe Jev (src/emailTriage.ts)
+ *                                 into a portal ticket (verified portal users),
+ *                                 marketing, Ali's ops inbox, Akif's general inbox,
+ *                                 or dropped if high-confidence unsolicited spam.
+ *                                 Fails safe to forwarding if Jev is unavailable.
  *
  * Nothing here can approve or run anything — inbound mail only adds messages,
- * `new` tickets and marketing events. Auto-replies are dropped so two robots
- * can't ping-pong (delivery reports are read before that rule).
+ * `new` tickets, marketing events, or safe forwards. Auto-replies are dropped
+ * so two robots can't ping-pong (delivery reports are read before that rule).
  */
 import PostalMime from 'postal-mime';
 import {
@@ -37,12 +42,12 @@ import {
   type ReplyRole,
   WAITING_SQL,
   postMessage,
-  withAttachmentLine,
 } from './portal.ts';
 import { checkUploads, fileCount, FILE_LIMITS, type Upload } from './files.ts';
 import { handleBounceReport, handleComplaintReport, handleMarketingMail, isBounceMessage, isComplaintReport, marketingInbox } from './marketing.ts';
 import { isAdminEmail, type Env } from './shared.ts';
 import { verifySender } from './mailauth.ts';
+import { triageCatchAllEmail, type TriageProject, type TriageUser } from './emailTriage.ts';
 
 /** Room for a few phone screenshots; base64 makes attachments a third larger. */
 const MAX_RAW_BYTES = 15 * 1024 * 1024;
@@ -100,6 +105,26 @@ function isAutoReply(headers: Headers): boolean {
   return ['bulk', 'junk', 'list', 'auto_reply'].includes(precedence) || headers.has('x-autoreply');
 }
 
+/**
+ * Strict vacation / auto-responder check for catch-all mail: blocks ping-pong
+ * auto-replies without dropping transactional invoices, verification codes, or
+ * SaaS notifications that set `Auto-Submitted: auto-generated` or `Precedence: bulk/list`.
+ */
+function isStrictAutoReply(headers: Headers): boolean {
+  const auto = (headers.get('auto-submitted') ?? '').trim().toLowerCase();
+  if (auto === 'auto-replied') return true;
+  const precedence = (headers.get('precedence') ?? '').trim().toLowerCase();
+  return precedence === 'auto_reply' || headers.has('x-autoreply');
+}
+
+function looksForwarded(subject: string, text: string): boolean {
+  return (
+    /^\s*(fwd?|fw)\s*:/i.test(subject) ||
+    /^-{2,}\s*forwarded message\s*-{2,}/im.test(text) ||
+    /^begin forwarded message:/im.test(text)
+  );
+}
+
 /** Constant-time compare for the hex reply signature. */
 function sameHex(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
@@ -119,6 +144,10 @@ function toArrayBuffer(content: ArrayBufferLike | Uint8Array | string): ArrayBuf
 async function readBody(message: ForwardableEmailMessage) {
   const parsed = await PostalMime.parse(message.raw);
   const text = parsed.text ?? (parsed.html ? htmlToText(parsed.html) : '');
+  const subject = parsed.subject ?? '';
+  const isForwarded = looksForwarded(subject, text);
+  const rawBody = text.replace(/\r\n?/g, '\n').trim().slice(0, MAX_BODY_CHARS);
+  const stripped = stripQuoted(text).slice(0, MAX_BODY_CHARS);
   // Real attachments only: an image the HTML shows inline is a signature logo
   // or a tracking pixel far more often than it is the point of the email.
   const files = (parsed.attachments ?? [])
@@ -126,8 +155,12 @@ async function readBody(message: ForwardableEmailMessage) {
     .map((a) => ({ name: a.filename as string, data: toArrayBuffer(a.content) }));
   return {
     files,
-    subject: parsed.subject ?? '',
-    body: stripQuoted(text).slice(0, MAX_BODY_CHARS),
+    subject,
+    body: stripped,
+    rawBody,
+    /** Forwarded emails keep their full forwarded content instead of cutting at `From:`. */
+    fullBody: isForwarded ? rawBody : stripped || rawBody,
+    isForwarded,
     // In message order: the first Authentication-Results is the receiver's own.
     headers: (parsed.headers ?? []).map((h) => ({ key: h.key, value: h.value })),
     headerFrom: bare(parsed.from?.address ?? ''),
@@ -165,7 +198,64 @@ async function noteSkipped(env: Env, ticketId: number, skipped: string[], t: num
     .run();
 }
 
-export async function handleInbound(message: ForwardableEmailMessage, env: Env): Promise<void> {
+async function createInboundTicket(
+  env: Env,
+  user: { id: string; email: string; locale: string },
+  opts: {
+    projectId: string | null;
+    subject: string;
+    body: string;
+    files: { name: string; data: ArrayBuffer }[];
+    roleTag: string;
+  },
+) {
+  const title = (opts.subject.replace(/^\s*((re|fwd?|aw|sv)\s*:\s*)+/i, '').trim() || 'Request by email').slice(0, MAX_TITLE_CHARS);
+  const t = now();
+  const ticket = await env.DB.prepare(
+    `INSERT INTO tickets (user_id, project_id, title, status, created_at, updated_at)
+     VALUES (?, ?, ?, 'new', ?, ?) RETURNING id`,
+  )
+    .bind(user.id, opts.projectId, title, t, t)
+    .first<{ id: number }>();
+  if (!ticket) throw new Error('ticket insert failed'); // temporary failure → sender's server retries
+  const kept = await keepFiles(env, ticket.id, opts.files);
+  const stored = await postMessage(env, ticket.id, 'client', opts.body, false, kept.uploads, t);
+  await noteSkipped(env, ticket.id, kept.skipped, t);
+
+  const ref = { id: ticket.id, title, client_email: user.email, client_locale: user.locale };
+  await Promise.all([relayClientMessage(env, ref, stored.messageId, opts.body, stored, true), confirmTicketToClient(env, ref)]);
+  console.log(
+    'inbound_accepted',
+    JSON.stringify({ ticket: ticket.id, projectId: opts.projectId, role: opts.roleTag, chars: opts.body.length, files: stored.length }),
+  );
+  return ticket.id;
+}
+
+async function candidateProjectsForUser(env: Env, user: TriageUser): Promise<TriageProject[]> {
+  if (user.role === 'admin') {
+    const { results } = await env.DB.prepare(
+      `SELECT id, slug, name, repo, brief FROM projects ORDER BY created_at DESC LIMIT 12`,
+    ).all<TriageProject>();
+    return results ?? [];
+  }
+  const { results } = await env.DB.prepare(
+    `SELECT p.id, p.slug, p.name, p.repo, p.brief
+       FROM projects p
+      WHERE EXISTS (SELECT 1 FROM user_projects up WHERE up.project_id = p.id AND up.user_id = ?)
+         OR p.owner_user_id = ?
+      ORDER BY p.name
+      LIMIT 12`,
+  )
+    .bind(user.id, user.id)
+    .all<TriageProject>();
+  return results ?? [];
+}
+
+export async function handleInbound(
+  message: ForwardableEmailMessage,
+  env: Env,
+  opts: { triageFetch?: typeof fetch } = {},
+): Promise<void> {
   const to = bare(message.to);
   const from = bare(message.from);
   const [local, domain] = to.split('@');
@@ -229,11 +319,10 @@ export async function handleInbound(message: ForwardableEmailMessage, env: Env):
     return drop(complained ? 'complaint recorded' : 'unmatched complaint');
   }
 
-  if (isAutoReply(message.headers)) return drop('auto-reply');
-
   /* —— reply+<ticket>.<role>.<sig> —— */
   const tag = local.match(/^[^+]+\+(\d{1,9})\.([ca])\.([0-9a-f]{20})$/);
   if (tag) {
+    if (isAutoReply(message.headers)) return drop('auto-reply');
     const ticketId = Number(tag[1]);
     const role = tag[2] as ReplyRole;
     if (!sameHex(tag[3], await replySig(env, ticketId, role))) {
@@ -284,7 +373,8 @@ export async function handleInbound(message: ForwardableEmailMessage, env: Env):
 
   /* —— new@ —— */
   if (local === 'new') {
-    const { subject, body, headers, headerFrom, files } = await readBody(message);
+    if (isAutoReply(message.headers)) return drop('auto-reply');
+    const { subject, fullBody, headers, headerFrom, files } = await readBody(message);
     // The From a human sees, and only once the receiving server vouched for it.
     const verdict = verifySender(headers, headerFrom);
     console.log('inbound_sender', JSON.stringify({ headerFrom, envelope: from, ...verdict }));
@@ -302,29 +392,21 @@ export async function handleInbound(message: ForwardableEmailMessage, env: Env):
         `New requests by email are for existing clients. Sign up at ${siteUrl(env)}/portal first — it takes a minute.`,
       );
     }
-    const title = (subject.replace(/^\s*((re|fwd?|aw|sv)\s*:\s*)+/i, '').trim() || 'Request by email').slice(0, MAX_TITLE_CHARS);
-    if (!body) return reject('The email was empty. Write what you need in the body.');
+    if (!fullBody && !files.length) return reject('The email was empty. Write what you need in the body.');
 
-    const t = now();
-    const ticket = await env.DB.prepare(
-      `INSERT INTO tickets (user_id, project_id, title, status, created_at, updated_at)
-       VALUES (?, NULL, ?, 'new', ?, ?) RETURNING id`,
-    )
-      .bind(user.id, title, t, t)
-      .first<{ id: number }>();
-    if (!ticket) throw new Error('ticket insert failed'); // temporary failure → sender's server retries
-    const kept = await keepFiles(env, ticket.id, files);
-    const stored = await postMessage(env, ticket.id, 'client', body, false, kept.uploads, t);
-    await noteSkipped(env, ticket.id, kept.skipped, t);
-
-    const ref = { id: ticket.id, title, client_email: user.email, client_locale: user.locale };
-    await Promise.all([relayClientMessage(env, ref, stored.messageId, body, stored, true), confirmTicketToClient(env, ref)]);
-    console.log('inbound_accepted', JSON.stringify({ ticket: ticket.id, role: 'new', chars: body.length, files: stored.length }));
+    await createInboundTicket(env, user, {
+      projectId: null,
+      subject,
+      body: fullBody,
+      files,
+      roleTag: 'new',
+    });
     return;
   }
 
   /* —— hello@ — outreach replies land here —— */
   if (local === marketingInbox(env)) {
+    if (isAutoReply(message.headers)) return drop('auto-reply');
     const { subject, body, headers, headerFrom } = await readBody(message);
     const verdict = verifySender(headers, headerFrom);
     await handleMarketingMail(env, { headerFrom, envelopeFrom: from, verified: verdict.ok, subject, body });
@@ -332,5 +414,97 @@ export async function handleInbound(message: ForwardableEmailMessage, env: Env):
     return;
   }
 
-  return reject('Unknown recipient.');
+  /* —— catch-all — Jev System One decision router —— */
+  if (isStrictAutoReply(message.headers)) return drop('catchall-auto-reply');
+
+  const { subject, fullBody, isForwarded, headers, headerFrom, files } = await readBody(message);
+  const senderVerdict = verifySender(headers, headerFrom);
+  const senderAddress = headerFrom || from;
+
+  let user: TriageUser | null = null;
+  let isMarketingContact = false;
+  let candidateProjects: TriageProject[] = [];
+
+  if (senderVerdict.ok && headerFrom) {
+    const [userRow, contactRow] = await Promise.all([
+      env.DB.prepare('SELECT id, email, locale, role FROM users WHERE email = ?').bind(headerFrom).first<TriageUser>(),
+      env.DB.prepare('SELECT 1 AS ok FROM marketing_contacts WHERE email = ?').bind(headerFrom).first<{ ok: number }>(),
+    ]);
+    user = userRow ?? null;
+    isMarketingContact = Boolean(contactRow);
+    if (user) {
+      candidateProjects = await candidateProjectsForUser(env, user);
+    }
+  }
+
+  const decision = await triageCatchAllEmail(
+    env,
+    {
+      recipientLocal: local,
+      envelopeFrom: from,
+      headerFrom,
+      verified: senderVerdict.ok,
+      subject,
+      body: fullBody,
+      isForwarded,
+      attachmentNames: files.map((f) => f.name),
+      user,
+      isMarketingContact,
+      candidateProjects,
+    },
+    { fetchImpl: opts.triageFetch },
+  );
+
+  console.log(
+    'inbound_catchall',
+    JSON.stringify({
+      to,
+      from,
+      headerFrom,
+      verified: senderVerdict.ok,
+      senderRole: user?.role ?? (isMarketingContact ? 'marketing_contact' : 'unknown'),
+      mode: decision.mode,
+      channel: decision.channel,
+      target: decision.target ?? null,
+      projectId: decision.projectId ?? null,
+      reason: decision.reason,
+      verdict: decision.verdict ?? null,
+    }),
+  );
+
+  switch (decision.channel) {
+    case 'ticket': {
+      if (!user) {
+        // Defense in depth: never create a ticket without a verified portal user.
+        await message.forward(decision.target ?? (env.OPS_FORWARD_EMAIL || 'malipetek@gmail.com'));
+        return;
+      }
+      await createInboundTicket(env, user, {
+        projectId: decision.projectId ?? null,
+        subject,
+        body: fullBody,
+        files,
+        roleTag: `catchall:${local}`,
+      });
+      return;
+    }
+    case 'marketing': {
+      await handleMarketingMail(env, {
+        headerFrom: senderAddress,
+        envelopeFrom: from,
+        verified: senderVerdict.ok,
+        subject,
+        body: fullBody,
+      });
+      return;
+    }
+    case 'forward_ops':
+    case 'forward_general': {
+      await message.forward(decision.target!);
+      return;
+    }
+    case 'drop_spam': {
+      return drop(`jev_spam:${decision.reason}`);
+    }
+  }
 }
