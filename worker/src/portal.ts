@@ -175,6 +175,7 @@ import {
   type ProjectRole,
 } from './frontline.ts';
 import { publishEvent, type EventSource, type EventTrustTier } from './eventBus.ts';
+import { attachableProduct, productStatements, products } from './products.ts';
 
 // Kept exported from here for the modules that already import them from the
 // portal; the implementations live in shared.ts.
@@ -787,6 +788,10 @@ type ProjectRow = {
   digest_enabled: number | null;
   last_digest_week: string | null;
   project_role: string | null;
+  product_id: string | null;
+  product_name: string | null;
+  product_is_default: number | null;
+  product_factory_enabled: number | null;
 };
 
 async function userProjects(env: Env, userId: string) {
@@ -794,9 +799,11 @@ async function userProjects(env: Env, userId: string) {
     `SELECT p.id, p.slug, p.name, p.kind, p.brief, p.repo, p.repo_kind, p.repo_wanted, p.repo_error,
             p.github_installation_id, p.created_by, p.created_at, p.solutions, p.deploy_target,
             p.house_rules, p.protected_areas, p.monthly_budget_cents, p.owner_user_id, p.slack_channel_id,
-            p.watchmen_config, p.digest_enabled, p.last_digest_week,
-            up.project_role
+            p.watchmen_config, p.digest_enabled, p.last_digest_week, p.product_id,
+            up.project_role,
+            pr.name AS product_name, pr.is_default AS product_is_default, pr.factory_enabled AS product_factory_enabled
        FROM projects p
+       LEFT JOIN products pr ON pr.id = p.product_id
        LEFT JOIN user_projects up ON up.project_id = p.id AND up.user_id = ?
       WHERE EXISTS (SELECT 1 FROM user_projects up2 WHERE up2.project_id=p.id AND up2.user_id=?)
          OR p.owner_user_id=? OR EXISTS (SELECT 1 FROM project_memberships pm WHERE pm.project_id=p.id AND pm.user_id=? AND pm.member_type='trusted_developer')
@@ -1262,6 +1269,9 @@ const requireWorkbenchRoute = async (c: Ctx, next: () => Promise<void>) => {
 portal.use('/admin/*', requireUser, requireWorkbenchRoute);
 portal.use('/portal/admin/*', requireWorkbenchRoute);
 registerProjectCollaborationRoutes(portal, { sendMail: mailClient });
+// Products (src/products.ts) ride inside this app so the /admin/* session and
+// workbench guard covers them like every other admin route.
+portal.route('/', products);
 
 const integrationCatalog = new Map(INTEGRATION_CATALOG.map(entry => [entry.id, entry]));
 const projectSolutions = (env: Env, id: string) => env.DB.prepare('SELECT solutions FROM projects WHERE id = ?').bind(id).first<{ solutions: string }>();
@@ -1683,19 +1693,6 @@ portal.get('/portal/me', async (c) => {
   const firstPreviewLimit = limitCentsFor(account?.first_preview_limit_usd ?? null, settings.first_preview_limit_usd);
   const filed = new Map((counts.results ?? []).map((row) => [row.project_id, row.n]));
 
-  // Software Factory mode follows the client or the project's owner so
-  // invited frontline teammates on an advanced client's project still get
-  // the factory experience while regular clients stay on the simple portal.
-  const ownerIds = [...new Set((projects ?? []).map((p) => p.owner_user_id).filter((id): id is string => Boolean(id)))];
-  const advancedOwnerRows = ownerIds.length
-    ? await env.DB.prepare(
-        `SELECT id FROM users WHERE advanced = 1 AND id IN (${ownerIds.map(() => '?').join(',')})`,
-      )
-        .bind(...ownerIds)
-        .all<{ id: string }>()
-    : { results: [] as { id: string }[] };
-  const advancedOwners = new Set((advancedOwnerRows.results ?? []).map((row) => row.id));
-
   // How many times each site has gone live: a building gains a floor per
   // publish, and a rollback takes one away. Older sites published before this
   // table existed fall back to one floor when they have a real production deploy.
@@ -1778,7 +1775,17 @@ portal.get('/portal/me', async (c) => {
         lastDigestWeek: project.last_digest_week ?? null,
         projectRole,
         isOwner: project.owner_user_id === user.id || user.role === 'admin',
-        factoryEnabled: Boolean(advanced || (project.owner_user_id ? advancedOwners.has(project.owner_user_id) : false)),
+        // Factory mode is a property of the project's product, never of the
+        // viewer or the project owner; a reporter never sees it.
+        factoryEnabled: Boolean(project.product_factory_enabled) && projectRole !== 'reporter',
+        product: project.product_id
+          ? {
+              id: project.product_id,
+              name: project.product_name ?? null,
+              isDefault: Boolean(project.product_is_default),
+              factoryEnabled: Boolean(project.product_factory_enabled),
+            }
+          : null,
         site,
         sites: rows.map((row) => siteView(row, settings.sitesDomain)),
         setup: setupFor({
@@ -1987,6 +1994,7 @@ portal.post('/portal/projects', async (c) => {
     accountId?: unknown;
     attention?: unknown;
     budgetCents?: unknown;
+    productId?: unknown;
   }>(c);
 
   const kind = isProjectKind(body?.kind) ? body.kind : null;
@@ -2023,6 +2031,20 @@ portal.post('/portal/projects', async (c) => {
   const slug = await uniqueSlug(env, name);
   const repoWanted = mode === 'create' ? 1 : 0;
   const creatorAccess = await accessFor(env, user);
+  // The product it belongs to: a named one they are a member of, or a fresh
+  // default product of their own.
+  const wantedProductId =
+    body?.productId === undefined || body?.productId === null
+      ? null
+      : typeof body.productId === 'string' && body.productId.trim()
+        ? body.productId.trim()
+        : false;
+  if (wantedProductId === false) return reply(c, { error: 'bad_product' }, 400);
+  if (wantedProductId) {
+    const attach = await attachableProduct(env, user, wantedProductId);
+    if (attach !== 'ok') return reply(c, { error: attach }, attach === 'forbidden' ? 403 : 400);
+  }
+  const product = await productStatements(env, { projectId: id, projectSlug: slug, productId: wantedProductId, ownerUserId: user.id, t });
   try {
     await env.DB.batch([
       env.DB.prepare(
@@ -2030,6 +2052,7 @@ portal.post('/portal/projects', async (c) => {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).bind(id, slug, name, kind, JSON.stringify(brief), repo, repoKind, repoWanted, user.id, user.id, t, t),
       env.DB.prepare('INSERT INTO user_projects (user_id, project_id) VALUES (?, ?)').bind(user.id, id),
+      ...product,
       ...(creatorAccess.developerProjectIds.length ? [env.DB.prepare(
         `INSERT INTO project_memberships (project_id,user_id,member_type,granted_by,created_at) VALUES (?,?,'trusted_developer',?,?)`,
       ).bind(id,user.id,user.id,t)] : []),
@@ -4664,7 +4687,7 @@ const userRef = (env: Env, identifier: string) =>
  * start (rule 2). No owner is allowed — an internal project.
  */
 portal.post('/admin/projects', async (c) => {
-  const body = await readJson<{ name?: unknown; slug?: unknown; code?: unknown; repo?: unknown; kind?: unknown; solutions?: unknown; ownerUserId?: unknown }>(c);
+  const body = await readJson<{ name?: unknown; slug?: unknown; code?: unknown; repo?: unknown; kind?: unknown; solutions?: unknown; ownerUserId?: unknown; productId?: unknown }>(c);
   if (body?.solutions !== undefined && !Array.isArray(body.solutions)) return reply(c, { error: 'bad_solutions' }, 400);
   const solutions = cleanSolutions(body?.solutions);
   const name = cleanText(body?.name, MAX_NAME_CHARS);
@@ -4682,7 +4705,16 @@ portal.post('/admin/projects', async (c) => {
     if (!owner) return reply(c, { error: 'owner_not_found' }, 400);
     ownerId = owner.id;
   }
+  // A product to file it under, or a fresh default product of its own.
+  let productId: string | null = null;
+  if (body?.productId !== undefined && body.productId !== null) {
+    if (typeof body.productId !== 'string' || !body.productId.trim()) return reply(c, { error: 'bad_product' }, 400);
+    const product = await c.env.DB.prepare('SELECT id FROM products WHERE id = ?').bind(body.productId.trim()).first<{ id: string }>();
+    if (!product) return reply(c, { error: 'product_not_found' }, 400);
+    productId = body.productId.trim();
+  }
   const id = crypto.randomUUID();
+  const product = await productStatements(c.env, { projectId: id, projectSlug: slug, productId, ownerUserId: ownerId, t: now() });
   try {
     await c.env.DB.batch([
       c.env.DB.prepare(
@@ -4690,6 +4722,7 @@ portal.post('/admin/projects', async (c) => {
       )
         .bind(id, slug, name, kind, repo, repo ? 'repo' : 'none', code === 'create' ? 1 : 0, ownerId, now(), JSON.stringify(solutions)),
       ...(ownerId ? [c.env.DB.prepare('INSERT INTO user_projects (user_id, project_id) VALUES (?, ?)').bind(ownerId, id)] : []),
+      ...product,
     ]);
   } catch {
     return reply(c, { error: 'slug_taken' }, 409);
@@ -5394,7 +5427,8 @@ portal.patch('/admin/clients/:userId', async (c) => {
   }
   // Re-grant the account's one first preview.
   if (body?.grantFirstPreview === true) sets.push(['first_preview_at', null]);
-  // Toggle Software Factory (Advanced) mode in this client's portal.
+  // The advanced flag: this user may switch factory mode on for a product
+  // they are an owner member of. It no longer gates anything by itself.
   if (body?.advanced !== undefined) {
     if (typeof body.advanced !== 'boolean') return reply(c, { error: 'bad_advanced' }, 400);
     sets.push(['advanced', body.advanced ? 1 : 0]);

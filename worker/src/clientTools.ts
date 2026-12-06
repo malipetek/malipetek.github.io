@@ -627,6 +627,61 @@ export const OWNER_TOOLS: ClientTool[] = [
     readOnly: true,
   },
   {
+    name: 'owner_products',
+    title: 'Products',
+    description: 'Every product: its name (null while it is a client’s invisible default), its factory mode, its projects and its members.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    readOnly: true,
+  },
+  {
+    name: 'owner_product_create',
+    title: 'Create a product',
+    description: 'Make a named product projects can be filed under.',
+    inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'], additionalProperties: false },
+    readOnly: false,
+  },
+  {
+    name: 'owner_product_update',
+    title: 'Update a product',
+    description: 'Rename a product — naming a client’s default product promotes it into view — or switch its factory mode.',
+    inputSchema: {
+      type: 'object',
+      properties: { product_id: { type: 'string' }, name: { type: 'string' }, factory_enabled: { type: 'boolean' } },
+      required: ['product_id'],
+      additionalProperties: false,
+    },
+    readOnly: false,
+  },
+  {
+    name: 'owner_product_move_project',
+    title: 'Move a project to a product',
+    description: 'File a project under another product. A default product left empty by the move is deleted.',
+    inputSchema: {
+      type: 'object',
+      properties: { product_id: { type: 'string' }, project_id: { type: 'string' } },
+      required: ['product_id', 'project_id'],
+      additionalProperties: false,
+    },
+    readOnly: false,
+  },
+  {
+    name: 'owner_product_member',
+    title: 'Set a product member',
+    description: 'Give a user a product membership or change their role (owner or member); remove one with remove true. The user may be an account id or an email.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        product_id: { type: 'string' },
+        user_id: { type: 'string', description: 'Account id or email.' },
+        role: { type: 'string', enum: ['owner', 'member'] },
+        remove: { type: 'boolean', description: 'True removes the member instead of setting them.' },
+      },
+      required: ['product_id', 'user_id'],
+      additionalProperties: false,
+    },
+    readOnly: false,
+  },
+  {
     name: 'owner_publish',
     title: 'Publish a site',
     description: 'Take a project’s preview live.',
@@ -975,6 +1030,33 @@ export async function callClientTool(env: Env, ctx: Ctx, token: string | null, n
       return portalCall(env, ctx, token, 'GET', '/admin/queue');
     case 'owner_runs':
       return portalCall(env, ctx, token, 'GET', '/admin/runs');
+    case 'owner_products':
+      return portalCall(env, ctx, token, 'GET', '/admin/products');
+    case 'owner_product_create':
+      return portalCall(env, ctx, token, 'POST', '/admin/products', { name: args.name });
+    case 'owner_product_update': {
+      const product = typeof args.product_id === 'string' ? args.product_id.trim() : '';
+      if (!product) throw new Error('bad_request: pass the product id from owner_products.');
+      const body: Record<string, unknown> = {};
+      if (args.name !== undefined) body.name = args.name;
+      if (args.factory_enabled !== undefined) body.factoryEnabled = args.factory_enabled;
+      return portalCall(env, ctx, token, 'PATCH', `/admin/products/${encodeURIComponent(product)}`, body);
+    }
+    case 'owner_product_move_project': {
+      const product = typeof args.product_id === 'string' ? args.product_id.trim() : '';
+      const project = typeof args.project_id === 'string' ? args.project_id.trim() : '';
+      if (!product || !project) throw new Error('bad_request: pass the product id from owner_products and a project id.');
+      return portalCall(env, ctx, token, 'POST', `/admin/products/${encodeURIComponent(product)}/projects`, { projectId: project });
+    }
+    case 'owner_product_member': {
+      const product = typeof args.product_id === 'string' ? args.product_id.trim() : '';
+      const member = typeof args.user_id === 'string' ? args.user_id.trim() : '';
+      if (!product || !member) throw new Error('bad_request: pass the product id and a user id or email.');
+      if (args.remove === true) {
+        return portalCall(env, ctx, token, 'DELETE', `/admin/products/${encodeURIComponent(product)}/members`, { userId: member });
+      }
+      return portalCall(env, ctx, token, 'PUT', `/admin/products/${encodeURIComponent(product)}/members`, { userId: member, role: args.role });
+    }
     case 'owner_publish':
       return portalCall(env, ctx, token, 'POST', `/admin/projects/${String(args.project_id ?? '')}/site/publish`, {});
     case 'owner_rollback':

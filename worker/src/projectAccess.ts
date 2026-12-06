@@ -71,6 +71,15 @@ export async function authorizeWorkbenchRoute(env: Env, user: Identity, method: 
     const site = await env.DB.prepare('SELECT project_id FROM sites WHERE id = ?').bind(match[1]).first<{project_id:string}>();
     return !!site && canWorkProject(env,user,site.project_id);
   }
+  match = path.match(/^\/admin\/products(?:\/([^/]+))?$/);
+  if (match) {
+    // Products are super-admin, except a product's owner member may PATCH it —
+    // the handler still gates `factoryEnabled` on admin-or-advanced.
+    if (method !== 'PATCH' || match[1] === undefined) return false;
+    return !!(await env.DB.prepare(
+      `SELECT 1 FROM product_members WHERE product_id = ? AND user_id = ? AND role = 'owner'`,
+    ).bind(match[1], user.id).first());
+  }
   match = path.match(/^\/admin\/projects\/([^/]+)(.*)$/);
   if (!match) return false;
   const [,projectId,action] = match;

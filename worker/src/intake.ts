@@ -21,6 +21,7 @@ import { moveSite, moveTicket } from './move.ts';
 import { DEFAULT_ATTENTION } from '../../src/lib/pricing.js';
 import { getSettings } from './queue.ts';
 import { limitCentsFor, mailAliFirstPreview, maybeFirstPreview } from './firstPreview.ts';
+import { productStatements } from './products.ts';
 
 const MAX_ROUNDS = 6;
 const MAX_TOOLS = 20;
@@ -340,6 +341,9 @@ export async function tool(ctx: ToolContext, name: string, args: Record<string, 
            VALUES (?, ?, ?, ?, ?, 'none', 1, ?, ?, ?, ?)`,
         ).bind(id, slug, projectName, kind, JSON.stringify(brief), userId, userId, t, t),
         env.DB.prepare('INSERT INTO user_projects (user_id, project_id) VALUES (?, ?)').bind(userId, id),
+        // The client's own default product — the intake agent never files into
+        // a named one.
+        ...(await productStatements(env, { projectId: id, projectSlug: slug, ownerUserId: userId, t })),
       ]);
       return {
         result: { ok: true, project: { id, slug, name: projectName, kind }, link: links.project(id) },

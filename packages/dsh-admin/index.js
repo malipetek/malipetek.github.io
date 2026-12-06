@@ -3400,6 +3400,110 @@ export function apply(ctx) {
     return dispose;
   }, 'admin: admin_fleet tool');
 
+  ctx.effect(() => {
+    let dispose = null;
+    try {
+      dispose = ctx.tools.register({
+        name: 'admin_products',
+        description: [
+          'The PTech products (ptechsolutions.net): the thing being built. A product groups the projects that build it and holds the factory mode flag; it is not inside a tenant, so its projects can belong to different clients and its members can be any users.',
+          'Every project sits inside exactly one product. A simple client\'s project has an invisible default product (name null, isDefault true) wrapped around it; naming that product promotes it into view, and a default product left empty by a move is deleted.',
+          'Action "list" shows every product with its name, factory mode, project ids and members.',
+          'Action "create" makes a named product. "update" renames one — naming a default product promotes it — or switches its factory mode (factoryEnabled true|false).',
+          'Action "move_project" files a project under a product; the emptied default product is deleted. Action "member" adds a user (account id or email) as owner or member; "remove_member" takes them off.',
+        ].join(' '),
+        parameters: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['action'],
+          properties: {
+            action: {
+              type: 'string',
+              enum: ['list', 'create', 'update', 'move_project', 'member', 'remove_member'],
+              description: 'List products, create a named product, update one (name, factory mode), move a project into a product, or set/remove a member.',
+            },
+            productId: { type: 'string', description: 'Product id, for update, move_project, member and remove_member.' },
+            name: { type: 'string', description: 'Product name, for create and update.' },
+            factoryEnabled: { type: 'boolean', description: 'For update: switch the product\'s Software Factory mode.' },
+            projectId: { type: 'string', description: 'Project id to file under the product, for move_project.' },
+            userId: { type: 'string', description: 'Account id or email, for member and remove_member.' },
+            role: { type: 'string', enum: ['owner', 'member'], description: 'For member: an owner may rename the product and, when their own account allows it, switch factory mode.' },
+          },
+        },
+        output: {
+          schema: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['message'],
+            properties: { message: { type: 'string' } },
+          },
+          render: (_args, value) => [{ type: 'text', text: value.message }],
+        },
+        async execute(args) {
+          const config = await loadConfig();
+          const needProduct = () => {
+            if (typeof args.productId !== 'string' || args.productId.trim() === '') throw new Error('productId is required. List them with action "list".');
+            return args.productId.trim();
+          };
+          const describeProduct = (product) =>
+            `${product.name ?? '(default)'} ${product.isDefault ? '[default]' : ''}${product.factoryEnabled ? ' [factory]' : ''} · ${product.projectIds?.length ?? 0} project(s): ${(product.projectIds ?? []).join(', ') || 'none'} · ${(product.members ?? []).map((m) => `${m.email} (${m.role})`).join(', ') || 'no members'} · id ${product.id}`;
+          switch (args.action) {
+            case 'list': {
+              const { products } = await request(config, '/admin/products');
+              if (!Array.isArray(products) || products.length === 0) return { message: 'No products yet.' };
+              return { message: products.map(describeProduct).join('\n') };
+            }
+            case 'create': {
+              if (typeof args.name !== 'string' || args.name.trim() === '') throw new Error('name is required.');
+              const product = await request(config, '/admin/products', { method: 'POST', body: { name: args.name.trim() } });
+              return { message: `Created product ${product.name} · id ${product.id}.` };
+            }
+            case 'update': {
+              const productId = needProduct();
+              const body = {};
+              if (args.name !== undefined) {
+                if (typeof args.name !== 'string' || args.name.trim() === '') throw new Error('name must be a non-empty string.');
+                body.name = args.name.trim();
+              }
+              if (args.factoryEnabled !== undefined) body.factoryEnabled = args.factoryEnabled === true;
+              if (Object.keys(body).length === 0) throw new Error('Pass a name or factoryEnabled to change.');
+              const product = await request(config, `/admin/products/${encodeURIComponent(productId)}`, { method: 'PATCH', body });
+              return { message: `${describeProduct(product)}` };
+            }
+            case 'move_project': {
+              const productId = needProduct();
+              if (typeof args.projectId !== 'string' || args.projectId.trim() === '') throw new Error('projectId is required.');
+              const result = await request(config, `/admin/products/${encodeURIComponent(productId)}/projects`, { method: 'POST', body: { projectId: args.projectId.trim() } });
+              return {
+                message: `Moved the project under ${result.product?.name ?? productId}.${result.deletedProductId ? ' Its emptied default product was deleted.' : ''}`,
+              };
+            }
+            case 'member':
+            case 'remove_member': {
+              const productId = needProduct();
+              if (typeof args.userId !== 'string' || args.userId.trim() === '') throw new Error('userId is required: an account id or an email.');
+              if (args.action === 'remove_member') {
+                await request(config, `/admin/products/${encodeURIComponent(productId)}/members`, { method: 'DELETE', body: { userId: args.userId.trim() } });
+                return { message: `Removed ${args.userId.trim()} from the product.` };
+              }
+              if (args.role !== 'owner' && args.role !== 'member') throw new Error('role is required: owner or member.');
+              const product = await request(config, `/admin/products/${encodeURIComponent(productId)}/members`, {
+                method: 'PUT',
+                body: { userId: args.userId.trim(), role: args.role },
+              });
+              return { message: `${args.userId.trim()} is now a product ${args.role}.\n${describeProduct(product)}` };
+            }
+            default:
+              throw new Error(`Unknown action "${args.action}".`);
+          }
+        },
+      });
+    } catch (error) {
+      ctx.logger?.warn?.(`admin: could not register admin_products: ${error?.message ?? String(error)}`);
+    }
+    return dispose;
+  }, 'admin: admin_products tool');
+
   // Keep the snapshot warm so the panel has something to render on first open,
   // and so a failure surfaces in the panel rather than waiting for a click.
   // A run's conversation is a ticket's steering surface: while it is open, what

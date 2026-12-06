@@ -984,7 +984,7 @@ const groups = {
 
     // The heartbeat carries a fingerprint so nodes re-read the list at once.
     const beat = await node(`e2e-r-${stamp}`, []);
-    check('the heartbeat carries the project fingerprint', /^\d+:\d+:\d+:\d+$/.test(beat.data?.projects ?? ''), JSON.stringify(beat.data));
+    check('the heartbeat carries the project fingerprint', /^\d+:\d+:\d+:\d+:[0-9a-f]*$/.test(beat.data?.projects ?? ''), JSON.stringify(beat.data));
   },
 
   async cloudflare({ admin }) {
@@ -2294,6 +2294,9 @@ async function main() {
   const vars = {
     DEV_RETURN_LINK: '1',
     RUNNER_TOKEN,
+    // The suite's fake nodes still use the legacy shared token; production
+    // config disables it, so override that flag here like every other secret.
+    DISABLE_LEGACY_RUNNER_TOKEN: '',
     // The suite keeps the closed default so the admin-refusal checks stay
     // meaningful; the owner's production allowlist is a unit-test concern.
     ASSISTANT_EMAILS: '',
