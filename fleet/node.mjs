@@ -234,6 +234,32 @@ async function uploadSession(config, runId, sessionId, ticketId, token) {
 }
 
 /**
+ * Normalize any git remote URL (HTTPS, HTTPS with embedded token, SSH, `.git`
+ * suffix, trailing slash, mixed case) into `host/owner/repo` so two remotes
+ * compare equal iff they point to the same repository.
+ */
+export function canonicalRepo(url) {
+  if (typeof url !== 'string') return '';
+  let text = url.trim();
+  if (!text) return '';
+  text = text.replace(/^https?:\/\/[^/@]*@/i, '');
+  text = text.replace(/^https?:\/\//i, '');
+  text = text.replace(/^ssh:\/\/(?:[^/@]*@)?/i, '');
+  text = text.replace(/^git@([^:]+):/i, '$1/');
+  text = text.replace(/\/+$/, '');
+  text = text.replace(/\.git$/i, '');
+  return text.toLowerCase();
+}
+
+/** Read a checkout's origin remote URL with credentials stripped, or null. */
+async function originOf(dir) {
+  const res = await run('git', ['remote', 'get-url', 'origin'], { cwd: dir }).catch(() => ({ code: 1, stdout: '' }));
+  if (res.code !== 0) return null;
+  const raw = res.stdout.trim();
+  return raw ? raw.replace(/^(https?:\/\/)[^/@]*@/i, '$1') : null;
+}
+
+/**
  * Reconcile the portal's project list with what exists on this machine.
  * Explicit `projects` entries win; anything else is looked up at
  * `<projectsRoot>/<slug>`. The result is the slug list the heartbeat reports,
@@ -255,11 +281,32 @@ async function syncProjects(config) {
       if (!project.repo) await shareRepo(config, project.slug, config.projects[project.slug].path);
       continue;
     }
-    const found = [
-      config.projectsRoot ? join(config.projectsRoot, project.slug) : null,
-      join(config.cloneRoot, project.slug),
-    ].find((p) => p && existsSync(p));
-    let path = found;
+    const want = canonicalRepo(project.repo);
+    let path = null;
+    const manualDir = config.projectsRoot ? join(config.projectsRoot, project.slug) : null;
+    if (manualDir && existsSync(manualDir)) {
+      const actual = want ? await originOf(manualDir) : null;
+      if (want && actual && canonicalRepo(actual) !== want) {
+        log(`${project.slug}: skipping ${manualDir} (origin ${actual} !== ${project.repo})`);
+      } else {
+        path = manualDir;
+      }
+    }
+    const cloneDir = join(config.cloneRoot, project.slug);
+    if (!path && existsSync(cloneDir)) {
+      if (want) {
+        const actual = await originOf(cloneDir);
+        if (!actual || canonicalRepo(actual) !== want) {
+          log(`${project.slug}: cached clone at ${cloneDir} points to ${actual ?? 'unknown'} instead of ${project.repo} — removing stale clone`);
+          ghTokens.delete(project.slug);
+          rmSync(cloneDir, { recursive: true, force: true });
+        } else {
+          path = cloneDir;
+        }
+      } else {
+        path = cloneDir;
+      }
+    }
     if (!path && config.autoClone && project.repo) path = await cloneProject(config, project);
     if (path && !project.repo) await shareRepo(config, project.slug, path);
     if (path) {
@@ -655,6 +702,7 @@ async function cloneProject(config, project) {
     }
   }
   const dir = join(config.cloneRoot, project.slug);
+  if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
   mkdirSync(config.cloneRoot, { recursive: true });
   const clone = (url) =>
     run(
@@ -852,7 +900,21 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
   if (!EXECUTORS[executor]) throw new Error(`this node has no executor "${executor}"`);
 
   const repo = await git(project.path, 'rev-parse', '--show-toplevel');
-  await ghRemote(config, { ...project, slug: ticket.slug }, repo);
+  const expectedRepo = ticket.repo ?? project.repo ?? null;
+  const expectedCanonical = canonicalRepo(expectedRepo);
+  if (expectedCanonical && project.explicit === false) {
+    const actualOrigin = await originOf(repo);
+    if (!actualOrigin || canonicalRepo(actualOrigin) !== expectedCanonical) {
+      if (project.path.startsWith(config.cloneRoot)) {
+        ghTokens.delete(ticket.slug);
+        delete config.projects[ticket.slug];
+        rmSync(project.path, { recursive: true, force: true });
+      }
+      throw new Error(`local checkout for ${ticket.slug} points to ${actualOrigin ?? 'unknown'}, expected ${expectedRepo}`);
+    }
+  }
+  const activeGithubApp = ticket.githubApp !== undefined ? Boolean(ticket.githubApp) : Boolean(project.githubApp);
+  await ghRemote(config, { ...project, repo: expectedRepo ?? project.repo, githubApp: activeGithubApp, slug: ticket.slug }, repo);
   if (project.fetch) {
     const res = await run('git', ['fetch', '--quiet', 'origin'], { cwd: repo, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
     if (res.code !== 0) log(`#${ticket.id} fetch failed, working from the last copy: ${res.stderr.trim().split('\n').pop()}`);

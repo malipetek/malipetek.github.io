@@ -473,3 +473,38 @@ test('/node/git-token accepts per-node ntk_ tokens and enforces project scope', 
     globalThis.fetch = realFetch;
   }
 });
+
+test('heartbeat project fingerprint changes when a repo URL changes, and claim includes authoritative repo + githubApp', async () => {
+  const { sql, env } = fixture();
+  sql.exec(`
+    DELETE FROM ticket_runs;
+    INSERT INTO github_installations(id, user_id, account_login, account_type, repository_selection, created_at, updated_at)
+      VALUES (189539739, 'owner', 'malipetek', 'User', 'all', 1, 1);
+    UPDATE projects SET repo = 'https://github.com/malipetek/petekkoleji.com.tr', github_installation_id = 189539739 WHERE id = 'proj-a';
+    UPDATE tickets SET status = 'approved' WHERE id = 1;
+  `);
+  const macA = await mintNodeToken(env, { nodeId: 'mac-a' });
+  const beatPayload = JSON.stringify({
+    node: { id: 'mac-a', hostname: 'mac-a', os: 'macos', capabilities: [], executors: ['dsh-go'], slugs: ['proj-a'], slots: 1, version: 'test', health: {} },
+    running: [],
+  });
+  const beat1 = (await (
+    await node.request('/node/heartbeat', { method: 'POST', headers: authHeaders(macA.token, true), body: beatPayload }, env)
+  ).json()) as { projects: string };
+
+  sql.exec(`UPDATE projects SET repo = 'https://github.com/petekkoleji/petekkoleji.com', github_installation_id = NULL WHERE id = 'proj-a'`);
+  const beat2 = (await (
+    await node.request('/node/heartbeat', { method: 'POST', headers: authHeaders(macA.token, true), body: beatPayload }, env)
+  ).json()) as { projects: string };
+  assert.notEqual(beat1.projects, beat2.projects, 'changing repo URL must invalidate heartbeat projects fingerprint even when repo count stays 1');
+
+  const claimRes = await node.request(
+    '/node/claim',
+    { method: 'POST', headers: authHeaders(macA.token, true), body: JSON.stringify({ nodeId: 'mac-a' }) },
+    env,
+  );
+  assert.equal(claimRes.status, 200);
+  const claimed = (await claimRes.json()) as any;
+  assert.equal(claimed.ticket.repo, 'https://github.com/petekkoleji/petekkoleji.com');
+  assert.equal(claimed.ticket.githubApp, false);
+});
