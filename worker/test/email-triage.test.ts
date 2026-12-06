@@ -3,14 +3,26 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
 import {
-  askJevForEmail,
-  buildSystemOneRequest,
+  askDecisionModelForEmail,
+  buildDecisionModelInput,
   decideCatchAllRoute,
   triageCatchAllEmail,
   type CatchAllTriageInput,
   type EmailTriageVerdict,
 } from '../src/emailTriage.ts';
 import { handleInbound } from '../src/inbound.ts';
+
+function mockAI(answers: Record<string, unknown>, opts: { throwError?: string; model?: string } = {}) {
+  const calls: { model: string; input: any }[] = [];
+  const AI = {
+    async run(model: string, input: any) {
+      calls.push({ model, input });
+      if (opts.throwError) throw new Error(opts.throwError);
+      return { model: opts.model ?? 'clef', answers, usage: { input_tokens: 420, output_tokens: 0 } };
+    },
+  };
+  return { AI, calls };
+}
 
 function fixture(overrides: Record<string, unknown> = {}) {
   const sql = new DatabaseSync(':memory:');
@@ -64,13 +76,13 @@ function fixture(overrides: Record<string, unknown> = {}) {
     ADMIN_EMAILS: 'mapetek@gmail.com',
     OPS_FORWARD_EMAIL: 'malipetek@gmail.com',
     CATCHALL_FORWARD_EMAIL: 'mapetek@gmail.com',
+    EMAIL_TRIAGE_MODEL: '@cf/cloudflare/clef',
     REPLY_ADDRESS: 'reply@ptechsolutions.net',
     PORTAL_FROM_EMAIL: 'portal@ptechsolutions.net',
     MARKETING_FROM_EMAIL: 'hello@ptechsolutions.net',
     PORTAL_URL: 'https://ptechsolutions.net',
     SITE_URL: 'https://malipetek.dev',
     SESSION_SECRET: 'test-session-secret',
-    TYPESAFE_API_KEY: 'ts_test_key',
     EMAIL: { async send(m: any) { sentMails.push({ binding: 'EMAIL', m }); } },
     MAILER: { async send(m: any) { sentMails.push({ binding: 'MAILER', m }); } },
     ...overrides,
@@ -138,21 +150,16 @@ function makeRawEmail({
   return { message, forwarded, rejected };
 }
 
-function mockJevFetch(answers: Record<string, unknown>, status = 200) {
-  const calls: any[] = [];
-  const fetchImpl = (async (url: string, init?: RequestInit) => {
-    calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null, auth: (init?.headers as any)?.authorization });
-    if (status !== 200) return new Response('upstream error', { status });
-    return new Response(JSON.stringify({ model: 'jev-latest', answers }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    });
-  }) as unknown as typeof fetch;
-  return { fetchImpl, calls };
-}
-
-test('forwarded email from verified admin to portal@ creates D1 ticket with full forwarded body and matched project', async () => {
-  const { sql, env } = fixture();
+test('forwarded email from verified admin to portal@ creates D1 ticket via Workers AI Clef with full forwarded body and matched project', async () => {
+  const { AI, calls } = mockAI({
+    work_request: { noul: 0.94 },
+    outreach_reply: { noul: 0.02 },
+    technical_or_ops: { noul: 0.45 },
+    unsolicited_spam: { noul: 0.01 },
+    mentions_project: { noul: 0.91 },
+    project_slug: { choice: 'acme-app', confidence: 0.89 },
+  });
+  const { sql, env } = fixture({ AI });
   const { message, forwarded, rejected } = makeRawEmail({
     from: 'malipetek@gmail.com',
     to: 'portal@ptechsolutions.net',
@@ -167,20 +174,13 @@ test('forwarded email from verified admin to portal@ creates D1 ticket with full
     ].join('\n'),
   });
 
-  const { fetchImpl, calls } = mockJevFetch({
-    work_request: { noul: 0.94 },
-    outreach_reply: { noul: 0.02 },
-    technical_or_ops: { noul: 0.45 },
-    unsolicited_spam: { noul: 0.01 },
-    mentions_project: { noul: 0.91 },
-    project_slug: { choice: 'acme-app', confidence: 0.89 },
-  });
-
-  await handleInbound(message, env, { triageFetch: fetchImpl });
+  await handleInbound(message, env);
 
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].body.state.is_forwarded, true);
-  assert.ok(calls[0].body.questions.project_slug);
+  assert.equal(calls[0].model, '@cf/cloudflare/clef');
+  assert.equal(calls[0].input.model, 'clef');
+  assert.equal(calls[0].input.state.is_forwarded, true);
+  assert.ok(calls[0].input.questions.project_slug);
   assert.equal(forwarded.length, 0);
   assert.equal(rejected.length, 0);
 
@@ -196,7 +196,13 @@ test('forwarded email from verified admin to portal@ creates D1 ticket with full
 });
 
 test('unknown external sender asking for work NEVER creates a D1 ticket and forwards safely to Ali', async () => {
-  const { sql, env } = fixture();
+  const { AI } = mockAI({
+    work_request: { noul: 0.92 },
+    outreach_reply: { noul: 0.1 },
+    technical_or_ops: { noul: 0.25 },
+    unsolicited_spam: { noul: 0.03 },
+  });
+  const { sql, env } = fixture({ AI });
   const { message, forwarded, rejected } = makeRawEmail({
     from: 'founder@newcompany.io',
     to: 'portal@ptechsolutions.net',
@@ -204,14 +210,7 @@ test('unknown external sender asking for work NEVER creates a D1 ticket and forw
     body: 'We need someone to fix our checkout bug this week.',
   });
 
-  const { fetchImpl } = mockJevFetch({
-    work_request: { noul: 0.92 },
-    outreach_reply: { noul: 0.1 },
-    technical_or_ops: { noul: 0.25 },
-    unsolicited_spam: { noul: 0.03 },
-  });
-
-  await handleInbound(message, env, { triageFetch: fetchImpl });
+  await handleInbound(message, env);
 
   const count = (sql.prepare('SELECT COUNT(*) AS n FROM tickets').get() as any).n;
   assert.equal(count, 0);
@@ -219,8 +218,9 @@ test('unknown external sender asking for work NEVER creates a D1 ticket and forw
   assert.equal(rejected.length, 0);
 });
 
-test('known marketing contact replying to arbitrary catch-all address routes directly to marketing with zero Jev calls', async () => {
-  const { sql, env } = fixture();
+test('known marketing contact replying to arbitrary catch-all address routes directly to marketing with zero AI calls', async () => {
+  const { AI, calls } = mockAI({});
+  const { sql, env } = fixture({ AI });
   const { message, forwarded, rejected } = makeRawEmail({
     from: 'lead@shop.example',
     to: 'sales@ptechsolutions.net',
@@ -228,8 +228,7 @@ test('known marketing contact replying to arbitrary catch-all address routes dir
     body: 'Please unsubscribe me from this list.',
   });
 
-  const { fetchImpl, calls } = mockJevFetch({});
-  await handleInbound(message, env, { triageFetch: fetchImpl });
+  await handleInbound(message, env);
 
   assert.equal(calls.length, 0);
   assert.equal(forwarded.length, 0);
@@ -239,7 +238,13 @@ test('known marketing contact replying to arbitrary catch-all address routes dir
 });
 
 test('technical/billing email with Auto-Submitted: auto-generated is NOT dropped and forwards to Ali', async () => {
-  const { env } = fixture();
+  const { AI } = mockAI({
+    work_request: { noul: 0.05 },
+    outreach_reply: { noul: 0.01 },
+    technical_or_ops: { noul: 0.95 },
+    unsolicited_spam: { noul: 0.02 },
+  });
+  const { env } = fixture({ AI });
   const { message, forwarded, rejected } = makeRawEmail({
     from: 'billing@cloudflare.com',
     to: 'billing@ptechsolutions.net',
@@ -248,21 +253,15 @@ test('technical/billing email with Auto-Submitted: auto-generated is NOT dropped
     extraHeaders: ['Auto-Submitted: auto-generated', 'Precedence: bulk'],
   });
 
-  const { fetchImpl } = mockJevFetch({
-    work_request: { noul: 0.05 },
-    outreach_reply: { noul: 0.01 },
-    technical_or_ops: { noul: 0.95 },
-    unsolicited_spam: { noul: 0.02 },
-  });
-
-  await handleInbound(message, env, { triageFetch: fetchImpl });
+  await handleInbound(message, env);
 
   assert.deepEqual(forwarded, ['malipetek@gmail.com']);
   assert.equal(rejected.length, 0);
 });
 
 test('strict vacation auto-responder on catch-all is dropped safely', async () => {
-  const { env } = fixture();
+  const { AI, calls } = mockAI({});
+  const { env } = fixture({ AI });
   const { message, forwarded, rejected } = makeRawEmail({
     from: 'someone@example.com',
     to: 'info@ptechsolutions.net',
@@ -271,8 +270,7 @@ test('strict vacation auto-responder on catch-all is dropped safely', async () =
     extraHeaders: ['Auto-Submitted: auto-replied'],
   });
 
-  const { fetchImpl, calls } = mockJevFetch({});
-  await handleInbound(message, env, { triageFetch: fetchImpl });
+  await handleInbound(message, env);
 
   assert.equal(calls.length, 0);
   assert.equal(forwarded.length, 0);
@@ -280,7 +278,13 @@ test('strict vacation auto-responder on catch-all is dropped safely', async () =
 });
 
 test('general business email routes to Akif catch-all destination', async () => {
-  const { env } = fixture();
+  const { AI } = mockAI({
+    work_request: { noul: 0.12 },
+    outreach_reply: { noul: 0.18 },
+    technical_or_ops: { noul: 0.08 },
+    unsolicited_spam: { noul: 0.05 },
+  });
+  const { env } = fixture({ AI });
   const { message, forwarded, rejected } = makeRawEmail({
     from: 'partner@agency.example',
     to: 'info@ptechsolutions.net',
@@ -288,56 +292,50 @@ test('general business email routes to Akif catch-all destination', async () => 
     body: 'Hi team, would love to meet up and talk about collaborating on local clients.',
   });
 
-  const { fetchImpl } = mockJevFetch({
-    work_request: { noul: 0.12 },
-    outreach_reply: { noul: 0.18 },
-    technical_or_ops: { noul: 0.08 },
-    unsolicited_spam: { noul: 0.05 },
-  });
-
-  await handleInbound(message, env, { triageFetch: fetchImpl });
+  await handleInbound(message, env);
 
   assert.deepEqual(forwarded, ['mapetek@gmail.com']);
   assert.equal(rejected.length, 0);
 });
 
 test('high-confidence spam from unknown sender is dropped while borderline spam still forwards safely', async () => {
-  const { env } = fixture();
-
+  const spamAI = mockAI({
+    work_request: { noul: 0.03 },
+    outreach_reply: { noul: 0.02 },
+    technical_or_ops: { noul: 0.01 },
+    unsolicited_spam: { noul: 0.96 },
+  });
+  const { env: spamEnv } = fixture({ AI: spamAI.AI });
   const spam = makeRawEmail({
     from: 'promo@seo-blast.biz',
     to: 'info@ptechsolutions.net',
     subject: 'Buy 10,000 backlinks today!!!',
     body: 'Guaranteed #1 Google ranking click here now.',
   });
-  const spamJev = mockJevFetch({
-    work_request: { noul: 0.03 },
-    outreach_reply: { noul: 0.02 },
-    technical_or_ops: { noul: 0.01 },
-    unsolicited_spam: { noul: 0.96 },
-  });
-  await handleInbound(spam.message, env, { triageFetch: spamJev.fetchImpl });
+  await handleInbound(spam.message, spamEnv);
   assert.equal(spam.forwarded.length, 0);
   assert.equal(spam.rejected.length, 0);
 
+  const borderlineAI = mockAI({
+    work_request: { noul: 0.05 },
+    outreach_reply: { noul: 0.05 },
+    technical_or_ops: { noul: 0.05 },
+    unsolicited_spam: { noul: 0.78 },
+  });
+  const { env: borderlineEnv } = fixture({ AI: borderlineAI.AI });
   const borderline = makeRawEmail({
     from: 'hello@newsletter.example',
     to: 'info@ptechsolutions.net',
     subject: 'Monthly founder update',
     body: 'Here is our monthly update.',
   });
-  const borderlineJev = mockJevFetch({
-    work_request: { noul: 0.05 },
-    outreach_reply: { noul: 0.05 },
-    technical_or_ops: { noul: 0.05 },
-    unsolicited_spam: { noul: 0.78 },
-  });
-  await handleInbound(borderline.message, env, { triageFetch: borderlineJev.fetchImpl });
+  await handleInbound(borderline.message, borderlineEnv);
   assert.deepEqual(borderline.forwarded, ['mapetek@gmail.com']);
 });
 
-test('DMARC aggregate report on catch-all routes deterministically to marketing without calling Jev', async () => {
-  const { sql, env } = fixture();
+test('DMARC aggregate report on catch-all routes deterministically to marketing without calling AI', async () => {
+  const { AI, calls } = mockAI({});
+  const { sql, env } = fixture({ AI });
   const { message, forwarded } = makeRawEmail({
     from: 'noreply-dmarc-support@google.com',
     to: 'dmarc@ptechsolutions.net',
@@ -345,8 +343,7 @@ test('DMARC aggregate report on catch-all routes deterministically to marketing 
     body: 'DMARC aggregate XML attached.',
   });
 
-  const { fetchImpl, calls } = mockJevFetch({});
-  await handleInbound(message, env, { triageFetch: fetchImpl });
+  await handleInbound(message, env);
 
   assert.equal(calls.length, 0);
   assert.equal(forwarded.length, 0);
@@ -354,33 +351,32 @@ test('DMARC aggregate report on catch-all routes deterministically to marketing 
   assert.equal(ev?.kind, 'dmarc_report');
 });
 
-test('fail-safe: TypeSafe HTTP 500 or missing TYPESAFE_API_KEY NEVER drops mail and falls back cleanly', async () => {
-  const { env: envNoKey } = fixture({ TYPESAFE_API_KEY: undefined });
+test('fail-safe: Workers AI throw or missing AI binding NEVER drops mail and falls back cleanly', async () => {
+  const { env: envNoAI } = fixture({ AI: undefined });
   const general = makeRawEmail({
     from: 'customer@example.com',
     to: 'anything@ptechsolutions.net',
     subject: 'Quick question',
     body: 'Hello, do you build custom web apps?',
   });
-  await handleInbound(general.message, envNoKey);
+  await handleInbound(general.message, envNoAI);
   assert.deepEqual(general.forwarded, ['mapetek@gmail.com']);
   assert.equal(general.rejected.length, 0);
 
-  const { env: envWithKey } = fixture();
+  const { AI: brokenAI } = mockAI({}, { throwError: 'Workers AI 503 overloaded' });
+  const { env: envBrokenAI } = fixture({ AI: brokenAI });
   const ops = makeRawEmail({
     from: 'alerts@github.com',
     to: 'ops@ptechsolutions.net',
     subject: 'Security alert',
     body: 'Dependabot found a vulnerability.',
   });
-  const failing = mockJevFetch({}, 500);
-  await handleInbound(ops.message, envWithKey, { triageFetch: failing.fetchImpl });
+  await handleInbound(ops.message, envBrokenAI);
   assert.deepEqual(ops.forwarded, ['malipetek@gmail.com']);
   assert.equal(ops.rejected.length, 0);
 });
 
-test('askJevForEmail validates response payload and buildSystemOneRequest omits project_slug for unknown senders', async () => {
-  const { env } = fixture();
+test('supports @cf/cloudflare/clef-flash and typesafe/jev on Workers AI and validates bad payloads', async () => {
   const input: CatchAllTriageInput = {
     recipientLocal: 'info',
     envelopeFrom: 'x@example.com',
@@ -394,13 +390,26 @@ test('askJevForEmail validates response payload and buildSystemOneRequest omits 
     isMarketingContact: false,
     candidateProjects: [{ id: 'p1', slug: 's1', name: 'S1', repo: null, brief: null }],
   };
-  const req = buildSystemOneRequest(input);
-  assert.equal('project_slug' in req.questions, false);
 
-  const badFetch = mockJevFetch({ work_request: { noul: 0.9 } });
-  const res = await askJevForEmail(env, input, { fetchImpl: badFetch.fetchImpl });
-  assert.equal(res.ok, false);
+  const flashInput = buildDecisionModelInput(input, '@cf/cloudflare/clef-flash');
+  assert.equal(flashInput.model, 'clef-flash');
+  assert.equal('project_slug' in flashInput.questions, false);
 
+  const jevInput = buildDecisionModelInput(input, 'typesafe/jev');
+  assert.equal('model' in jevInput, false);
+
+  const badAI = mockAI({ work_request: { noul: 0.9 } });
+  const { env: badEnv } = fixture({ AI: badAI.AI });
+  const badRes = await askDecisionModelForEmail(badEnv, input);
+  assert.equal(badRes.ok, false);
+
+  const goodAI = mockAI({
+    work_request: { noul: 0.1 },
+    outreach_reply: { noul: 0.85 },
+    technical_or_ops: { noul: 0.1 },
+    unsolicited_spam: { noul: 0.05 },
+  });
+  const { env: jevEnv } = fixture({ AI: goodAI.AI, EMAIL_TRIAGE_MODEL: 'typesafe/jev' });
   const verdict: EmailTriageVerdict = {
     workRequest: 0.1,
     outreachReply: 0.85,
@@ -409,19 +418,12 @@ test('askJevForEmail validates response payload and buildSystemOneRequest omits 
     mentionsProject: null,
     projectSlug: null,
     projectConfidence: null,
-    model: 'jev-latest',
+    model: 'typesafe/jev',
   };
-  const decision = decideCatchAllRoute(input, verdict, env);
-  assert.equal(decision.channel, 'marketing');
+  assert.equal(decideCatchAllRoute(input, verdict, jevEnv).channel, 'marketing');
 
-  const full = await triageCatchAllEmail(env, input, {
-    fetchImpl: mockJevFetch({
-      work_request: { noul: 0.1 },
-      outreach_reply: { noul: 0.85 },
-      technical_or_ops: { noul: 0.1 },
-      unsolicited_spam: { noul: 0.05 },
-    }).fetchImpl,
-  });
+  const full = await triageCatchAllEmail(jevEnv, input);
   assert.equal(full.channel, 'marketing');
-  assert.equal(full.mode, 'jev');
+  assert.equal(full.mode, 'workers_ai');
+  assert.equal(goodAI.calls[0].model, 'typesafe/jev');
 });

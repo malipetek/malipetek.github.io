@@ -76,7 +76,8 @@
     "REPLY_ADDRESS": "reply@ptechsolutions.net",
     // Outreach mail: cold and warm email, and the inbox replies land in.
     "MARKETING_FROM_EMAIL": "hello@ptechsolutions.net",
-    // Catch-all Email Routing destinations (verified Cloudflare Email Routing addresses).
+    // Catch-all Email Routing destinations and Workers AI decision model (src/emailTriage.ts).
+    "EMAIL_TRIAGE_MODEL": "@cf/cloudflare/clef",
     "OPS_FORWARD_EMAIL": "malipetek@gmail.com",
     "CATCHALL_FORWARD_EMAIL": "mapetek@gmail.com",
     // Amazon SES, when the desk's sender is set to it (keys are secrets).
@@ -134,8 +135,8 @@
     { "binding": "SITES", "bucket_name": "malipetek-sites" },
   ],
 
-  // Workers AI: m2m100, the translation bridge's fallback engine (src/translate.ts).
-  // DeepSeek is the main one: `wrangler secret put DEEPSEEK_API_KEY`.
+  // Workers AI: Clef catch-all email decision router (src/emailTriage.ts) and
+  // m2m100 translation fallback (src/translate.ts).
   "ai": { "binding": "AI" },
 
   // Cloudflare Email Service. Requires ptechsolutions.net (portal mail) and

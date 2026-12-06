@@ -17,11 +17,11 @@
  *   hello@…                       outreach. A reply or an opt-out stops that
  *                                 contact's sequence; bounces are recorded;
  *                                 everything else is forwarded to Ali.
- *   <anything else>@…             catch-all. Triaged by TypeSafe Jev (src/emailTriage.ts)
+ *   <anything else>@…             catch-all. Triaged by Workers AI Clef (src/emailTriage.ts)
  *                                 into a portal ticket (verified portal users),
  *                                 marketing, Ali's ops inbox, Akif's general inbox,
  *                                 or dropped if high-confidence unsolicited spam.
- *                                 Fails safe to forwarding if Jev is unavailable.
+ *                                 Fails safe to forwarding if Workers AI is unavailable.
  *
  * Nothing here can approve or run anything — inbound mail only adds messages,
  * `new` tickets, marketing events, or safe forwards. Auto-replies are dropped
@@ -251,11 +251,7 @@ async function candidateProjectsForUser(env: Env, user: TriageUser): Promise<Tri
   return results ?? [];
 }
 
-export async function handleInbound(
-  message: ForwardableEmailMessage,
-  env: Env,
-  opts: { triageFetch?: typeof fetch } = {},
-): Promise<void> {
+export async function handleInbound(message: ForwardableEmailMessage, env: Env): Promise<void> {
   const to = bare(message.to);
   const from = bare(message.from);
   const [local, domain] = to.split('@');
@@ -414,7 +410,7 @@ export async function handleInbound(
     return;
   }
 
-  /* —— catch-all — Jev System One decision router —— */
+  /* —— catch-all — Workers AI Clef decision router —— */
   if (isStrictAutoReply(message.headers)) return drop('catchall-auto-reply');
 
   const { subject, fullBody, isForwarded, headers, headerFrom, files } = await readBody(message);
@@ -437,23 +433,19 @@ export async function handleInbound(
     }
   }
 
-  const decision = await triageCatchAllEmail(
-    env,
-    {
-      recipientLocal: local,
-      envelopeFrom: from,
-      headerFrom,
-      verified: senderVerdict.ok,
-      subject,
-      body: fullBody,
-      isForwarded,
-      attachmentNames: files.map((f) => f.name),
-      user,
-      isMarketingContact,
-      candidateProjects,
-    },
-    { fetchImpl: opts.triageFetch },
-  );
+  const decision = await triageCatchAllEmail(env, {
+    recipientLocal: local,
+    envelopeFrom: from,
+    headerFrom,
+    verified: senderVerdict.ok,
+    subject,
+    body: fullBody,
+    isForwarded,
+    attachmentNames: files.map((f) => f.name),
+    user,
+    isMarketingContact,
+    candidateProjects,
+  });
 
   console.log(
     'inbound_catchall',
@@ -504,7 +496,7 @@ export async function handleInbound(
       return;
     }
     case 'drop_spam': {
-      return drop(`jev_spam:${decision.reason}`);
+      return drop(`triage_spam:${decision.reason}`);
     }
   }
 }
