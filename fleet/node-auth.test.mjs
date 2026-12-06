@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 
-import { api, fetchCredentials, runTokenFor, stepSink } from './node.mjs';
+import { api, canonicalRepo, fetchCredentials, runTokenFor, stepSink } from './node.mjs';
 import { connectorProxyEnv, createRunConnectorProxyClient, invokeConnectorProxy } from './connector-proxy.mjs';
 import { connectorProxySection } from './prompt.mjs';
 import { runEnv } from './executors.mjs';
@@ -191,4 +191,23 @@ test('the node module imports without starting a node', async () => {
   // file neither claimed work nor exited the process.
   assert.equal(typeof api, 'function');
   assert.equal(typeof stepSink, 'function');
+});
+
+test('canonicalRepo normalizes HTTPS, token-embedded HTTPS, SSH, .git, slash, and case identically', () => {
+  assert.equal(
+    canonicalRepo('https://x-access-token:ghs_secret@github.com/Malipetek/petekkoleji.com.tr.git/'),
+    'github.com/malipetek/petekkoleji.com.tr',
+  );
+  assert.equal(
+    canonicalRepo('git@github.com:petekkoleji/petekkoleji.com.git'),
+    'github.com/petekkoleji/petekkoleji.com',
+  );
+  assert.equal(
+    canonicalRepo('https://github.com/PetekKoleji/petekkoleji.com'),
+    'github.com/petekkoleji/petekkoleji.com',
+  );
+  assert.notEqual(
+    canonicalRepo('https://github.com/malipetek/petekkoleji.com.tr'),
+    canonicalRepo('https://github.com/petekkoleji/petekkoleji.com'),
+  );
 });

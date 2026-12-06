@@ -13,7 +13,7 @@
  * needs" — `queueView` says which, and the cron in cloudflare.ts mails Ali once
  * when an item has waited too long for a node that is not coming.
  */
-import { now, type Env } from './shared.ts';
+import { now, sha256, type Env } from './shared.ts';
 import { aiCents, billOf, HOURLY_USD, money } from '../../src/lib/pricing.js';
 import { priorRuns, type PriorRun } from './runs.ts';
 import {
@@ -482,35 +482,56 @@ export async function heartbeat(
         .bind(...visibleSlugs)
         .all<{ site: string; slug: string }>()
     : { results: [] as { site: string; slug: string }[] };
-  // A fingerprint of the project list: when it changes (a project, a repo, a
-  // repo to make) the node re-reads /node/projects now instead of in ten minutes.
+  // A fingerprint of the project list: when it changes (a project, a repo URL,
+  // a GitHub installation, or a repo to make) the node re-reads /node/projects
+  // now instead of in ten minutes.
   // The project-list fingerprint must describe only what this credential may
   // see: a scoped token's /node/projects is filtered, so its change signal is too.
   const shape = await (async () => {
     if (allowedProjectIds !== null) {
-      if (!allowedProjectIds.length) return { n: 0, repos: 0, wanted: 0, allocating: 0 };
+      if (!allowedProjectIds.length) return { n: 0, repos: 0, wanted: 0, allocating: 0, repoSig: '' };
       const inScope = allowedProjectIds.map(() => '?').join(',');
-      return env.DB.prepare(
+      const [summary, repoRows] = await Promise.all([
+        env.DB.prepare(
+          `SELECT count(*) AS n,
+                  coalesce(sum(repo IS NOT NULL AND repo <> ''), 0) AS repos,
+                  coalesce(sum(repo_wanted = 1 AND repo_error IS NULL AND (repo IS NULL OR repo = '')), 0) AS wanted,
+                  (SELECT count(*) FROM sites s WHERE s.state = 'allocating' AND s.project_id IN (${inScope})) AS allocating
+             FROM projects WHERE id IN (${inScope})`,
+        )
+          .bind(...allowedProjectIds, ...allowedProjectIds)
+          .first<{ n: number; repos: number; wanted: number; allocating: number }>(),
+        env.DB.prepare(
+          `SELECT slug, repo, github_installation_id FROM projects WHERE id IN (${inScope}) ORDER BY slug`,
+        )
+          .bind(...allowedProjectIds)
+          .all<{ slug: string; repo: string | null; github_installation_id: number | null }>(),
+      ]);
+      const rawSig = (repoRows.results ?? []).map((r) => `${r.slug}|${r.repo ?? ''}|${r.github_installation_id ?? ''}`).join('\n');
+      const repoSig = rawSig ? (await sha256(rawSig)).slice(0, 12) : '';
+      return summary ? { ...summary, repoSig } : null;
+    }
+    const [summary, repoRows] = await Promise.all([
+      env.DB.prepare(
         `SELECT count(*) AS n,
                 coalesce(sum(repo IS NOT NULL AND repo <> ''), 0) AS repos,
                 coalesce(sum(repo_wanted = 1 AND repo_error IS NULL AND (repo IS NULL OR repo = '')), 0) AS wanted,
-                (SELECT count(*) FROM sites s WHERE s.state = 'allocating' AND s.project_id IN (${inScope})) AS allocating
-           FROM projects WHERE id IN (${inScope})`,
-      )
-        .bind(...allowedProjectIds, ...allowedProjectIds)
-        .first<{ n: number; repos: number; wanted: number; allocating: number }>();
-    }
-    return env.DB.prepare(
-      `SELECT count(*) AS n,
-              coalesce(sum(repo IS NOT NULL AND repo <> ''), 0) AS repos,
-              coalesce(sum(repo_wanted = 1 AND repo_error IS NULL AND (repo IS NULL OR repo = '')), 0) AS wanted,
-              (SELECT count(*) FROM sites WHERE state = 'allocating') AS allocating
-         FROM projects`,
-    ).first<{ n: number; repos: number; wanted: number; allocating: number }>();
+                (SELECT count(*) FROM sites WHERE state = 'allocating') AS allocating
+           FROM projects`,
+      ).first<{ n: number; repos: number; wanted: number; allocating: number }>(),
+      env.DB.prepare('SELECT slug, repo, github_installation_id FROM projects ORDER BY slug').all<{
+        slug: string;
+        repo: string | null;
+        github_installation_id: number | null;
+      }>(),
+    ]);
+    const rawSig = (repoRows.results ?? []).map((r) => `${r.slug}|${r.repo ?? ''}|${r.github_installation_id ?? ''}`).join('\n');
+    const repoSig = rawSig ? (await sha256(rawSig)).slice(0, 12) : '';
+    return summary ? { ...summary, repoSig } : null;
   })();
 
   return {
-    projects: shape ? `${shape.n}:${shape.repos}:${shape.wanted}:${shape.allocating}` : '',
+    projects: shape ? `${shape.n}:${shape.repos}:${shape.wanted}:${shape.allocating}:${shape.repoSig}` : '',
     draining: row?.draining === 1,
     cancel: [...(cancelled.results ?? []), ...(lost.results ?? [])].map((r) => r.id),
     leaseSeconds: LEASE_SECONDS,
@@ -608,6 +629,10 @@ export interface NodeClaim {
     budget_usd_left?: number | null;
     slug: string;
     project_name: string;
+    /** The project's authoritative repository URL at claim time so nodes never run on a stale clone. */
+    repo?: string | null;
+    /** Whether the project's repository is reached through the GitHub App installation. */
+    githubApp?: boolean;
     /** The project's standing rules the run must follow. */
     houseRules?: string[];
     /** The project's frozen corners: paths a run must not change casually. */
@@ -819,11 +844,20 @@ export async function claimForNode(
 
   const ticketRow = await env.DB.prepare(
     `SELECT t.id, t.project_id, COALESCE(t.title_en, t.title) AS title, t.kind, t.source, t.priority, t.attention, t.budget_cents,
-            t.first_preview, p.slug, p.name AS project_name, p.house_rules, p.protected_areas, t.work_packet
+            t.first_preview, p.slug, p.name AS project_name, p.repo, p.github_installation_id, p.house_rules, p.protected_areas, t.work_packet
        FROM tickets t JOIN projects p ON p.id = t.project_id WHERE t.id = ?`,
   )
     .bind(picked.id)
-    .first<NodeClaim['ticket'] & { project_id: string; house_rules: string; protected_areas: string; work_packet: string | null }>();
+    .first<
+      NodeClaim['ticket'] & {
+        project_id: string;
+        repo: string | null;
+        github_installation_id: number | null;
+        house_rules: string;
+        protected_areas: string;
+        work_packet: string | null;
+      }
+    >();
   let resolvedHouseRules = ticketRow ? parseHouseRules(ticketRow.house_rules) : [];
   if (ticketRow) {
     const claimTenant = await ensureProjectTenant(env, ticketRow.project_id).catch(() => null);
@@ -854,6 +888,8 @@ export async function claimForNode(
         first_preview: ticketRow.first_preview,
         slug: ticketRow.slug,
         project_name: ticketRow.project_name,
+        repo: ticketRow.repo ?? null,
+        githubApp: Boolean(ticketRow.github_installation_id),
         houseRules: resolvedHouseRules,
         protectedAreas: parseProtectedAreas(ticketRow.protected_areas),
         workPacket: parseWorkPacket(ticketRow.work_packet),
