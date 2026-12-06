@@ -136,7 +136,7 @@ import {
 } from './sites.ts';
 import { grantedAccounts, connectionRow } from './cfaccess.ts';
 import { registerProjectCollaborationRoutes } from './projectCollaboration.ts';
-import { ensureRepo, useClientRepo, installationToken } from './ghapp.ts';
+import { ensureRepo, useClientRepo, installationToken, verifyProjectGitHub } from './ghapp.ts';
 import { accessFor, authorizeWorkbenchRoute, canWorkProject, isSuperAdmin, ownsProject, projectScope, sealProjectSecret, openProjectSecret } from './projectAccess.ts';
 import { hasVaultKey } from './vault.ts';
 import { moveSite, moveTicket, promotePrimary } from './move.ts';
@@ -4912,21 +4912,28 @@ portal.patch('/admin/projects/:id', async (c) => {
   } : null });
 });
 
-/** Name the project's repo. Replaces whatever was there, and stops any pending creation. */
+/** Name the project's repo. Replaces whatever was there, resolves an eligible GitHub App install, and stops any pending creation. */
 portal.put('/admin/projects/:id/repo', async (c) => {
   const body = await readJson<{ repo?: unknown }>(c);
   const repo = cleanRepo(body?.repo);
   if (!repo || /^https:\/\/[^/]*@/i.test(repo)) return reply(c, { error: 'bad_repo' }, 400);
-  const res = await c.env.DB.prepare(
-    `UPDATE projects SET repo = ?, repo_kind = 'repo', repo_wanted = 0, repo_error = NULL,
-            repo_claim_node = NULL, repo_claim_at = NULL, github_installation_id = NULL WHERE id = ?`,
-  )
-    .bind(repo, c.req.param('id'))
-    .run();
-  if (!res.meta.changes) return reply(c, { error: 'not_found' }, 404);
+  const id = c.req.param('id');
+  const checked = await verifyProjectGitHub(c.env, id, { repo, probeApi: true, persist: true });
+  if (!checked) return reply(c, { error: 'not_found' }, 404);
   // An allocating site was waiting for exactly this.
-  if (await getSite(c.env, c.req.param('id'))) await advanceSite(c.env, c.req.param('id'));
-  return reply(c, { ok: true, repo });
+  if (await getSite(c.env, id)) await advanceSite(c.env, id);
+  return reply(c, {
+    ok: true,
+    repo: checked.repo ?? repo,
+    github: {
+      connected: checked.connected,
+      verified: checked.verified,
+      installationId: checked.installationId,
+      accountLogin: checked.accountLogin,
+      reason: checked.reason,
+      detail: checked.detail,
+    },
+  });
 });
 
 /** Ask the fleet to create the repo now: clears a failed attempt and any zip wait. */

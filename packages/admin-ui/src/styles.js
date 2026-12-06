@@ -1433,7 +1433,12 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
 .aw-onb__msg--user { align-self: flex-end; max-width: 90%; background: var(--ui-accent-wash, var(--aw-accent-wash)); border: 1px solid color-mix(in srgb, var(--ui-accent, var(--aw-accent)) 28%, transparent); }
 .aw-onb__msg--assistant { align-self: flex-start; background: var(--ui-bg-raised, var(--aw-surface-raised)); border: 1px solid var(--ui-border, var(--aw-hairline)); }
 .aw-onb__msgmeta { font-size: var(--ui-fs-xs, var(--aw-type-xs, 11px)); color: var(--ui-ink-2, var(--aw-ink-2)); text-transform: uppercase; letter-spacing: .04em; }
-.aw-onb__msgbody { margin: 0; white-space: pre-wrap; line-height: 1.5; overflow-wrap: anywhere; }
+.aw-onb__msgbody { margin: 0; line-height: 1.5; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 6px; }
+.aw-onb__msgbody > p { margin: 0; }
+.aw-onb__msgbody code { font-family: var(--ui-mono, var(--aw-mono)); font-size: .9em; padding: 1px 5px; border-radius: 5px; background: color-mix(in srgb, var(--ui-ink, var(--aw-ink)) 8%, transparent); }
+.aw-onb__mdlist { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.aw-onb__mdhead { margin: 0; }
+.aw-onb__code { margin: 0; padding: 8px 10px; border-radius: 8px; overflow-x: auto; font-family: var(--ui-mono, var(--aw-mono)); font-size: var(--ui-fs-xs, var(--aw-type-xs, 11px)); background: color-mix(in srgb, var(--ui-ink, var(--aw-ink)) 6%, transparent); }
 .aw-onb__msgactions { display: flex; flex-wrap: wrap; gap: 4px; }
 /* A message's text action is a flex child: without this it stretches and
    centres its label, reading as detached from the message it belongs to. */
