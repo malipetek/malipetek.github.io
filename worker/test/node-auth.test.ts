@@ -13,6 +13,7 @@ import {
   revokeNodeToken,
   revokeRunTokens,
 } from '../src/nodeAuth.ts';
+import { github } from '../src/github.ts';
 import { node } from '../src/node.ts';
 
 function fixture(extra: Record<string, unknown> = {}) {
@@ -411,4 +412,64 @@ test('heartbeat: a scoped token renews only in-scope runs and sees only in-scope
   const run2 = sql.prepare(`SELECT lease_expires_at FROM ticket_runs WHERE id = 2`).get() as any;
   assert.ok(run1.lease_expires_at > 1);
   assert.equal(run2.lease_expires_at, null);
+});
+
+test('/node/git-token accepts per-node ntk_ tokens and enforces project scope', async () => {
+  const pair = await crypto.subtle.generateKey(
+    { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+    true,
+    ['sign', 'verify'],
+  );
+  const pem = `-----BEGIN PRIVATE KEY-----\n${Buffer.from(await crypto.subtle.exportKey('pkcs8', pair.privateKey)).toString('base64')}\n-----END PRIVATE KEY-----`;
+  const { sql, env } = fixture({
+    RUNNER_TOKEN: 'legacy-runner-token',
+    GITHUB_APP_ID: '123',
+    GITHUB_APP_PRIVATE_KEY: pem,
+  });
+  sql.exec(`
+    INSERT INTO github_installations(id, user_id, account_login, account_type, repository_selection, created_at, updated_at)
+      VALUES (189539739, 'owner', 'malipetek', 'User', 'all', 1, 1);
+    UPDATE projects SET repo = 'https://github.com/malipetek/petekkoleji.com.tr', github_installation_id = 189539739 WHERE id = 'proj-a';
+    UPDATE projects SET repo = 'https://github.com/malipetek/other-repo', github_installation_id = 189539739 WHERE id = 'proj-b';
+  `);
+  const g500 = await mintNodeToken(env, { nodeId: 'g500', allowedProjectIds: ['proj-a'] });
+
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init: any) => {
+    assert.equal(String(input), 'https://api.github.com/app/installations/189539739/access_tokens');
+    assert.deepEqual(JSON.parse(init.body).repositories, ['petekkoleji.com.tr']);
+    return new Response(JSON.stringify({ token: 'ghs_node_scoped', expires_at: '2030-01-01T00:00:00Z' }), { status: 201 });
+  }) as typeof fetch;
+  try {
+    const ok = await github.request(
+      '/node/git-token',
+      { method: 'POST', headers: authHeaders(g500.token, true), body: JSON.stringify({ slug: 'proj-a' }) },
+      env,
+    );
+    assert.equal(ok.status, 200);
+    assert.deepEqual(await ok.json(), {
+      ok: true,
+      token: 'ghs_node_scoped',
+      expiresAt: 1893456000,
+      repo: 'https://github.com/malipetek/petekkoleji.com.tr',
+    });
+
+    // Scoped node token is forbidden from requesting a token for another project.
+    const forbidden = await github.request(
+      '/node/git-token',
+      { method: 'POST', headers: authHeaders(g500.token, true), body: JSON.stringify({ slug: 'proj-b' }) },
+      env,
+    );
+    assert.equal(forbidden.status, 403);
+
+    // Unauthenticated requests are rejected.
+    const unauth = await github.request(
+      '/node/git-token',
+      { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ slug: 'proj-a' }) },
+      env,
+    );
+    assert.equal(unauth.status, 401);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
