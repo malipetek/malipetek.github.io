@@ -1,13 +1,17 @@
 /*
- * Catch-all email decision model (TypeSafe System One / Jev).
+ * Catch-all email decision model (Cloudflare Workers AI — Clef / System One).
+ *
+ * Uses the Worker's built-in `env.AI` binding (`@cf/cloudflare/clef` by default,
+ * also compatible with `@cf/cloudflare/clef-flash` and `typesafe/jev` on Workers AI)
+ * — zero external API keys required.
  *
  * All question wording, criteria, thresholds and the deterministic routing
  * truth table live in this one module so routing behavior is auditable in a
  * single place.
  *
  * Design:
- *   - Judgments from Jev, decisions in code. Jev answers atomic, concrete
- *     questions about the inbound email in one parallel System One request.
+ *   - Judgments from Clef, decisions in code. Clef evaluates atomic, concrete
+ *     questions about the inbound email in one parallel System One call.
  *   - Deterministic code maps calibrated probabilities + sender verification
  *     state into one of five channels:
  *       1. ticket          — verified portal client/admin asking for project work
@@ -15,16 +19,15 @@
  *       3. forward_ops     — technical/ops/billing/hosting or unverified work request → Ali
  *       4. forward_general — general business mail or ambiguous cases → Akif catch-all
  *       5. drop_spam       — strictly high-confidence unsolicited junk from unknown senders
- *   - Fail-safe: a missing TYPESAFE_API_KEY or any API/network error NEVER drops
+ *   - Fail-safe: a missing AI binding or any inference error/timeout NEVER drops
  *     or bounces mail — it falls back deterministically to forwarding.
  */
 import { isAutomatedReport } from './marketing.ts';
 import { primaryAdminEmail, type Env } from './shared.ts';
 
-export const DEFAULT_TYPESAFE_API_BASE = 'https://api.typesafe.ai';
-export const DEFAULT_TYPESAFE_MODEL = 'jev-latest';
+export const DEFAULT_EMAIL_TRIAGE_MODEL = '@cf/cloudflare/clef';
 export const DEFAULT_CATCHALL_FORWARD_EMAIL = 'mapetek@gmail.com';
-const TRIAGE_TIMEOUT_MS = 12_000;
+const TRIAGE_TIMEOUT_MS = 15_000;
 const MAX_CANDIDATE_PROJECTS = 12;
 
 export const THRESHOLDS = {
@@ -35,7 +38,7 @@ export const THRESHOLDS = {
   spamActionMax: 0.2,
 } as const;
 
-/** Local parts that belong to technical/ops even when Jev is unavailable. */
+/** Local parts that belong to technical/ops even when the decision model is unavailable. */
 export const OPS_LOCAL_PARTS = new Set([
   'ops',
   'admin',
@@ -103,7 +106,7 @@ export interface CatchAllDecision {
   target?: string;
   projectId?: string | null;
   reason: string;
-  mode: 'deterministic' | 'jev' | 'fallback';
+  mode: 'deterministic' | 'workers_ai' | 'fallback';
   verdict?: EmailTriageVerdict;
   error?: string;
 }
@@ -151,12 +154,13 @@ const BASE_QUESTIONS = {
   },
 } as const;
 
-/** Sanitize strings for TypeSafe System One JSON payloads: no control chars, no lone surrogates. */
+/** Sanitize strings for System One JSON payloads: no control chars, no lone surrogates. */
 export function printable(value: unknown, maxLen?: number): string {
   const raw = String(value ?? '');
-  const wellFormed = typeof (raw as string & { toWellFormed?: () => string }).toWellFormed === 'function'
-    ? (raw as string & { toWellFormed: () => string }).toWellFormed()
-    : raw;
+  const wellFormed =
+    typeof (raw as string & { toWellFormed?: () => string }).toWellFormed === 'function'
+      ? (raw as string & { toWellFormed: () => string }).toWellFormed()
+      : raw;
   const clean = wellFormed
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
     .replace(/\s+/g, ' ')
@@ -173,7 +177,7 @@ export function catchAllForwardEmail(env: Env): string {
 }
 
 /**
- * Fast deterministic routes that need zero model tokens:
+ * Fast deterministic routes that need zero inference tokens:
  *   1. DMARC aggregate reports → marketing desk (logs dmarc_report quietly)
  *   2. Verified known marketing contact (who is not a portal user) → marketing desk
  */
@@ -195,7 +199,7 @@ export function preTriageCatchAll(input: CatchAllTriageInput): CatchAllDecision 
   return null;
 }
 
-/** Safe fallback when TYPESAFE_API_KEY is unset or the TypeSafe API errors/times out. */
+/** Safe fallback when Workers AI is unbound or inference errors/times out. */
 export function fallbackCatchAllRoute(input: CatchAllTriageInput, env: Env, reason: string, error?: string): CatchAllDecision {
   const local = input.recipientLocal.trim().toLowerCase();
   if (OPS_LOCAL_PARTS.has(local)) {
@@ -216,8 +220,19 @@ export function fallbackCatchAllRoute(input: CatchAllTriageInput, env: Env, reas
   };
 }
 
-/** Build the TypeSafe System One request payload for one catch-all email. */
-export function buildSystemOneRequest(input: CatchAllTriageInput, model = DEFAULT_TYPESAFE_MODEL) {
+/**
+ * `@cf/cloudflare/clef` requires an inner `model` selector (`"clef"` or `"clef-flash"`),
+ * whereas `typesafe/jev*` on Workers AI takes `{ state, questions }` directly.
+ */
+function innerModelSelector(modelId: string): string | undefined {
+  if (modelId === '@cf/cloudflare/clef') return 'clef';
+  if (modelId === '@cf/cloudflare/clef-flash') return 'clef-flash';
+  if (modelId === '@cf/cloudflare/clef-omni') return 'clef-omni';
+  return undefined;
+}
+
+/** Build the Workers AI System One input payload for one catch-all email. */
+export function buildDecisionModelInput(input: CatchAllTriageInput, modelId = DEFAULT_EMAIL_TRIAGE_MODEL) {
   const projects = input.verified && input.user ? input.candidateProjects.slice(0, MAX_CANDIDATE_PROJECTS) : [];
   const includeProjectMatch = projects.length >= 2;
 
@@ -262,7 +277,8 @@ export function buildSystemOneRequest(input: CatchAllTriageInput, model = DEFAUL
     };
   }
 
-  return { model, state, questions };
+  const selector = innerModelSelector(modelId);
+  return selector ? { model: selector, state, questions } : { state, questions };
 }
 
 function readNoul(answers: Record<string, any> | undefined, key: string): number | null {
@@ -270,84 +286,75 @@ function readNoul(answers: Record<string, any> | undefined, key: string): number
   return typeof val === 'number' && Number.isFinite(val) ? val : null;
 }
 
-export type JevCallResult =
+export type DecisionCallResult =
   | { ok: true; verdict: EmailTriageVerdict }
   | { ok: false; reason: string; error: string };
 
-/** Query TypeSafe System One (Jev) once with all triage questions bundled in parallel. */
-export async function askJevForEmail(
+/** Run the Workers AI decision model (`@cf/cloudflare/clef` or `typesafe/jev`) via `env.AI`. */
+export async function askDecisionModelForEmail(
   env: Env,
   input: CatchAllTriageInput,
-  opts: { fetchImpl?: typeof fetch; timeoutMs?: number; retries?: number; backoffMs?: number } = {},
-): Promise<JevCallResult> {
-  const apiKey = (env.TYPESAFE_API_KEY ?? '').trim();
-  if (!apiKey) {
-    return { ok: false, reason: 'missing_api_key', error: 'TYPESAFE_API_KEY not configured' };
+  opts: { timeoutMs?: number } = {},
+): Promise<DecisionCallResult> {
+  if (!env.AI) {
+    return { ok: false, reason: 'missing_ai_binding', error: 'Workers AI binding (AI) not configured' };
   }
-  const fetchImpl = opts.fetchImpl ?? fetch;
-  const base = (env.TYPESAFE_API_BASE ?? DEFAULT_TYPESAFE_API_BASE).replace(/\/+$/, '');
-  const model = (env.TYPESAFE_MODEL ?? '').trim() || DEFAULT_TYPESAFE_MODEL;
+  const modelId = (env.EMAIL_TRIAGE_MODEL ?? '').trim() || DEFAULT_EMAIL_TRIAGE_MODEL;
+  const payload = buildDecisionModelInput(input, modelId);
   const timeoutMs = opts.timeoutMs ?? TRIAGE_TIMEOUT_MS;
-  const retries = opts.retries ?? 1;
-  const backoffMs = opts.backoffMs ?? 500;
-  const payload = buildSystemOneRequest(input, model);
 
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      const res = await fetchImpl(`${base}/v1/systemone`, {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${apiKey}`,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      if ((res.status === 429 || res.status === 529) && attempt < retries) {
-        await new Promise((r) => setTimeout(r, backoffMs * 2 ** attempt));
-        continue;
-      }
-      if (!res.ok) {
-        const text = (await res.text().catch(() => '')).slice(0, 200);
-        return { ok: false, reason: `typesafe_http_${res.status}`, error: `HTTP ${res.status}: ${text}` };
-      }
-      const data = (await res.json()) as { model?: string; answers?: Record<string, any> };
-      const workRequest = readNoul(data.answers, 'work_request');
-      const outreachReply = readNoul(data.answers, 'outreach_reply');
-      const technicalOrOps = readNoul(data.answers, 'technical_or_ops');
-      const unsolicitedSpam = readNoul(data.answers, 'unsolicited_spam');
-      if (workRequest === null || outreachReply === null || technicalOrOps === null || unsolicitedSpam === null) {
-        return { ok: false, reason: 'typesafe_bad_payload', error: 'Missing required noul answers from TypeSafe response' };
-      }
-      const mentionsProject = readNoul(data.answers, 'mentions_project');
-      const projectSlug = typeof data.answers?.project_slug?.choice === 'string' ? data.answers.project_slug.choice : null;
-      const projectConfidence =
-        typeof data.answers?.project_slug?.confidence === 'number' && Number.isFinite(data.answers.project_slug.confidence)
-          ? data.answers.project_slug.confidence
-          : null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const runPromise = (env.AI as unknown as { run(model: string, input: unknown): Promise<unknown> }).run(modelId, payload);
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`Workers AI timeout after ${timeoutMs}ms`)), timeoutMs);
+    });
+    const raw = (await Promise.race([runPromise, timeoutPromise])) as Record<string, any> | null;
+    const data = raw && typeof raw === 'object' && 'result' in raw && raw.result ? (raw.result as Record<string, any>) : raw;
+    const answers = data?.answers as Record<string, any> | undefined;
 
+    const workRequest = readNoul(answers, 'work_request');
+    const outreachReply = readNoul(answers, 'outreach_reply');
+    const technicalOrOps = readNoul(answers, 'technical_or_ops');
+    const unsolicitedSpam = readNoul(answers, 'unsolicited_spam');
+    if (workRequest === null || outreachReply === null || technicalOrOps === null || unsolicitedSpam === null) {
       return {
-        ok: true,
-        verdict: {
-          workRequest,
-          outreachReply,
-          technicalOrOps,
-          unsolicitedSpam,
-          mentionsProject,
-          projectSlug,
-          projectConfidence,
-          model: typeof data.model === 'string' ? data.model : model,
-        },
+        ok: false,
+        reason: 'workers_ai_bad_payload',
+        error: 'Missing required noul answers from Workers AI decision response',
       };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return { ok: false, reason: 'typesafe_fetch_error', error: msg.slice(0, 200) };
     }
+
+    const mentionsProject = readNoul(answers, 'mentions_project');
+    const projectSlug = typeof answers?.project_slug?.choice === 'string' ? answers.project_slug.choice : null;
+    const projectConfidence =
+      typeof answers?.project_slug?.confidence === 'number' && Number.isFinite(answers.project_slug.confidence)
+        ? answers.project_slug.confidence
+        : null;
+
+    return {
+      ok: true,
+      verdict: {
+        workRequest,
+        outreachReply,
+        technicalOrOps,
+        unsolicitedSpam,
+        mentionsProject,
+        projectSlug,
+        projectConfidence,
+        model: typeof data?.model === 'string' ? `${modelId}:${data.model}` : modelId,
+      },
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, reason: 'workers_ai_error', error: msg.slice(0, 200) };
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
 /**
- * Pure deterministic truth table: maps Jev's calibrated probabilities + sender
+ * Pure deterministic truth table: maps calibrated probabilities + sender
  * verification state into a single concrete routing decision.
  */
 export function decideCatchAllRoute(
@@ -379,8 +386,8 @@ export function decideCatchAllRoute(
     return {
       channel: 'ticket',
       projectId,
-      reason: projectId ? 'jev_work_request_matched_project' : 'jev_work_request',
-      mode: 'jev',
+      reason: projectId ? 'decision_work_request_matched_project' : 'decision_work_request',
+      mode: 'workers_ai',
       verdict,
     };
   }
@@ -393,8 +400,8 @@ export function decideCatchAllRoute(
   ) {
     return {
       channel: 'marketing',
-      reason: 'jev_outreach_reply',
-      mode: 'jev',
+      reason: 'decision_outreach_reply',
+      mode: 'workers_ai',
       verdict,
     };
   }
@@ -406,8 +413,8 @@ export function decideCatchAllRoute(
     return {
       channel: 'forward_ops',
       target: opsForwardEmail(env),
-      reason: input.user ? 'jev_unverified_work_request' : 'jev_external_work_request',
-      mode: 'jev',
+      reason: input.user ? 'decision_unverified_work_request' : 'decision_external_work_request',
+      mode: 'workers_ai',
       verdict,
     };
   }
@@ -416,8 +423,8 @@ export function decideCatchAllRoute(
     return {
       channel: 'forward_ops',
       target: opsForwardEmail(env),
-      reason: 'jev_technical_or_ops',
-      mode: 'jev',
+      reason: 'decision_technical_or_ops',
+      mode: 'workers_ai',
       verdict,
     };
   }
@@ -434,19 +441,19 @@ export function decideCatchAllRoute(
   ) {
     return {
       channel: 'drop_spam',
-      reason: 'jev_high_confidence_spam',
-      mode: 'jev',
+      reason: 'decision_high_confidence_spam',
+      mode: 'workers_ai',
       verdict,
     };
   }
 
-  // 5. Ops/technical alias tie-breaker when Jev is ambiguous (0.3..0.7).
+  // 5. Ops/technical alias tie-breaker when probabilities are ambiguous (0.3..0.7).
   if (OPS_LOCAL_PARTS.has(local) && verdict.unsolicitedSpam < THRESHOLDS.yes) {
     return {
       channel: 'forward_ops',
       target: opsForwardEmail(env),
-      reason: 'jev_ambiguous_ops_alias',
-      mode: 'jev',
+      reason: 'decision_ambiguous_ops_alias',
+      mode: 'workers_ai',
       verdict,
     };
   }
@@ -455,33 +462,33 @@ export function decideCatchAllRoute(
   return {
     channel: 'forward_general',
     target: catchAllForwardEmail(env),
-    reason: 'jev_general_catchall',
-    mode: 'jev',
+    reason: 'decision_general_catchall',
+    mode: 'workers_ai',
     verdict,
   };
 }
 
-/** Full catch-all email triage pipeline: deterministic fast-paths → Jev → fail-safe. */
+/** Full catch-all email triage pipeline: deterministic fast-paths → Workers AI Clef → fail-safe. */
 export async function triageCatchAllEmail(
   env: Env,
   input: CatchAllTriageInput,
-  opts: { fetchImpl?: typeof fetch; timeoutMs?: number } = {},
+  opts: { timeoutMs?: number } = {},
 ): Promise<CatchAllDecision> {
   const fast = preTriageCatchAll(input);
   if (fast) return fast;
 
-  const jev = await askJevForEmail(env, input, opts);
-  if (!jev.ok) {
+  const res = await askDecisionModelForEmail(env, input, opts);
+  if (!res.ok) {
     console.error(
       'email_triage_unavailable',
       JSON.stringify({
         local: input.recipientLocal,
         from: input.headerFrom || input.envelopeFrom,
-        reason: jev.reason,
-        error: jev.error,
+        reason: res.reason,
+        error: res.error,
       }),
     );
-    return fallbackCatchAllRoute(input, env, jev.reason, jev.error);
+    return fallbackCatchAllRoute(input, env, res.reason, res.error);
   }
-  return decideCatchAllRoute(input, jev.verdict, env);
+  return decideCatchAllRoute(input, res.verdict, env);
 }
