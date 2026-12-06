@@ -10,6 +10,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { useAdmin } from './store.js';
 import { INTEGRATION_CATALOG, SOLUTION_CATALOG } from './solutions.js';
 import { errorText } from './format.js';
+import { markdownBlocks } from './markdown.js';
 import { Button, Chips, Dot, ErrorNote, Tag } from './ui.jsx';
 import { IntegrationFieldsModal, XcodeCloudWorkflowModal, clientStepsText } from './project-solutions.jsx';
 import { RepoModal } from './fleet.jsx';
@@ -57,6 +58,35 @@ export const __onboardingStore = onboardingStore;
 
 export const isOnboardingSnapshot = (snap) =>
   Boolean(snap && Array.isArray(snap.steps) && snap.steps.length && snap.progress && snap.state);
+
+function OnboardingMarkdown({ text }) {
+  return markdownBlocks(text).map((block, index) => {
+    if (block.type === 'code') return <pre key={index} className="aw-onb__code">{block.text}</pre>;
+    if (block.type === 'list') {
+      const items = block.items.map((item, at) => <li key={at}><OnboardingInline spans={item.spans} /></li>);
+      return block.ordered
+        ? <ol key={index} className="aw-onb__mdlist">{items}</ol>
+        : <ul key={index} className="aw-onb__mdlist">{items}</ul>;
+    }
+    if (block.type === 'heading') return <p key={index} className="aw-onb__mdhead"><strong><OnboardingInline spans={block.spans} /></strong></p>;
+    return <p key={index}><OnboardingInline spans={block.spans} /></p>;
+  });
+}
+
+function OnboardingInline({ spans }) {
+  return spans.map((span, index) => {
+    if (span.type === 'strong') return <strong key={index}><OnboardingInline spans={span.spans} /></strong>;
+    if (span.type === 'em') return <em key={index}><OnboardingInline spans={span.spans} /></em>;
+    if (span.type === 'code') return <code key={index}>{span.text}</code>;
+    if (span.type === 'link') {
+      if (/^https?:\/\//i.test(span.href ?? '')) {
+        return <a key={index} href={span.href} target="_blank" rel="noreferrer"><OnboardingInline spans={span.spans} /></a>;
+      }
+      return <span key={index} title={span.href}><OnboardingInline spans={span.spans} /></span>;
+    }
+    return span.text;
+  });
+}
 
 const stepStateLabel = (state, required) =>
   state === 'done' ? 'done'
@@ -386,16 +416,25 @@ export function ProjectOnboarding({ project, refresh }) {
 
             <div className="aw-onb__actions">
               {activeStep.kind === 'github' ? (
-                <Button
-                  size="sm"
-                  kind={activeStep.state === 'done' ? 'default' : 'primary'}
-                  onClick={() => setModal({
-                    kind: 'custom',
-                    render: (close) => <RepoModal project={project} onClose={() => { close(); load(); void refresh?.(); }} />,
-                  })}
-                >
-                  {activeStep.state === 'done' ? 'Manage repository' : 'Connect GitHub repository'}
-                </Button>
+                <>
+                  <Button
+                    size="sm"
+                    kind={activeStep.state === 'done' ? 'default' : 'primary'}
+                    onClick={() => setModal({
+                      kind: 'custom',
+                      render: (close) => <RepoModal project={project} onClose={() => { close(); load(); void refresh?.(); }} />,
+                    })}
+                  >
+                    {activeStep.state === 'done' ? 'Manage repository' : 'Connect GitHub repository'}
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={sending}
+                    onClick={() => void sendChat('Check if my GitHub repo is ready now')}
+                  >
+                    {sending ? 'Checking…' : 'Verify GitHub'}
+                  </Button>
+                </>
               ) : null}
 
               {activeStep.kind === 'integration' && activeEntry ? (
@@ -503,7 +542,7 @@ export function ProjectOnboarding({ project, refresh }) {
                     <div className="aw-onb__msgmeta">
                       <span>{m.role === 'user' ? (m.authorName || 'You') : 'Onboarding guide'}</span>
                     </div>
-                    <p className="aw-onb__msgbody">{m.body}</p>
+                    <div className="aw-onb__msgbody"><OnboardingMarkdown text={m.body} /></div>
                     {m.actions?.length ? (
                       <div className="aw-onb__msgactions">
                         {m.actions.map((act, i) => (

@@ -227,3 +227,28 @@ test('a reply without steps renders no guide instead of crashing the Setup tab',
   }
   assert.match(view.renderGuide(SAMPLE_SNAP), /aw-onb/);
 });
+
+test('onboarding chat messages render Markdown bold and inline code instead of raw asterisks and backticks, and GitHub step exposes Verify GitHub', () => {
+  const html = view.renderGuide({
+    ...SAMPLE_SNAP,
+    activeStepId: 'github',
+    state: { ...SAMPLE_SNAP.state, currentStep: 'github' },
+    messages: [
+      {
+        id: 10,
+        role: 'assistant',
+        actorRole: 'assistant',
+        authorName: 'PTech Onboarding Guide',
+        body: 'Verified **GitHub access** for `malipetek/petekkoleji.com.tr`.\n\n1. Open **Connections**\n2. Click `Save`',
+        actions: [],
+        suggestedStep: null,
+        createdAt: 200,
+      },
+    ],
+  });
+  assert.match(html, /<strong>GitHub access<\/strong>/);
+  assert.match(html, /<code>malipetek\/petekkoleji\.com\.tr<\/code>/);
+  assert.match(html, /<ol class="aw-onb__mdlist">/);
+  assert.doesNotMatch(html, /\*\*GitHub access\*\*/);
+  assert.match(html, /Verify GitHub/);
+});

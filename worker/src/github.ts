@@ -184,21 +184,31 @@ github.get('/auth/github/callback', async (c) => {
  * connection limited to other repos fails at clone time and says so.
  */
 export async function linkProjects(env: Env, userId: string) {
+  const userRow = await env.DB.prepare('SELECT role FROM users WHERE id = ?')
+    .bind(userId)
+    .first<{ role: string }>();
+  const isAdmin = userRow?.role === 'admin';
+
+  const scopeClause = isAdmin
+    ? '1 = 1'
+    : 'id IN (SELECT project_id FROM user_projects WHERE user_id = ?) OR owner_user_id = ?';
+  const scopeParams = isAdmin ? [userId, userId] : [userId, userId, userId, userId];
+
   await env.DB.prepare(
     `UPDATE projects SET
         github_installation_id = (
           SELECT i.id FROM github_installations i
-           WHERE i.user_id = ?1 AND i.account_login <> ''
+           WHERE i.user_id = ? AND i.account_login <> ''
              AND lower(projects.repo) LIKE 'https://github.com/' || lower(i.account_login) || '/%'
            LIMIT 1),
         repo_error = NULL
       WHERE github_installation_id IS NULL AND repo IS NOT NULL
-        AND (id IN (SELECT project_id FROM user_projects WHERE user_id = ?1) OR owner_user_id = ?1)
+        AND (${scopeClause})
         AND EXISTS (SELECT 1 FROM github_installations i
-                     WHERE i.user_id = ?1 AND i.account_login <> ''
+                     WHERE i.user_id = ? AND i.account_login <> ''
                        AND lower(projects.repo) LIKE 'https://github.com/' || lower(i.account_login) || '/%')`,
   )
-    .bind(userId)
+    .bind(...scopeParams)
     .run();
 
   // A repo may be under an org or a collaborator account rather than the

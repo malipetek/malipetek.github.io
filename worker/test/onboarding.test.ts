@@ -10,7 +10,11 @@ import {
   steerProjectCaptain,
   updateOnboardingState,
 } from '../src/onboarding.ts';
+import { verifyProjectGitHub } from '../src/ghapp.ts';
+import { linkProjects } from '../src/github.ts';
+import { portal } from '../src/portal.ts';
 import { sealProjectSecret } from '../src/projectAccess.ts';
+import { sha256 } from '../src/shared.ts';
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -336,4 +340,208 @@ test('buildProjectOnboarding, updateOnboardingState and chatProjectOnboarding ru
     assert.equal(dismissed.ok, true);
     if (dismissed.ok) assert.equal(dismissed.action, 'dismissed');
   }
+});
+
+function sqliteEnv() {
+  const sql = new DatabaseSync(':memory:');
+  for (const file of readdirSync(new URL('../migrations/', import.meta.url))
+    .filter((f) => f.endsWith('.sql'))
+    .sort()) {
+    sql.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  }
+  const DB = {
+    prepare(query: string) {
+      let values: unknown[] = [];
+      const stmt = {
+        bind(...args: unknown[]) {
+          values = args.map((v) => (v === undefined ? null : v));
+          return stmt;
+        },
+        async first() {
+          return sql.prepare(query).get(...(values as never[])) ?? null;
+        },
+        async all() {
+          return { results: sql.prepare(query).all(...(values as never[])) };
+        },
+        async run() {
+          const r = sql.prepare(query).run(...(values as never[]));
+          return { meta: { changes: Number(r.changes) } };
+        },
+      };
+      return stmt;
+    },
+    async batch(statements: { run: () => Promise<unknown> }[]) {
+      return Promise.all(statements.map((s) => s.run()));
+    },
+  };
+  const env = {
+    DB,
+    RATE_LIMIT: { async get() { return null; }, async put() {} },
+    SESSION_SECRET: 'test-session-secret-0123456789abcdef',
+    PORTAL_URL: 'https://ptechsolutions.net',
+  } as any;
+  return { sql, env };
+}
+
+test('verifyProjectGitHub & buildProjectOnboarding detect PTech agency repo on client-owned project and never borrow another client install', async () => {
+  __resetOnboardingCacheForTests();
+  const { sql, env } = sqliteEnv();
+  sql.exec(`
+    INSERT INTO users (id, email, role, created_at, verified_at) VALUES
+      ('u-admin', 'malipetek@gmail.com', 'admin', 100, 100),
+      ('u-client', 'petekkoleji2023@gmail.com', 'client', 100, 100),
+      ('u-stranger', 'stranger@example.com', 'client', 100, 100);
+    INSERT INTO github_installations (id, user_id, account_login, account_type, repository_selection, created_at, updated_at) VALUES
+      (189539739, 'u-admin', 'malipetek', 'User', 'all', 100, 200),
+      (999, 'u-stranger', 'stranger-org', 'Organization', 'all', 100, 200);
+    INSERT INTO projects (id, slug, name, kind, repo, repo_kind, solutions, owner_user_id, github_installation_id, created_at) VALUES
+      ('p-petek', 'petekkoleji', 'Petek Koleji', 'existing', 'https://github.com/malipetek/petekkoleji.com.tr', 'repo', '["web"]', 'u-client', NULL, 100),
+      ('p-isolated', 'isolated', 'Isolated Client', 'existing', 'https://github.com/stranger-org/app', 'repo', '["web"]', 'u-client', NULL, 100);
+  `);
+
+  // 1. Client-owned project whose repo lives in PTech's admin GitHub account self-heals on load.
+  const snap = await buildProjectOnboarding(env, 'p-petek', 'admin', {
+    getGitHubToken: async (_env, id) => {
+      assert.equal(id, 189539739);
+      return { token: 'ghs_agency' };
+    },
+    fetchImpl: (async (input: any) => {
+      const url = String(input);
+      if (url === 'https://api.github.com/repos/malipetek/petekkoleji.com.tr') {
+        return json({ full_name: 'malipetek/petekkoleji.com.tr', default_branch: 'main', private: true });
+      }
+      return json({}, 404);
+    }) as typeof fetch,
+  });
+  assert.ok(snap);
+  assert.equal(snap.github?.connected, true);
+  assert.equal(snap.github?.verified, true);
+  assert.equal(snap.github?.via, 'agency');
+  assert.equal(snap.github?.installationId, 189539739);
+  assert.equal(snap.steps.find((s) => s.id === 'github')?.state, 'done');
+  assert.equal(
+    (sql.prepare("SELECT github_installation_id FROM projects WHERE id = 'p-petek'").get() as any).github_installation_id,
+    189539739,
+  );
+
+  // 2. Rule #2: another client's GitHub installation is NEVER borrowed or attached.
+  const isolated = await verifyProjectGitHub(env, 'p-isolated', {
+    getGitHubToken: async () => {
+      throw new Error('must never mint a token for another client installation');
+    },
+  });
+  assert.ok(isolated);
+  assert.equal(isolated.connected, false);
+  assert.equal(isolated.reason, 'owner_no_github');
+  assert.match(isolated.detail, /petekkoleji2023@gmail\.com/);
+  assert.equal(
+    (sql.prepare("SELECT github_installation_id FROM projects WHERE id = 'p-isolated'").get() as any).github_installation_id,
+    null,
+  );
+});
+
+test('verify_github tool updates corrected repo URL, diagnoses 404 repo_not_granted honestly, and PUT /admin/projects/:id/repo preserves eligible installation', async () => {
+  __resetOnboardingCacheForTests();
+  const { sql, env } = sqliteEnv();
+  sql.exec(`
+    INSERT INTO users (id, email, role, created_at, verified_at) VALUES
+      ('u-admin', 'malipetek@gmail.com', 'admin', 100, 100),
+      ('u-client', 'petekkoleji2023@gmail.com', 'client', 100, 100);
+    INSERT INTO github_installations (id, user_id, account_login, account_type, repository_selection, created_at, updated_at) VALUES
+      (189539739, 'u-admin', 'malipetek', 'User', 'selected', 100, 200);
+    INSERT INTO projects (id, slug, name, kind, repo, repo_kind, solutions, owner_user_id, github_installation_id, created_at) VALUES
+      ('p-petek', 'petekkoleji', 'Petek Koleji', 'existing', 'https://github.com/malipetek/petekkoleji', 'repo', '["web"]', 'u-client', NULL, 100);
+  `);
+
+  // Missing repo returns exact repo_not_granted diagnosis (never marks connected).
+  const missing = await verifyProjectGitHub(env, 'p-petek', {
+    getGitHubToken: async () => ({ token: 'ghs_selected' }),
+    fetchImpl: (async () => json({ message: 'Not Found' }, 404)) as typeof fetch,
+  });
+  assert.ok(missing);
+  assert.equal(missing.connected, false);
+  assert.equal(missing.reason, 'repo_not_granted');
+  assert.match(missing.detail, /selected repositories only/);
+
+  // Onboarding agent verify_github tool accepts corrected repo URL and verifies live access.
+  let turn = 0;
+  const chat = await chatProjectOnboarding(
+    env,
+    'p-petek',
+    { userId: 'u-admin', email: 'malipetek@gmail.com', name: 'Ali', role: 'admin' },
+    'https://github.com/malipetek/petekkoleji.com.tr not petekkoleji',
+    { stepId: 'github' },
+    {
+      getGitHubToken: async () => ({ token: 'ghs_selected' }),
+      fetchImpl: (async (input: any) => {
+        const url = String(input);
+        if (url === 'https://api.github.com/repos/malipetek/petekkoleji.com.tr') {
+          return json({ full_name: 'malipetek/petekkoleji.com.tr', default_branch: 'main', private: true });
+        }
+        return json({ message: 'Not Found' }, 404);
+      }) as typeof fetch,
+      chatImpl: async () => {
+        turn += 1;
+        if (turn === 1) {
+          return {
+            message: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [
+                {
+                  id: 'tc-gh-1',
+                  type: 'function',
+                  function: {
+                    name: 'verify_github',
+                    arguments: JSON.stringify({ repo: 'https://github.com/malipetek/petekkoleji.com.tr' }),
+                  },
+                },
+              ],
+            },
+          };
+        }
+        return {
+          message: {
+            role: 'assistant',
+            content: 'Updated and verified `malipetek/petekkoleji.com.tr` — GitHub is connected.',
+          },
+        };
+      },
+    },
+  );
+  assert.equal(chat.ok, true);
+  if (chat.ok) {
+    assert.equal(chat.actions.length, 1);
+    assert.equal(chat.actions[0].ok, true);
+    assert.match(chat.actions[0].label, /Verified GitHub: malipetek\/petekkoleji\.com\.tr/);
+    assert.equal(chat.onboarding.steps.find((s) => s.id === 'github')?.state, 'done');
+  }
+
+  // PUT /admin/projects/:id/repo resolves the matching agency installation instead of wiping it to NULL.
+  const token = 'admin-repo-test-token';
+  sql.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
+    .run(await sha256(token), 'u-admin', Math.floor(Date.now() / 1000) + 3600, 100);
+  const res = await portal.request(
+    '/admin/projects/p-petek/repo',
+    {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ repo: 'https://github.com/malipetek/petekkoleji.com.tr' }),
+    },
+    env,
+    { waitUntil() {}, passThroughOnException() {} } as any,
+  );
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as any;
+  assert.equal(body.ok, true);
+  assert.equal(body.github.connected, true);
+  assert.equal(body.github.installationId, 189539739);
+
+  // Admin linkProjects also links unlinked @malipetek repos even when owned by a client.
+  sql.exec("UPDATE projects SET github_installation_id = NULL WHERE id = 'p-petek'");
+  await linkProjects(env, 'u-admin');
+  assert.equal(
+    (sql.prepare("SELECT github_installation_id FROM projects WHERE id = 'p-petek'").get() as any).github_installation_id,
+    189539739,
+  );
 });

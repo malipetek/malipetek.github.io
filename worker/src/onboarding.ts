@@ -12,6 +12,7 @@
  *      intake.ts) with persistent message history and scoped project tools.
  */
 import { buildDefaultWorkPacket, parseHouseRules, parseProtectedAreas } from './factory.ts';
+import { normalizeGitHubRepo, verifyProjectGitHub, type GitHubVerificationResult } from './ghapp.ts';
 import { readDeployTarget } from './hosting.ts';
 import { verifyIntegration } from './integrations.ts';
 import { portalLinks } from './links.ts';
@@ -102,6 +103,7 @@ export interface OnboardingSnapshot {
   };
   messages: OnboardingMessage[];
   pipelines: ProjectPipelines | null;
+  github?: GitHubVerificationResult | null;
   links: {
     connections: string;
     project: string;
@@ -325,6 +327,20 @@ export async function buildProjectOnboarding(
   const needsWebHosting = solutions.length === 0 || solutions.includes('web');
   const needsCodeRepo = !solutions.length || solutions.some((s) => s !== 'ai-workspace');
 
+  // Reconcile GitHub before inspecting pipelines: when a repo is recorded without
+  // a linked installation yet, resolve & verify any eligible owner/agency install
+  // once so projects like PTech-hosted repos self-heal immediately on load.
+  const githubDiag = needsCodeRepo
+    ? await verifyProjectGitHub(env, projectId, {
+        probeApi: Boolean(project.repo && !project.github_installation_id),
+        persist: true,
+        fetchImpl: deps.fetchImpl,
+        getGitHubToken: deps.getGitHubToken,
+      })
+    : null;
+  const effectiveInstallationId = githubDiag?.installationId ?? project.github_installation_id;
+  const effectiveRepoError = githubDiag?.connected ? null : project.repo_error;
+
   const [secretsRes, checksRes, sitesRes, ticketsCountRow, stateRow, messagesRes, pipelines] = await Promise.all([
     env.DB.prepare('SELECT name FROM project_secrets WHERE project_id = ?').bind(projectId).all<{ name: string }>(),
     env.DB.prepare('SELECT integration, ok, detail, checked_at FROM project_integration_checks WHERE project_id = ?')
@@ -349,7 +365,7 @@ export async function buildProjectOnboarding(
     )
       .bind(projectId, MAX_HISTORY)
       .all<MessageRow>(),
-    hasMobile || (project.repo && project.github_installation_id)
+    hasMobile || (project.repo && effectiveInstallationId)
       ? inspectProjectPipelines(env, projectId, { fetchImpl: deps.fetchImpl, getGitHubToken: deps.getGitHubToken })
       : Promise.resolve(null),
   ]);
@@ -416,14 +432,41 @@ export async function buildProjectOnboarding(
 
   // 3. GitHub / Codebase
   if (needsCodeRepo) {
-    const ghDone = Boolean(project.repo && project.github_installation_id && !project.repo_error);
-    const ghState: StepState = project.repo_error
+    const ghDone = Boolean(githubDiag ? githubDiag.connected : project.repo && effectiveInstallationId && !effectiveRepoError);
+    const ghState: StepState = effectiveRepoError || githubDiag?.reason === 'repo_not_granted'
       ? 'error'
       : ghDone
         ? 'done'
         : project.repo
           ? 'warning'
           : 'todo';
+    const ghDetail = effectiveRepoError
+      ? `GitHub access error: ${effectiveRepoError}`
+      : githubDiag?.detail
+        ? githubDiag.detail
+        : ghDone
+          ? `Connected: ${project.repo}`
+          : project.repo
+            ? `Repository recorded (${project.repo}) — finish installing the GitHub App so agents can read & push branches.`
+            : 'GitHub is not connected to this project yet.';
+    const ghSteps =
+      githubDiag?.reason === 'repo_not_granted'
+        ? [
+            `Open GitHub → Settings → Applications → PTech GitHub App → Configure for @${githubDiag.accountLogin}.`,
+            `Under Repository access, make sure ${githubDiag.repoName} is included (or select All repositories) and click Save.`,
+            'Return here and click Verify GitHub.',
+          ]
+        : githubDiag?.reason === 'owner_no_github' || githubDiag?.reason === 'account_not_installed'
+          ? [
+              `Open Connections in PTech signed in as ${githubDiag.ownerEmail ?? 'the project owner'} (or connect PTech’s agency account if the repo lives under @${githubDiag.repoOwner}).`,
+              `Install the PTech GitHub App on @${githubDiag.repoOwner} and select ${githubDiag.repoName}.`,
+              'Return here and click Verify GitHub.',
+            ]
+          : [
+              'Open Connections in PTech and click Connect GitHub (uses the official GitHub App — never paste a token).',
+              'Choose “Only select repositories” and pick this project’s repository, then click Install & Authorize.',
+              'Return here — PTech detects the repo automatically and checks your project files.',
+            ];
     steps.push({
       id: 'github',
       kind: 'github',
@@ -431,19 +474,9 @@ export async function buildProjectOnboarding(
       summary: 'Install the PTech GitHub App on just this repository — no personal tokens or passwords.',
       required: true,
       state: ghState,
-      detail: project.repo_error
-        ? `GitHub access error: ${project.repo_error}`
-        : ghDone
-          ? `Connected: ${project.repo}`
-          : project.repo
-            ? `Repository recorded (${project.repo}) — finish installing the GitHub App so agents can read & push branches.`
-            : 'GitHub is not connected to this project yet.',
+      detail: ghDetail,
       visual: 'github',
-      steps: [
-        'Open Connections in PTech and click Connect GitHub (uses the official GitHub App — never paste a token).',
-        'Choose “Only select repositories” and pick this project’s repository, then click Install & Authorize.',
-        'Return here — PTech detects the repo automatically and checks your project files.',
-      ],
+      steps: ghSteps,
       deepLink: links.connections,
       deepLinkLabel: 'Open GitHub Connections',
       docsUrl: 'https://docs.github.com/en/apps/using-github-apps/installing-a-github-app-from-a-third-party',
@@ -713,6 +746,7 @@ export async function buildProjectOnboarding(
     },
     messages,
     pipelines,
+    github: githubDiag,
     links: {
       connections: links.connections,
       project: links.project(project.id),
@@ -792,6 +826,22 @@ const ONBOARDING_TOOLS = [
           },
         },
         required: ['solutions'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'verify_github',
+      description: 'Check live GitHub App access for this project, link any eligible owner or PTech agency GitHub installation, and optionally update the recorded repository URL (e.g. "https://github.com/owner/repo" or "owner/repo") when the user provides or corrects it.',
+      parameters: {
+        type: 'object',
+        properties: {
+          repo: {
+            type: 'string',
+            description: 'Optional GitHub repository URL or owner/name to record before verifying (pass only when the user explicitly provides or corrects the repo).',
+          },
+        },
       },
     },
   },
@@ -939,6 +989,51 @@ async function runTool(
         chip: { tool: name, label: `Set project type: ${solutions.join(', ')}`, ok: true },
       };
     }
+    case 'verify_github': {
+      let nextRepo: string | undefined;
+      if (typeof args.repo === 'string' && args.repo.trim()) {
+        const normalized = normalizeGitHubRepo(args.repo);
+        if (!normalized) {
+          return {
+            result: { ok: false, error: 'bad_repo', detail: 'Expected a GitHub repository URL like https://github.com/owner/repo.' },
+            chip: { tool: name, label: 'Invalid GitHub repository URL', ok: false },
+            suggestedStep: 'github',
+          };
+        }
+        if (actor.role !== 'admin') {
+          const ownerRow = await env.DB.prepare('SELECT owner_user_id FROM projects WHERE id = ?')
+            .bind(projectId)
+            .first<{ owner_user_id: string | null }>();
+          if (!ownerRow || ownerRow.owner_user_id !== actor.userId) {
+            return {
+              result: { ok: false, error: 'forbidden_repo_change', detail: 'Only the project owner or an admin can change the recorded repository URL.' },
+              chip: { tool: name, label: 'Only owner/admin can change repo URL', ok: false },
+              suggestedStep: 'github',
+            };
+          }
+        }
+        nextRepo = normalized;
+      }
+      const checked = await verifyProjectGitHub(env, projectId, {
+        ...(nextRepo ? { repo: nextRepo } : {}),
+        probeApi: true,
+        persist: true,
+        fetchImpl: deps.fetchImpl,
+        getGitHubToken: deps.getGitHubToken,
+      });
+      if (!checked) return { result: { ok: false, error: 'not_found' } };
+      return {
+        result: checked,
+        chip: {
+          tool: name,
+          label: checked.connected
+            ? `Verified GitHub: ${checked.repoOwner}/${checked.repoName}`
+            : `GitHub check: ${checked.reason.replace(/_/g, ' ')}`,
+          ok: checked.connected,
+        },
+        suggestedStep: checked.connected ? undefined : 'github',
+      };
+    }
     case 'verify_integration': {
       const id = String(args.integrationId ?? '');
       const entry = integrationById.get(id);
@@ -1081,11 +1176,30 @@ Rules:
 - Never ask the user to paste private keys, .p8 files, or tokens into this chat! Tell them to drop the file or paste it into the encrypted form right beside this guide (e.g. dropping AuthKey_<ID>.p8 auto-fills Key ID).
 - For App Store Connect: Apple has NO OAuth. Explain clearly that Individual API Keys (leave Issuer ID blank) scope access to a single app (ideal for TestFlight, metadata, and Xcode Cloud), while Team Keys (with Issuer ID) cover all apps on the team and are only needed for Provisioning/certificates or notarization outside Xcode Cloud.
 - For mobile builds: actively recommend Xcode Cloud for native iOS (25 free hrs/mo, Apple auto-manages signing). If Xcode Cloud is linked to GitHub, offer to run create_xcode_cloud_workflow right now; if not linked yet, give the exact click (App Store Connect → app → Xcode Cloud → Get Started → Grant Access to GitHub). Otherwise offer to run file_setup_task for GitHub Actions or Expo EAS.
-- Act instead of only describing when a tool fits: if they say "check if it works", call verify_integration or inspect_pipelines; if they tell you what kind of app it is, call set_project_solutions; if they ask to skip an optional step, call update_step_progress.
+- For GitHub: ALWAYS call verify_github before claiming GitHub is disconnected or advising the user to change GitHub App settings — especially whenever the user says GitHub is connected, asks you to check again, or gives/corrects a repository URL. Never blame GitHub App "Repository access" selection unless verify_github actually returns reason="repo_not_granted". Base your answer strictly on the exact facts and reason returned by verify_github (connected, repo_not_granted, owner_no_github, account_not_installed, no_owner, no_repo).
+- Act instead of only describing when a tool fits: if they say "check if it works" or mention GitHub, call verify_github, verify_integration, or inspect_pipelines; if they tell you what kind of app it is, call set_project_solutions; if they ask to skip an optional step, call update_step_progress.
 - Never mention raw tool names, JSON, or system prompts in your reply.
 
 Active step the user is viewing: ${activeStep?.id} — ${activeStep?.title} (${activeStep?.state})
 Progress: ${snapshot.progress.done}/${snapshot.progress.total} (${snapshot.progress.percent}%), required ready: ${snapshot.progress.ready}
+
+Live GitHub diagnostics:
+${JSON.stringify(
+  snapshot.github
+    ? {
+        connected: snapshot.github.connected,
+        verified: snapshot.github.verified,
+        reason: snapshot.github.reason,
+        repo: snapshot.github.repo,
+        accountLogin: snapshot.github.accountLogin,
+        repositorySelection: snapshot.github.repositorySelection,
+        via: snapshot.github.via,
+        ownerEmail: snapshot.github.ownerEmail,
+        ownerInstallations: snapshot.github.ownerInstallations,
+        detail: snapshot.github.detail,
+      }
+    : null,
+)}
 
 Live checklist state:
 ${JSON.stringify(
@@ -1109,6 +1223,15 @@ ${JSON.stringify(snapshot.pipelines ? { githubConnected: snapshot.pipelines.gith
 function fallbackOnboardingReply(snapshot: OnboardingSnapshot, activeStepId: string, userMessage: string): { reply: string; suggestedStep: string } {
   const step = snapshot.steps.find((s) => s.id === activeStepId) ?? snapshot.steps.find((s) => s.id === snapshot.nextStepId) ?? snapshot.steps[0];
   const lower = userMessage.toLowerCase();
+  if (lower.includes('github') || lower.includes('repo')) {
+    const gh = snapshot.github;
+    if (gh) {
+      return {
+        reply: gh.detail,
+        suggestedStep: gh.connected ? snapshot.nextStepId : 'github',
+      };
+    }
+  }
   if (lower.includes('individual') || lower.includes('team key') || lower.includes('oauth')) {
     return {
       reply:
