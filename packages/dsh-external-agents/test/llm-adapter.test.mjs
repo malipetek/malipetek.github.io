@@ -756,15 +756,16 @@ test('each step of the agent\u2019s own loop gets its own block', async () => {
     }
 
     const textIndexes = chunks.filter((chunk) => chunk.type === 'text-delta').map((chunk) => chunk.index);
-    assert.deepEqual([...new Set(textIndexes)].sort(), [0, 3], 'the words before and after the tool call are separate blocks');
+    assert.deepEqual([...new Set(textIndexes)].sort(), [0, 2, 3],
+      'the words before, the tool line, and the words after are three separate blocks');
     // The tool line sits between them, in a block of its own: a fixed offset used
     // to put it back inside the thinking that preceded the agent's own sentence.
-    const toolLine = chunks.find((chunk) => chunk.type === 'reasoning-delta' && chunk.text.includes('Write file'));
+    const toolLine = chunks.find((chunk) => chunk.type === 'text-delta' && chunk.text.includes('Write file'));
     assert.equal(toolLine?.index, 2, 'the tool line has its own block');
     const afterTool = chunks.findIndex((chunk) => chunk.type === 'text-delta' && chunk.index === 3);
     assert.ok(afterTool > chunks.indexOf(toolLine), 'and it is before the words that follow it');
     const starts = chunks.filter((chunk) => chunk.type === 'block-start');
-    assert.deepEqual(starts.map((chunk) => chunk.blockType), ['reasoning', 'text'], 'a block each for the tool line and the next words');
+    assert.deepEqual(starts.map((chunk) => chunk.blockType), ['text', 'text'], 'a block each for the tool line and the next words');
     assert.ok(!chunks.some((chunk) => chunk.type === 'tool-call-delta'), 'and the tools are still never offered to the harness');
     // Order matters: the boundary must arrive before the words it introduces.
     assert.ok(chunks.indexOf(starts[0]) < chunks.findIndex((chunk) => chunk.type === 'text-delta' && chunk.text.includes('world')));
@@ -789,8 +790,11 @@ test('one turn streams the agent\u2019s text as chunks and ends with exactly one
       chunks.push(chunk);
     }
 
-    const text = chunks.filter((chunk) => chunk.type === 'text-delta').map((chunk) => chunk.text).join('');
-    assert.equal(text, 'Hello world [allow-once]');
+    const text = chunks.filter((chunk) => chunk.type === 'text-delta')
+      .map((chunk) => chunk.text)
+      .filter((part) => !part.trimStart().startsWith('→'))
+      .join('');
+    assert.equal(text, 'Hello world [allow-once]', 'the agent\u2019s own words, apart from the tool line');
     assert.ok(chunks.some((chunk) => chunk.type === 'reasoning-delta'), 'thoughts reach the harness as reasoning');
     assert.ok(!chunks.some((chunk) => chunk.type === 'tool-call-delta'), 'the agent\u2019s tools are never offered to this harness');
 
@@ -890,8 +894,10 @@ test('a long run posts a status line from notes, not from the conversation', asy
   // The tool itself is its own line, in order. The channel must not also post a
   // running count of tools: that is a second, worse copy of what is already
   // visible, and compressing detail belongs on delegated work.
-  const toolLines = chunks.filter((chunk) => chunk.type === 'reasoning-delta' && /→ write src\/app\.ts/.test(chunk.text));
+  const toolLines = chunks.filter((chunk) => chunk.type === 'text-delta' && /→ write src\/app\.ts/.test(chunk.text));
   assert.equal(toolLines.length, 1, 'the tool has exactly one line, as itself');
+  assert.ok(!chunks.some((chunk) => chunk.type === 'reasoning-delta' && /→ write/.test(chunk.text)),
+    'and it is a fact about the run, not a thought: a reasoning block renders as Think');
   assert.ok(!chunks.some((chunk) => /tools so far/.test(chunk.text ?? '')), 'and no aggregated tool count');
 });
 

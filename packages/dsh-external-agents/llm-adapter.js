@@ -1028,8 +1028,11 @@ export class AcpModelAdapter {
         stepBreak = true;
         const title = typeof update.title === 'string' ? update.title.trim() : '';
         if (title.length > 0) {
-          // Its own block, in the order it happened — the detail, as itself.
-          queue.push(chunkForUpdate(update, freshBlock('reasoning')));
+          // As its own **text** block, not a reasoning one: a reasoning block is
+          // rendered as "Think", so a tool line put there read as a thought whose
+          // content happened to be a command — a Think box around "→ Terminal",
+          // once per call. The line is a fact about the run, not an idea.
+          queue.push({ type: 'text-delta', index: freshBlock('text'), text: `\n→ ${title}\n` });
         }
         if (title.length > 0 && title === lastToolTitle) return;
         lastToolTitle = title;
@@ -1038,7 +1041,7 @@ export class AcpModelAdapter {
       if (update?.sessionUpdate === 'tool_call_update' && update.status === 'failed') {
         // A failure belongs on the tool line it refers to, not in the prose that
         // follows it.
-        const chunk = chunkForUpdate(update, indexFor('reasoning'));
+        const chunk = { type: 'text-delta', index: indexFor('text'), text: '→ failed\n' };
         if (chunk !== null) queue.push(chunk);
         return;
       }
