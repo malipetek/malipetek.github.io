@@ -136,6 +136,16 @@ async function runTurn(message) {
     title: 'Write file',
     status: optionId === 'allow-once' ? 'completed' : 'failed',
   });
+  // A real agent sends the label first and the detail in a follow-up update;
+  // the adapter waits for the second one before printing the line.
+  update(sessionId, {
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 't1',
+    title: 'Write src/app.ts',
+    rawInput: { file_path: 'src/app.ts' },
+    locations: [{ path: 'src/app.ts' }],
+    status: optionId === 'allow-once' ? 'completed' : 'failed',
+  });
   update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `world [${optionId}]` } });
   send({ jsonrpc: '2.0', id: message.id, result: { stopReason: 'end_turn' } });
 }

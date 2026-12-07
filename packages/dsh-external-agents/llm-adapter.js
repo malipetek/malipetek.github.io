@@ -199,6 +199,45 @@ export function stripSystemReminder(text) {
  * @param text - message text.
  * @returns the text without harness notices.
  */
+/**
+ * One readable line for a tool call.
+ *
+ * The agent's own `title` is either the detail ("Read /etc/hosts") or a generic
+ * label ("Read File", "Terminal") that only becomes useful next to `rawInput`.
+ * A reader wants the second half of that pair: which file, which command.
+ *
+ * @param update - a `tool_call` or `tool_call_update`.
+ * @param fallbackTitle - the label from the first `tool_call`.
+ * @returns the line, or null when there is nothing worth printing yet.
+ */
+export function toolLine(update, fallbackTitle = '') {
+  if (update === null || typeof update !== 'object') return null;
+  const raw = update.rawInput !== null && typeof update.rawInput === 'object' ? update.rawInput : {};
+  const location = Array.isArray(update.locations) && update.locations[0] !== null
+    && typeof update.locations[0] === 'object'
+    ? update.locations[0].path
+    : undefined;
+  const detail = [
+    raw.command,
+    raw.file_path,
+    raw.path,
+    raw.pattern,
+    raw.url,
+    raw.query,
+    typeof location === 'string' ? location : undefined,
+  ].find((value) => typeof value === 'string' && value.trim().length > 0);
+  const title = typeof update.title === 'string' && update.title.trim().length > 0
+    ? update.title.trim()
+    : fallbackTitle.trim();
+  const short = (value) => (value.length > 120 ? `${value.slice(0, 117)}…` : value);
+  if (detail === undefined) return title.length > 0 ? short(title) : null;
+  const command = short(String(detail).replace(/\s+/g, ' ').trim());
+  // The title often already carries the detail ("Read /etc/hosts"); repeating it
+  // twice on one line is the noise this is meant to remove.
+  if (title.length === 0 || title.includes(command)) return title.length > 0 ? short(title) : command;
+  return short(`${title} · ${command}`);
+}
+
 export function stripHarnessNotice(text) {
   if (typeof text !== 'string' || text.length === 0) return '';
   return text
@@ -994,6 +1033,10 @@ export class AcpModelAdapter {
     // `shell` twenty times reads as one line, because twenty identical lines
     // carry no more information and bury everything else.
     let lastToolTitle = null;
+    /** Tool calls whose line has not been written yet: id → placeholder title. */
+    const pendingTools = new Map();
+    /** Tool calls already written, so a later update does not repeat the line. */
+    const toolsShown = new Set();
     /*
      * A status line built from **notes**, never from the conversation.
      *
@@ -1026,23 +1069,37 @@ export class AcpModelAdapter {
         // The step is over: both the tool line and whatever the agent says next
         // start new blocks, in the order they happened.
         stepBreak = true;
-        const title = typeof update.title === 'string' ? update.title.trim() : '';
-        if (title.length > 0) {
-          // As its own **text** block, not a reasoning one: a reasoning block is
-          // rendered as "Think", so a tool line put there read as a thought whose
-          // content happened to be a command — a Think box around "→ Terminal",
-          // once per call. The line is a fact about the run, not an idea.
-          queue.push({ type: 'text-delta', index: freshBlock('text'), text: `\n→ ${title}\n` });
+        // A first `tool_call` is a placeholder: Claude Code sends
+        // `title: "Read File"` with an empty `rawInput`, and only the following
+        // `tool_call_update` carries `{ file_path }` / `{ command }`. Emitting
+        // here would print "→ Read File" and lose the one thing worth knowing —
+        // which file. So it waits for the detail, and the line is written then.
+        const callId = typeof update.toolCallId === 'string' ? update.toolCallId : '';
+        if (callId.length > 0) {
+          pendingTools.set(callId, typeof update.title === 'string' ? update.title.trim() : '');
+          return;
         }
-        if (title.length > 0 && title === lastToolTitle) return;
-        lastToolTitle = title;
+        // No id to follow it up with, so this is the only word we will get.
+        const labelled = toolLine(update, typeof update.title === 'string' ? update.title : '');
+        if (labelled !== null) {
+          queue.push({ type: 'text-delta', index: freshBlock('text'), text: `\n→ ${labelled}\n` });
+        }
         return;
       }
-      if (update?.sessionUpdate === 'tool_call_update' && update.status === 'failed') {
-        // A failure belongs on the tool line it refers to, not in the prose that
-        // follows it.
-        const chunk = { type: 'text-delta', index: indexFor('text'), text: '→ failed\n' };
-        if (chunk !== null) queue.push(chunk);
+      if (update?.sessionUpdate === 'tool_call_update') {
+        const callId = typeof update.toolCallId === 'string' ? update.toolCallId : '';
+        const held = pendingTools.get(callId);
+        if (held !== undefined || (callId.length > 0 && !held)) {
+          const labelled = toolLine(update, held ?? '');
+          if (labelled !== null && !toolsShown.has(callId)) {
+            toolsShown.add(callId);
+            pendingTools.delete(callId);
+            queue.push({ type: 'text-delta', index: freshBlock('text'), text: `\n→ ${labelled}\n` });
+          }
+        }
+        if (update.status !== 'failed') return;
+        // A failure belongs on the tool line it refers to.
+        queue.push({ type: 'text-delta', index: indexFor('text'), text: '→ failed\n' });
         return;
       }
       const reasoning = update?.sessionUpdate === 'agent_thought_chunk';
@@ -1173,8 +1230,18 @@ export class AcpModelAdapter {
       return result;
     })();
 
+    const flushTools = () => {
+      for (const [callId, title] of pendingTools) {
+        if (toolsShown.has(callId) || title.length === 0) continue;
+        toolsShown.add(callId);
+        queue.push({ type: 'text-delta', index: freshBlock('text'), text: `\n→ ${title}\n` });
+      }
+      pendingTools.clear();
+    };
+
     running.then(() => {
       if (heartbeat !== undefined) clearInterval(heartbeat);
+      flushTools();
       queue.close();
     }, (error) => {
       if (heartbeat !== undefined) clearInterval(heartbeat);

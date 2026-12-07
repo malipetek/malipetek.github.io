@@ -760,7 +760,7 @@ test('each step of the agent\u2019s own loop gets its own block', async () => {
       'the words before, the tool line, and the words after are three separate blocks');
     // The tool line sits between them, in a block of its own: a fixed offset used
     // to put it back inside the thinking that preceded the agent's own sentence.
-    const toolLine = chunks.find((chunk) => chunk.type === 'text-delta' && chunk.text.includes('Write file'));
+    const toolLine = chunks.find((chunk) => chunk.type === 'text-delta' && chunk.text.includes('Write src/app.ts'));
     assert.equal(toolLine?.index, 2, 'the tool line has its own block');
     const afterTool = chunks.findIndex((chunk) => chunk.type === 'text-delta' && chunk.index === 3);
     assert.ok(afterTool > chunks.indexOf(toolLine), 'and it is before the words that follow it');
@@ -894,7 +894,7 @@ test('a long run posts a status line from notes, not from the conversation', asy
   // The tool itself is its own line, in order. The channel must not also post a
   // running count of tools: that is a second, worse copy of what is already
   // visible, and compressing detail belongs on delegated work.
-  const toolLines = chunks.filter((chunk) => chunk.type === 'text-delta' && /→ write src\/app\.ts/.test(chunk.text));
+  const toolLines = chunks.filter((chunk) => chunk.type === 'text-delta' && /→ write src\/app\.ts/i.test(chunk.text));
   assert.equal(toolLines.length, 1, 'the tool has exactly one line, as itself');
   assert.ok(!chunks.some((chunk) => chunk.type === 'reasoning-delta' && /→ write/.test(chunk.text)),
     'and it is a fact about the run, not a thought: a reasoning block renders as Think');
