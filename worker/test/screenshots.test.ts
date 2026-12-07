@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
-import { changeEmailHtml, changeShotsForEmail, EMAIL_SHOT_TTL_SECONDS, latestShotsByProject, verifyShotToken } from '../src/screenshots.ts';
+import { changeEmailHtml, changeShotsForEmail, EMAIL_SHOT_TTL_SECONDS, latestShotsByProject, shippedShotsForEmail, stripEmailHtml, verifyShotToken } from '../src/screenshots.ts';
 import { portal } from '../src/portal.ts';
 import { sha256 } from '../src/shared.ts';
 
@@ -155,4 +155,22 @@ test('an email never shows only the before picture', async () => {
   assert.match(html, /<a href="https:\/\/portal\.test\/t"/);
   const single = changeEmailHtml('Done', { before: null, after: { url: 'https://x/a', pageUrl: null } }, labels) ?? '';
   assert.doesNotMatch(single, /<table/);
+});
+
+test('weekly digest strip: shipped tickets with an after capture, newest first', async () => {
+  const { sql, env } = fixture();
+  sql.exec(`UPDATE tickets SET status = 'done', updated_at = 1000 WHERE id IN (1, 2, 3)`);
+  sql.exec(`UPDATE tickets SET updated_at = 2000 WHERE id = 2`);
+  const cells = await shippedShotsForEmail(env, 'a', 500, 'https://portal.test');
+  assert.deepEqual(cells.map((c) => c.title), ['New A', 'Old A']);
+  assert.match(cells[0].url, /\/api\/shot\/3\/after\?t=/);
+  assert.deepEqual(await shippedShotsForEmail(env, 'b', 500, 'https://portal.test'), []);
+  assert.deepEqual(await shippedShotsForEmail(env, 'a', 5000, 'https://portal.test'), []);
+  assert.equal(stripEmailHtml('Hi', [], (t) => t), undefined);
+  const strip = stripEmailHtml('Hi', cells, (t) => `${t} after`) ?? '';
+  assert.match(strip, /max-width:140px/);
+  assert.match(strip, /alt="New A after"/);
+  const one = stripEmailHtml('Hi', cells.slice(0, 1), (t) => t) ?? '';
+  assert.match(one, /max-width:600px;height/);
+  assert.doesNotMatch(one, /<table/);
 });

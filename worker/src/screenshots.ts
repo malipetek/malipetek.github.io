@@ -246,3 +246,65 @@ export function changeEmailHtml(
     '</div></body></html>',
   ].join('\n');
 }
+
+export interface StripCell {
+  title: string;
+  url: string;
+}
+
+/**
+ * What shipped on a project in a window, as pictures: for each ticket done
+ * since `sinceSec`, its newest run's "after" capture (month-long URL), newest
+ * first, at most `limit`. Tickets without a capture stay text in the email.
+ */
+export async function shippedShotsForEmail(
+  env: Env,
+  projectId: string,
+  sinceSec: number,
+  siteUrl: string,
+  limit = 4,
+): Promise<StripCell[]> {
+  if (!env.FILES) return [];
+  const { results } = await env.DB.prepare(
+    `SELECT t.title, rs.run_id FROM tickets t
+       JOIN run_screenshots rs ON rs.ticket_id = t.id AND rs.kind = 'after'
+      WHERE t.project_id = ? AND t.status = 'done' AND t.updated_at >= ?
+        AND rs.run_id = (SELECT MAX(run_id) FROM run_screenshots WHERE ticket_id = t.id AND kind = 'after')
+      ORDER BY t.updated_at DESC LIMIT ?`,
+  )
+    .bind(projectId, sinceSec, limit)
+    .all<{ title: string; run_id: number }>();
+  return Promise.all(
+    (results ?? []).map(async (row) => ({
+      title: row.title,
+      url: `${siteUrl}/api/shot/${row.run_id}/after?t=${await shotToken(env, row.run_id, 'after', EMAIL_SHOT_TTL_SECONDS)}`,
+    })),
+  );
+}
+
+/**
+ * A digest email with what shipped as a strip: 2 to 4 small "after" pictures
+ * with their titles (readable at 140 px), one picture full width when only one
+ * shipped with a capture, and no picture when none did.
+ */
+export function stripEmailHtml(text: string, cells: StripCell[], alt: (title: string) => string): string | undefined {
+  if (!cells.length) return undefined;
+  const img = (cell: StripCell, width: number) =>
+    `<img src="${esc(cell.url)}" width="${width}" alt="${esc(alt(cell.title))}" style="display:block;width:100%;max-width:${width}px;height:auto;border:1px solid #d9d4c7;border-radius:6px">`;
+  const title = (cell: StripCell) => `<div style="font-size:12px;color:#16140f;margin:6px 0 0">${esc(cell.title)}</div>`;
+  const shown = cells.slice(0, 4);
+  const picture =
+    shown.length === 1
+      ? `${img(shown[0], 600)}${title(shown[0])}`
+      : `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;border-collapse:collapse"><tr>${shown
+          .map((cell) => `<td width="${Math.floor(100 / shown.length)}%" valign="top" style="padding:0 4px">${img(cell, 140)}${title(cell)}</td>`)
+          .join('')}</tr></table>`;
+  return [
+    '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head>',
+    '<body style="margin:0;padding:0">',
+    `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:15px;line-height:1.5;color:#16140f;max-width:600px">`,
+    `<div style="margin:0 0 16px">${htmlText(text)}</div>`,
+    `<div style="margin:0 0 16px">${picture}</div>`,
+    '</div></body></html>',
+  ].join('\n');
+}

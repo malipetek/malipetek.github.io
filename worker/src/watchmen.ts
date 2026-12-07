@@ -9,6 +9,7 @@
  * project owner a plain-English week in review, once per ISO week.
  */
 import { now, type Env } from './shared.ts';
+import { shippedShotsForEmail, stripEmailHtml } from './screenshots.ts';
 import { aiCents, billOf } from '../../src/lib/pricing.js';
 import { buildDefaultWorkPacket, parseHouseRules, parseProtectedAreas } from './factory.ts';
 
@@ -606,8 +607,11 @@ export async function buildWeeklyDigest(env: Env, projectId: string, nowSec: num
   };
 }
 
+/** The portal origin, for signed picture URLs (same rule as portal.ts siteUrl; no import cycle). */
+const portalBase = (env: Env) => (env.PORTAL_URL || env.SITE_URL || 'https://ptechsolutions.net').replace(/\/+$/, '');
+
 /** Digest mail through the unpinned MAILER binding; false when not configured. */
-async function mailOwner(env: Env, to: string, mail: { subject: string; text: string }): Promise<boolean> {
+async function mailOwner(env: Env, to: string, mail: { subject: string; text: string; html?: string }): Promise<boolean> {
   if (!env.MAILER) {
     console.warn('mailer_not_configured', to, mail.subject);
     return false;
@@ -672,9 +676,14 @@ export async function sendWeeklyDigests(
       out.push({ projectId: project.id, sent: false, skipped: 'no_project' });
       continue;
     }
+    const text = `Hello,\n\nHere is the plain-English summary of last week on ${project.name}:\n\n${digest.summaryText}\n\nYou can answer, approve or decline anything in your client portal.\n\nPTech Solutions`;
+    // What shipped, as the pages look now: a strip of real "after" captures.
+    const cells = await shippedShotsForEmail(env, project.id, nowSec - 7 * 86400, portalBase(env));
+    const html = stripEmailHtml(text, cells, (title) => `${title} on ${project.name}, after the change`);
     const sent = await mailOwner(env, owner.email, {
       subject: `Your week on ${project.name} (${weekKey})`,
-      text: `Hello,\n\nHere is the plain-English summary of last week on ${project.name}:\n\n${digest.summaryText}\n\nYou can answer, approve or decline anything in your client portal.\n\nPTech Solutions`,
+      text,
+      ...(html ? { html } : {}),
     });
     if (sent) {
       await env.DB.prepare('UPDATE projects SET last_digest_week = ? WHERE id = ?').bind(weekKey, project.id).run();
