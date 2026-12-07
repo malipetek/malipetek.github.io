@@ -887,10 +887,12 @@ test('a long run posts a status line from notes, not from the conversation', asy
   })) {
     chunks.push(chunk);
   }
-  const status = chunks.find((chunk) => chunk.type === 'reasoning-delta' && /tools so far/.test(chunk.text));
-  assert.ok(status, 'a status line was posted');
-  assert.match(status.text, /write src\/app\.ts/, 'and names the most recent tool');
-  assert.match(status.text, /\ds|\dm \d+s/, 'with elapsed time');
+  // The tool itself is its own line, in order. The channel must not also post a
+  // running count of tools: that is a second, worse copy of what is already
+  // visible, and compressing detail belongs on delegated work.
+  const toolLines = chunks.filter((chunk) => chunk.type === 'reasoning-delta' && /→ write src\/app\.ts/.test(chunk.text));
+  assert.equal(toolLines.length, 1, 'the tool has exactly one line, as itself');
+  assert.ok(!chunks.some((chunk) => /tools so far/.test(chunk.text ?? '')), 'and no aggregated tool count');
 });
 
 test('curated models declare the context window the harness needs to compact', async () => {

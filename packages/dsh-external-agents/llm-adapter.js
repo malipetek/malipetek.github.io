@@ -1003,26 +1003,22 @@ export class AcpModelAdapter {
      * costs arithmetic rather than tokens.
      */
     const notes = { tools: [], startedAt: Date.now(), lastAt: Date.now() };
-    const noteStatus = (forced = false) => {
+    /**
+     * The only thing this channel says on its own: that the turn is still alive.
+     *
+     * It deliberately names no tools. Each tool already has its own `→ title`
+     * line in order, so a running count of them is a second, worse copy of what
+     * the reader can see. Compressing detail belongs on delegated work, not on
+     * the conversation the reader is watching.
+     */
+    const noteStatus = () => {
       if (!(this.statusEveryMs > 0)) return null;
       const now = Date.now();
       if (now - notes.lastAt < this.statusEveryMs) return null;
-      // A silent stretch with no tool yet is exactly when a reader most needs to
-      // know the turn is alive: a reasoning model can think for minutes before
-      // saying anything. `forced` comes from the heartbeat timer below.
-      if (notes.tools.length === 0 && !forced) return null;
       notes.lastAt = now;
       const seconds = Math.round((now - notes.startedAt) / 1000);
       const elapsed = seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`;
-      const count = notes.tools.length;
-      const last = count === 0 ? null : notes.tools[count - 1];
-      return {
-        type: 'reasoning-delta',
-        index: indexFor('reasoning'),
-        text: count === 0
-          ? `\n· working (${elapsed})\n`
-          : `\n· ${count} tool${count === 1 ? '' : 's'} so far — last: ${last} (${elapsed})\n`,
-      };
+      return { type: 'reasoning-delta', index: indexFor('reasoning'), text: `\n· working (${elapsed})\n` };
     };
     const onUpdate = (update) => {
       updateCount += 1;
@@ -1032,12 +1028,7 @@ export class AcpModelAdapter {
         stepBreak = true;
         const title = typeof update.title === 'string' ? update.title.trim() : '';
         if (title.length > 0) {
-          // Bounded: a status needs the shape of the work, not its history.
-          notes.tools.push(title.slice(0, 80));
-          if (notes.tools.length > 20) notes.tools.shift();
-          const status = noteStatus();
-          if (status !== null) queue.push(status);
-          // Its own block, so the run reads in the order it happened.
+          // Its own block, in the order it happened — the detail, as itself.
           queue.push(chunkForUpdate(update, freshBlock('reasoning')));
         }
         if (title.length > 0 && title === lastToolTitle) return;
@@ -1079,7 +1070,7 @@ export class AcpModelAdapter {
      */
     const heartbeat = this.statusEveryMs > 0 && typeof setInterval === 'function'
       ? setInterval(() => {
-        const status = noteStatus(true);
+        const status = noteStatus();
         if (status !== null) queue.push(status);
       }, this.statusEveryMs)
       : undefined;
