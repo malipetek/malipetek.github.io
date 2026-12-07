@@ -11,7 +11,7 @@ import {
 
 test('solutions and integrations are self-consistent and refer to known capabilities', async () => {
   if (process.env.PTECH_SITE_REPO) {
-    const uiPath = resolve(process.env.PTECH_SITE_REPO, 'packages/admin-ui/src/solutions.js');
+    const uiPath = resolve(process.env.PTECH_SITE_REPO, 'packages/contract/solutions.js');
     if (existsSync(uiPath)) {
       const ui = await import(pathToFileURL(uiPath).href);
       assert.deepEqual(SOLUTION_CATALOG, ui.SOLUTION_CATALOG);
