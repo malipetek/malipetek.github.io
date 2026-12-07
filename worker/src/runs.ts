@@ -260,8 +260,8 @@ export function runNote(report: RunReport, nodeId?: string): string {
     sharedLine(report, nodeId),
     '',
     report.summary,
-    report.diffStat && `\nChanged files:\n${report.diffStat}`,
-    report.diff && `\nDiff${report.diff.length >= MAX_DIFF ? ' (truncated)' : ''}:\n${report.diff}`,
+    // The diff and file list stay on the run (git graph, run detail); the note
+    // is for a reviewer, who tests the change rather than reads it.
   ]
     .filter((part) => part !== '')
     .join('\n');

@@ -44,7 +44,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { ACCOUNT, DSH_FAMILY, DSH_MODELS, EXECUTORS, NEVER_PASS_ENV, agentProfileReady, fallbackChain, findSessionLog, isQuotaError, routeTask, run } from './executors.mjs';
 import { landWork, mainBranch, pushTarget, shareWork } from './share.mjs';
 import { health } from './health.mjs';
-import { buildFollowUp, buildPrompt, connectorProxySection, credentialSection, deploySection, factorySection } from './prompt.mjs';
+import { REVIEW_DIR, buildFollowUp, buildPrompt, connectorProxySection, credentialSection, deploySection, factorySection, reviewSummary } from './prompt.mjs';
 import { connectorProxyEnv } from './connector-proxy.mjs';
 import { capture } from './shot.mjs';
 import { createCredentialGuard } from './varlock.mjs';
@@ -886,7 +886,8 @@ const RULES = `Rules that override anything in the brief:
 - Commit your work when it is ready: stage with 'git add -A', then commit with a Conventional Commit message. Do not push, and do not change git config or remotes — the node pushes after you finish.
 - If you make no changes, do not create an empty commit.
 - If the request is unclear, unsafe, or not about this codebase, make no changes and explain why.
-- Finish with a short plain-text summary: what you changed, which files, and anything Ali should check before shipping.`;
+- End with a review note inside <review></review>, at most 12 short lines, for a reviewer who will not read the code (the diff is on the ticket's git graph). In order: one or two lines on what changed, as the user sees it; "How to test:" as numbered steps (where to go, what to do, what should happen); "Not checked:" anything you could not verify, or "nothing". No file lists, diffs, commands, tool output or progress narration.
+- If you can run the app or page, save screenshots of the changed screen as PNG: .review/after.png, and .review/before.png from before your change. .review/ is never committed.`;
 
 const CLIENT_SYSTEM = `You are working unattended on a client request for one of Ali's projects, inside a disposable git worktree.
 
@@ -970,6 +971,17 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
   mkdirSync(config.worktreeRoot, { recursive: true });
   const dir = await runFolder(config, repo, ticket, claim.runId, branch);
   await git(repo, 'worktree', 'add', '-b', branch, dir, base);
+  // Review screenshots stay out of every commit.
+  try {
+    const exclude = resolve(dir, await git(dir, 'rev-parse', '--git-path', 'info/exclude'));
+    const current = existsSync(exclude) ? readFileSync(exclude, 'utf8') : '';
+    if (!current.split('\n').includes(`/${REVIEW_DIR}/`)) {
+      mkdirSync(dirname(exclude), { recursive: true });
+      writeFileSync(exclude, `${current}${current && !current.endsWith('\n') ? '\n' : ''}/${REVIEW_DIR}/\n`);
+    }
+  } catch (error) {
+    log(`#${ticket.id} could not exclude ${REVIEW_DIR}/: ${error.message}`);
+  }
   const from = checkout.continuedFrom ?? `${originMain && !pickup.commit ? `${originMain} ` : ''}${base.slice(0, 8)}`;
   log(`#${ticket.id} ${executor} in ${dir} (${branch} from ${from})`);
   steps.push('node', `${config.nodeId}: worktree ${branch} from ${from}`);
@@ -986,7 +998,7 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
 
   // The preview as the client sees it now, before this run changes anything.
   // Only hosted sites have one; a missing Chrome just means no picture.
-  const beforeShot = claim.site?.previewUrl ? await capture(claim.site.previewUrl) : null;
+  let beforeShot = claim.site?.previewUrl ? await capture(claim.site.previewUrl) : null;
   if (beforeShot) steps.push('node', 'Preview photographed (before)');
 
   // A usage limit is not the task failing: hand the same worktree to the next
@@ -1112,7 +1124,7 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
       const res = await run('/bin/sh', ['-c', project.verify], { cwd: dir, env: childEnv(), signal });
       verified = res.code === 0;
       const output = guard.redact((res.stdout + res.stderr).trim()).slice(-4000);
-      verify = `\n\nVerify \`${project.verify}\`: ${verified ? 'passed' : `FAILED (exit ${res.code})`}\n${output.slice(-1500)}`;
+      verify = `\n\nVerify \`${project.verify}\`: ${verified ? 'passed' : `FAILED (exit ${res.code})\n${output.slice(-600)}`}`;
       // Structured too: the pre-review trusts a boolean, not a sentence.
       verifyReport = { command: project.verify, ok: verified, exitCode: res.code, output };
       steps.push(verified ? 'node' : 'error', `Verify \`${project.verify}\` ${verified ? 'passed' : `failed (exit ${res.code})`}`);
@@ -1207,6 +1219,19 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
         ? await uploadSession(config, claim.runId, result.sessionId, ticket.id, claim.runToken)
         : undefined;
 
+
+    // Agent screenshots, when the node took none of its own (an app, not a hosted site).
+    const agentShot = (name) => {
+      try {
+        const png = readFileSync(join(dir, REVIEW_DIR, name));
+        return png.length > 100 && png.length < 8_000_000 ? { png: png.toString('base64'), url: '' } : null;
+      } catch {
+        return null;
+      }
+    };
+    if (!beforeShot) beforeShot = agentShot('before.png');
+    if (!afterShot) afterShot = agentShot('after.png');
+
     // Before the result closes the run, so the server still accepts them.
     if (beforeShot || afterShot) {
       await api(config, 'POST', `/node/runs/${claim.runId}/screenshots`, {
@@ -1215,11 +1240,11 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
       }, runTokenFor(config, claim)).catch((error) => log(`#${ticket.id} screenshots not saved: ${error.message}`));
     }
 
-    const safeText = guard.redact(result.text);
+    const safeText = guard.redact(reviewSummary(result.text));
     return {
       ok,
       summary: guard.redact(
-        `${signal.aborted ? `Stopped: ${signal.reason ?? 'cancelled'}.\n\n` : ''}${fellBack}${safeText}${verify}${leakNote}\n\n— ${used} on ${config.nodeId}${turns}${cost}${changed ? '' : ' · no file changes'}${share.why ? `\nPush: ${share.why}` : ''}${previewNote ? `\nSite: ${previewNote}` : ''}\nLocal worktree: ${dir}`,
+        `${signal.aborted ? `Stopped: ${signal.reason ?? 'cancelled'}.\n\n` : ''}${fellBack}${safeText}${verify}${leakNote}\n\n— ${used} on ${config.nodeId}${turns}${cost}${changed ? '' : ' · no file changes'}${share.why ? `\nPush: ${share.why}` : ''}${previewNote ? `\nSite: ${previewNote}` : ''}`,
       ),
       branch: changed ? branch : undefined,
       ...(commit ? { commit } : {}),

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildFollowUp, buildPrompt, factorySection } from './prompt.mjs';
+import { buildFollowUp, buildPrompt, factorySection, reviewSummary } from './prompt.mjs';
 
 const ticket = { id: 12, title: 'Paint the hallway', kind: 'client', budget_usd_left: 5 };
 const messages = [{ author: 'client', body: 'Please paint it green.', created_at: 1 }];
@@ -69,4 +69,15 @@ test('the factory section fits into the initial and follow-up prompts', () => {
   // And with no factory content the prompts are unchanged in shape.
   const bare = [buildPrompt(ticket, messages), factorySection({})].filter(Boolean).join('\n\n');
   assert.equal(bare, buildPrompt(ticket, messages));
+});
+
+test('reviewSummary keeps the last <review> block only', () => {
+  const text = 'Working.→ git status\n→ failed\nlots of narration\n<review>\nOld\n</review>\nmore\n<review>\nRestyled the home tab.\nHow to test:\n1. Open Radar.\n</review>';
+  assert.equal(reviewSummary(text), 'Restyled the home tab.\nHow to test:\n1. Open Radar.');
+});
+
+test('reviewSummary without a block keeps the text after the last tool step, bounded', () => {
+  const text = 'Starting.→ git status --short\n→ failed\nWriting code.→ Write a.swift\nThe restyle is done.\nCheck the tabs.';
+  assert.equal(reviewSummary(text), 'The restyle is done.\nCheck the tabs.');
+  assert.ok(reviewSummary('x'.repeat(5000)).length <= 1501);
 });

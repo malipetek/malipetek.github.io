@@ -248,3 +248,32 @@ export function factorySection(ticket = {}) {
   }
   return parts.join('\n\n');
 }
+
+/** Where an agent leaves review screenshots; excluded from git by the node. */
+export const REVIEW_DIR = '.review';
+
+/**
+ * The note a reviewer reads: the agent's `<review>` block when it wrote one,
+ * else its last message with the tool trace stripped. Bounded, so a run can
+ * never post its whole transcript. The code is on the ticket's git graph.
+ * @param text - everything the agent printed.
+ * @returns the review note.
+ */
+export function reviewSummary(text, max = 1500) {
+  const raw = String(text ?? '');
+  const blocks = [...raw.matchAll(/<review>([\s\S]*?)<\/review>/gi)];
+  let note = blocks.length ? blocks[blocks.length - 1][1] : '';
+  if (!note.trim()) {
+    // No block: keep what follows the last tool step ("→ …" lines and their
+    // continuations), which is the agent's closing message.
+    const lines = raw.split('\n');
+    let last = -1;
+    lines.forEach((line, i) => {
+      if (/^\s*→/.test(line) || /→ \S/.test(line)) last = i;
+    });
+    note = lines.slice(last + 1).join('\n');
+    if (!note.trim()) note = raw;
+  }
+  note = note.replace(/\n{3,}/g, '\n\n').trim();
+  return note.length > max ? `${note.slice(0, max).trimEnd()}…` : note;
+}
