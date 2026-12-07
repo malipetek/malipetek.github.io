@@ -125,6 +125,8 @@ const ERRORS = {
   file_too_large: 'A file is over 10 MB.',
   too_many_files: 'Too many files: 5 per message, 30 per ticket.',
   files_unavailable: 'Attachments are not set up on the Worker (no R2 binding).',
+  product_is_default: 'A default product cannot receive projects. Name it first.',
+  product_not_empty: 'This product still has projects. Move them to another product first.',
 };
 export function errorText(error) {
   const code = error?.code ?? error?.message;
