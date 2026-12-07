@@ -15,8 +15,8 @@ import type { RunReport } from './runs.ts';
 import {
   isCrossFamily,
   modelFamily,
-  REVIEWER_DEFAULT,
-  REVIEWER_FOR_CLAUDE,
+  REVIEWER_WORKERS_AI,
+  REVIEWER_WORKERS_AI_FOR_OPENAI,
   parseHouseRules,
   parseProtectedAreas,
   parseWorkPacket,
@@ -191,44 +191,122 @@ export function formatDiffForReview(diff: string, maxChars = 12_000): string {
   return prepareDiffForReview(diff, maxChars).text;
 }
 
+/** A reviewer: an OpenAI-compatible endpoint, or a model on the Worker's own Workers AI binding. */
+export type ReviewerTarget =
+  | { kind: 'http'; base: string; apiKey: string; model: string; independent: boolean }
+  | { kind: 'workers-ai'; model: string; independent: boolean };
+
 /**
- * Which OpenAI-compatible endpoint reviews the run. Prefers a reviewer from a
- * different model family than the executor (`independent: true`); when no
- * configured target is cross-family it falls back to the first available one
- * (`independent: false`), and with no keys at all there is no review.
+ * Who reviews the run. We do not use OpenRouter: the default is Workers AI on
+ * the Worker's `AI` binding (optionally through the AI Gateway named in
+ * `AI_GATEWAY_ID`), with a model from another family than the executor. An
+ * explicit `REVIEW_API_KEY` endpoint, then the DeepSeek key, are the other
+ * targets. Prefers a cross-family one (`independent: true`); otherwise the
+ * first available (`independent: false`); none at all means no review.
  */
-export function pickReviewerTarget(
-  env: Env,
-  executorOrModel: string | null | undefined,
-): { base: string; apiKey: string; model: string; independent: boolean } | null {
-  const targets: { base: string; apiKey: string; model: string }[] = [];
+export function pickReviewerTarget(env: Env, executorOrModel: string | null | undefined): ReviewerTarget | null {
+  const targets: (ReviewerTarget & { independent: false })[] = [];
   if (env.REVIEW_API_KEY) {
     targets.push({
-      base: (env.REVIEW_API_BASE || 'https://openrouter.ai/api/v1').replace(/\/+$/, ''),
+      kind: 'http',
+      base: (env.REVIEW_API_BASE || 'https://api.openai.com/v1').replace(/\/+$/, ''),
       apiKey: env.REVIEW_API_KEY,
-      model: env.REVIEW_MODEL || REVIEWER_DEFAULT,
+      model: env.REVIEW_MODEL || 'gpt-6.1-terra',
+      independent: false,
     });
   }
-  if (env.OPENROUTER_API_KEY) {
+  if (env.AI) {
     targets.push({
-      base: 'https://openrouter.ai/api/v1',
-      apiKey: env.OPENROUTER_API_KEY,
+      kind: 'workers-ai',
       model:
-        env.REVIEW_CROSS_MODEL ||
-        (modelFamily(executorOrModel) === 'claude' ? REVIEWER_FOR_CLAUDE : REVIEWER_DEFAULT),
+        env.REVIEW_WORKERS_AI_MODEL ||
+        (modelFamily(executorOrModel) === 'openai' ? REVIEWER_WORKERS_AI_FOR_OPENAI : REVIEWER_WORKERS_AI),
+      independent: false,
     });
   }
   if (env.DEEPSEEK_API_KEY) {
     targets.push({
+      kind: 'http',
       base: (env.DEEPSEEK_API_BASE || 'https://api.deepseek.com').replace(/\/+$/, ''),
       apiKey: env.DEEPSEEK_API_KEY,
       model: env.DEEPSEEK_MODEL || 'deepseek-chat',
+      independent: false,
     });
   }
   if (!targets.length) return null;
   const cross = targets.find((t) => isCrossFamily(executorOrModel, t.model));
   if (cross) return { ...cross, independent: true };
   return { ...targets[0], independent: false };
+}
+
+/** The text a Workers AI chat model answered, whatever shape it came back in. */
+export function workersAiText(out: unknown): string {
+  if (typeof out === 'string') return out;
+  if (!out || typeof out !== 'object') return '';
+  const o = out as Record<string, unknown>;
+  if (typeof o.response === 'string') return o.response;
+  if (o.response && typeof o.response === 'object') return JSON.stringify(o.response);
+  const choice = (o.choices as { message?: { content?: unknown } }[] | undefined)?.[0]?.message?.content;
+  if (typeof choice === 'string') return choice;
+  if (typeof o.output_text === 'string') return o.output_text;
+  if (Array.isArray(o.output)) {
+    const texts: string[] = [];
+    for (const item of o.output as { type?: string; content?: { text?: unknown }[] }[]) {
+      if (item?.type && item.type !== 'message') continue;
+      for (const c of item?.content ?? []) if (typeof c?.text === 'string') texts.push(c.text);
+    }
+    return texts.join('\n');
+  }
+  return '';
+}
+
+/** Ask the chosen reviewer; returns its raw text answer. Throws on transport errors. */
+async function askReviewer(
+  env: Env,
+  target: ReviewerTarget,
+  system: string,
+  user: string,
+  doFetch: typeof fetch,
+): Promise<{ ok: true; text: string } | { ok: false; reason: string }> {
+  const messages = [
+    { role: 'system', content: system },
+    { role: 'user', content: user },
+  ];
+  if (target.kind === 'workers-ai') {
+    if (!env.AI) return { ok: false, reason: 'the Workers AI binding is missing' };
+    const options = env.AI_GATEWAY_ID ? { gateway: { id: env.AI_GATEWAY_ID } } : undefined;
+    const run = (input: Record<string, unknown>) =>
+      Promise.race([
+        env.AI!.run(target.model as never, input as never, options as never) as Promise<unknown>,
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 45_000)),
+      ]);
+    let out: unknown;
+    try {
+      out = await run({ messages, max_tokens: 1200, temperature: 0 });
+    } catch {
+      // Responses-style models (gpt-oss) take `input` instead of `messages`.
+      out = await run({ input: messages, max_output_tokens: 1200, reasoning: { effort: 'low' } });
+    }
+    return { ok: true, text: workersAiText(out) };
+  }
+  const res = await doFetch(`${target.base}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${target.apiKey}` },
+    body: JSON.stringify({
+      model: target.model,
+      temperature: 0,
+      max_tokens: 500,
+      response_format: { type: 'json_object' },
+      messages,
+    }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!res.ok) {
+    console.warn('review_failed', res.status, (await res.text()).slice(0, 200));
+    return { ok: false, reason: `the reviewer endpoint returned HTTP ${res.status}` };
+  }
+  const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+  return { ok: true, text: data.choices?.[0]?.message?.content ?? '' };
 }
 
 function toReview(row: ReviewRow): Review {
@@ -370,27 +448,11 @@ export async function reviewRun(
     : 'no cross-family reviewer endpoint is configured';
   if (target) {
     try {
-      const res = await doFetch(`${target.base}/chat/completions`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${target.apiKey}` },
-        body: JSON.stringify({
-          model: target.model,
-          temperature: 0,
-          max_tokens: 500,
-          response_format: { type: 'json_object' },
-          messages: [
-            { role: 'system', content: reviewPrompt() },
-            { role: 'user', content: input },
-          ],
-        }),
-        signal: AbortSignal.timeout(20_000),
-      });
-      if (!res.ok) {
-        console.warn('review_failed', res.status, (await res.text()).slice(0, 200));
-        unavailableReason = `the reviewer endpoint returned HTTP ${res.status}`;
+      const answer = await askReviewer(env, target, reviewPrompt(), input, doFetch);
+      if (!answer.ok) {
+        unavailableReason = answer.reason;
       } else {
-        const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
-        parsed = parseReview(data.choices?.[0]?.message?.content ?? '');
+        parsed = parseReview(answer.text);
         modelAnswered = parsed !== null;
         if (!modelAnswered) unavailableReason = 'the reviewer returned no usable verdict';
       }

@@ -158,6 +158,10 @@ export interface Env {
   REVIEW_MODEL?: string;
   /** Var. Optional cross-family model id when routing independent review via OPENROUTER_API_KEY. */
   REVIEW_CROSS_MODEL?: string;
+  /** Workers AI model for the pre-review, overriding the cross-family default. */
+  REVIEW_WORKERS_AI_MODEL?: string;
+  /** AI Gateway id the Workers AI calls go through, when one is set up. */
+  AI_GATEWAY_ID?: string;
   /** Workers AI: m2m100, the translation fallback (and the engine for 'cloudflare' clients). */
   AI?: Ai;
   /** Var, set by CI at deploy time: the commit this Worker was built from (health checks it). */

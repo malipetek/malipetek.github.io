@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
 import type { Env } from '../src/shared.ts';
 import type { RunReport } from '../src/runs.ts';
-import { formatDiffForReview, pickReviewerTarget, prepareDiffForReview, reviewRun } from '../src/review.ts';
+import { formatDiffForReview, pickReviewerTarget, prepareDiffForReview, reviewRun, workersAiText } from '../src/review.ts';
 
 /* ——————————————————————— fixture ——————————————————————— */
 
@@ -188,7 +188,7 @@ test('pickReviewerTarget: REVIEW_API_KEY wins and honours REVIEW_MODEL', () => {
 /* ——————————————————————— reviewRun ——————————————————————— */
 
 test('reviewRun: the reviewer prompt carries the real diff', async () => {
-  const { sql, env } = fixture({ OPENROUTER_API_KEY: 'ok' });
+  const { sql, env } = fixture({ REVIEW_API_KEY: 'ok' });
   const { ticketId, runId } = seed(sql);
   const calls: CapturedCall[] = [];
   const review = await reviewRun(env, {
@@ -205,7 +205,7 @@ test('reviewRun: the reviewer prompt carries the real diff', async () => {
 });
 
 test('reviewRun: a diff over 12k chars reaches the reviewer clipped, with notice', async () => {
-  const { sql, env } = fixture({ OPENROUTER_API_KEY: 'ok' });
+  const { sql, env } = fixture({ REVIEW_API_KEY: 'ok' });
   const { ticketId, runId } = seed(sql);
   const calls: CapturedCall[] = [];
   await reviewRun(env, {
@@ -218,28 +218,44 @@ test('reviewRun: a diff over 12k chars reaches the reviewer clipped, with notice
   assert.ok(!calls[0].userPrompt.includes('y'.repeat(13_000)));
 });
 
-test('reviewRun: DeepSeek executor routes to a cross-family reviewer on OpenRouter', async () => {
-  const { sql, env } = fixture({ OPENROUTER_API_KEY: 'ok', DEEPSEEK_API_KEY: 'dk' });
+test('reviewRun: Claude executor is reviewed on Workers AI by another family, never OpenRouter', async () => {
+  const { sql, env } = fixture({ OPENROUTER_API_KEY: 'ok' });
+  const runs: { model: string; input: Record<string, unknown> }[] = [];
+  (env as unknown as { AI: unknown }).AI = {
+    async run(model: string, input: Record<string, unknown>) {
+      runs.push({ model, input });
+      return { response: '{"verdict":"pass","headline":"Matches the diff.","points":[]}' };
+    },
+  };
   const { ticketId, runId } = seed(sql);
   const calls: CapturedCall[] = [];
   const review = await reviewRun(env, {
     ticketId,
     runId,
-    report: report({ model: 'deepseek-v4-flash', executor: 'dsh-go' }),
+    report: report({ model: 'opus', executor: 'dsh-claude' }),
     fetchImpl: fakeFetch(calls),
   });
-  assert.equal(calls[0].model, 'anthropic/claude-sonnet-5.5');
-  assert.ok(calls[0].url.startsWith('https://openrouter.ai/api/v1/'));
-  assert.equal(calls[0].apiKey, 'ok');
+  assert.equal(calls.length, 0);
+  assert.equal(runs[0].model, '@cf/openai/gpt-oss-120b');
   assert.equal(review?.verdict, 'pass');
   assert.equal(review?.independent, true);
-  assert.equal(review?.model, 'anthropic/claude-sonnet-5.5');
-  const row = sql.prepare('SELECT model, verdict FROM run_reviews WHERE run_id = ?').get(runId) as {
-    model: string;
-    verdict: string;
-  };
-  assert.equal(row.model, 'anthropic/claude-sonnet-5.5');
-  assert.equal(row.verdict, 'pass');
+  assert.equal(review?.model, '@cf/openai/gpt-oss-120b');
+});
+
+test('pickReviewerTarget: an OpenAI executor gets a non-OpenAI Workers AI reviewer', () => {
+  const { env } = fixture();
+  (env as unknown as { AI: unknown }).AI = { run: async () => ({}) };
+  const target = pickReviewerTarget(env, 'gpt-6.2-sol');
+  assert.equal(target?.kind, 'workers-ai');
+  assert.equal(target?.model, '@cf/deepseek-ai/deepseek-v4.1-flash-1017');
+  assert.equal(target?.independent, true);
+  assert.equal(pickReviewerTarget(fixture({ OPENROUTER_API_KEY: 'ok' }).env, 'opus'), null);
+});
+
+test('workersAiText reads chat, choices and Responses-style output', () => {
+  assert.equal(workersAiText({ response: 'a' }), 'a');
+  assert.equal(workersAiText({ choices: [{ message: { content: 'b' } }] }), 'b');
+  assert.equal(workersAiText({ output: [{ type: 'reasoning', content: [{ text: 'x' }] }, { type: 'message', content: [{ text: 'c' }] }] }), 'c');
 });
 
 test('reviewRun: Claude executor falls back to DeepSeek as the cross-family reviewer', async () => {
@@ -280,7 +296,7 @@ test('reviewRun: same-family review can never be a silent pass', async () => {
 });
 
 test('reviewRun: an attached diffStat without a diff downgrades a pass', async () => {
-  const { sql, env } = fixture({ OPENROUTER_API_KEY: 'ok' });
+  const { sql, env } = fixture({ REVIEW_API_KEY: 'ok' });
   const { ticketId, runId } = seed(sql);
   const calls: CapturedCall[] = [];
   const review = await reviewRun(env, {
@@ -295,7 +311,7 @@ test('reviewRun: an attached diffStat without a diff downgrades a pass', async (
 });
 
 test('reviewRun: touching a protected area downgrades a pass', async () => {
-  const { sql, env } = fixture({ OPENROUTER_API_KEY: 'ok' });
+  const { sql, env } = fixture({ REVIEW_API_KEY: 'ok' });
   const { ticketId, runId } = seed(sql, { protectedAreas: ['src/checkout.ts'] });
   const review = await reviewRun(env, {
     ticketId,
@@ -339,7 +355,7 @@ test('prepareDiffForReview: a large multi-file diff keeps every file in the summ
 });
 
 test('reviewRun: large-diff metadata is returned with the complete file list preserved for the reviewer', async () => {
-  const { sql, env } = fixture({ OPENROUTER_API_KEY: 'ok' });
+  const { sql, env } = fixture({ REVIEW_API_KEY: 'ok' });
   const { ticketId, runId } = seed(sql);
   const fileDiff = (path: string, fill: string) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${fill}\n+${fill}`;
   const files = ['src/a.ts', 'src/b.ts', 'src/c.ts'];
@@ -403,7 +419,7 @@ test('reviewRun E5 gate: same-family review cannot auto-release even when policy
 });
 
 test('reviewRun E5 gate: cross-family review can auto-release and reports independent metadata', async () => {
-  const { sql, env } = fixture({ OPENROUTER_API_KEY: 'ok' });
+  const { sql, env } = fixture({ REVIEW_API_KEY: 'ok' });
   const { ticketId, runId } = seed(sql);
   seedAutoReleasePolicy(sql);
   const review = await reviewRun(env, {

@@ -14,7 +14,6 @@
 
 import { now, randomToken, type Env } from './shared.ts';
 import { evaluateBudget, recordMeterEvent } from './meter.ts';
-import { REVIEWER_FOR_CLAUDE } from './factory.ts';
 
 interface SqlRow {
   [key: string]: unknown;
@@ -317,21 +316,11 @@ function defaultModelRoute(env: Env): ModelRoute | null {
       pinned: false,
     };
   }
-  const openrouter = providerCredentials(env, 'openrouter');
-  if (openrouter) {
-    return {
-      provider: 'openrouter',
-      model: env.REVIEW_CROSS_MODEL || REVIEWER_FOR_CLAUDE,
-      base: openrouter.base,
-      apiKey: openrouter.apiKey,
-      pinned: false,
-    };
-  }
   const review = providerCredentials(env, 'review');
   if (review) {
     return {
       provider: 'review',
-      model: env.REVIEW_MODEL || REVIEWER_FOR_CLAUDE,
+      model: env.REVIEW_MODEL || 'gpt-6.1-terra',
       base: review.base,
       apiKey: review.apiKey,
       pinned: false,

@@ -289,12 +289,11 @@ test('resolveModelRoute falls back to the first configured provider (H1)', async
     assert.equal(route?.pinned, false);
     assert.equal(route?.base, 'http://models.test/review');
   }
-  // OpenRouter beats review, deepseek beats both.
+  // OpenRouter is never an unpinned default; review is used instead, deepseek beats it.
   {
     const { env } = makeEnv({ OPENROUTER_API_KEY: 'k-or', REVIEW_API_KEY: 'k-review' });
     const route = await resolveModelRoute(env, { tenantId: 't1', stepType: 'classify' });
-    assert.equal(route?.provider, 'openrouter');
-    assert.equal(route?.base, 'https://openrouter.ai/api/v1');
+    assert.equal(route?.provider, 'review');
   }
   {
     const { env } = makeEnv({

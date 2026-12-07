@@ -220,12 +220,12 @@ export function modelFamily(name: string | null | undefined): ModelFamily {
 }
 
 /**
- * Default pre-review models on OpenRouter, picked from another family than the
- * executor. Model ids are retired over time (gpt-4o-mini was, and every review
- * then failed with a 403); keep these on models OpenRouter lists today.
+ * Default pre-review models on Workers AI (no OpenRouter), from another family
+ * than the executor. Model ids are retired over time (gpt-4o-mini was, and every
+ * review then failed); keep these on models the Workers AI catalogue lists.
  */
-export const REVIEWER_FOR_CLAUDE = 'openai/gpt-6.1-terra';
-export const REVIEWER_DEFAULT = 'anthropic/claude-sonnet-5.5';
+export const REVIEWER_WORKERS_AI = '@cf/openai/gpt-oss-120b';
+export const REVIEWER_WORKERS_AI_FOR_OPENAI = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
 
 /** True when the reviewer is a different family than the executor — the strong case. */
 export function isCrossFamily(executorOrModel: string | null | undefined, reviewerModel: string | null | undefined): boolean {
