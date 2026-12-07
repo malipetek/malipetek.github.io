@@ -5,7 +5,7 @@
   "node": {
     "id": "macbook",
     "slots": 1,
-    "capabilities": ["xcode"],
+    "capabilities": ["xcode", "everyapp-cli"],
     "executors": ["claude", "opencode", "dsh", "dsh-claude", "dsh-opencode", "devin"]
   },
 
@@ -29,6 +29,9 @@
   "cloneRoot": "~/.cache/malipetek-runner/projects",
   "timeoutMinutes": 30,
   "watchdogMinutes": 30,
+
+  "//everyapp": "EveryApp runs (fleet/everyapp.mjs): the CLI through npx at a pinned version, never latest (the CLI migrates the Gateway's D1). List \"everyapp-cli\" in node.capabilities only on a node with Node >= 22.18, git and pnpm.",
+  "everyapp": { "bin": "npx", "version": "0.4.3" },
 
   "claude": { "bin": "claude", "maxBudgetUsd": 5 },
   "executors": {

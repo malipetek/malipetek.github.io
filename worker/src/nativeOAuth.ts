@@ -49,7 +49,8 @@ export interface NativeOAuthProvider {
   defaultScopes: string[];
   scopeSeparator: ' ' | ',';
   pkce: boolean;
-  tokenAuthMethod: 'body' | 'basic';
+  /** 'none' is a public client (RFC 7591 DCR + PKCE): only client_id is sent. */
+  tokenAuthMethod: 'body' | 'basic' | 'none';
   extraAuthorizeParams?: Record<string, string>;
   requiresShopDomain?: boolean;
   allowedHosts: string[];
@@ -316,6 +317,92 @@ function requireCredentials(env: Env, provider: NativeOAuthProvider): ProviderCr
   return configured;
 }
 
+/**
+ * OAuth metadata a tenant connector carries in `definition_json.oauth`: an
+ * authorization server it registered with by Dynamic Client Registration
+ * (an EveryApp Gateway's `/oauth/register`). A public client: there is no
+ * client secret to keep, so none is stored.
+ */
+export interface DefinitionOAuth {
+  authorization_endpoint: string;
+  token_endpoint: string;
+  revocation_endpoint?: string;
+  registration: { client_id: string };
+  scopes?: string[];
+}
+
+const isHttps = (value: unknown): value is string => {
+  if (typeof value !== 'string') return false;
+  try {
+    return new URL(value).protocol === 'https:';
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The provider a connector's own definition describes, or null when it holds
+ * no usable OAuth block. Every endpoint must be https and on one of the
+ * connector's `allowedHosts`, so a definition cannot send a token elsewhere.
+ */
+export function providerFromDefinition(
+  slug: string,
+  name: string,
+  baseUrl: string,
+  definition: Record<string, unknown>,
+): { provider: NativeOAuthProvider; creds: ProviderCredentials } | null {
+  const oauth = definition.oauth as Partial<DefinitionOAuth> | undefined;
+  const hosts = Array.isArray(definition.allowedHosts)
+    ? definition.allowedHosts.filter((h): h is string => typeof h === 'string').map((h) => h.toLowerCase())
+    : [];
+  const clientId = oauth?.registration?.client_id;
+  if (!oauth || typeof clientId !== 'string' || !clientId || !hosts.length) return null;
+  const endpoints = [oauth.authorization_endpoint, oauth.token_endpoint, ...(oauth.revocation_endpoint ? [oauth.revocation_endpoint] : [])];
+  if (!endpoints.every((url) => isHttps(url) && hosts.includes(new URL(url).hostname.toLowerCase()))) return null;
+  return {
+    provider: {
+      slug,
+      name,
+      tier: 2,
+      authorizeUrl: oauth.authorization_endpoint!,
+      tokenUrl: oauth.token_endpoint!,
+      ...(oauth.revocation_endpoint ? { revokeUrl: oauth.revocation_endpoint } : {}),
+      defaultScopes: Array.isArray(oauth.scopes) ? oauth.scopes.filter((x): x is string => typeof x === 'string') : [],
+      scopeSeparator: ' ',
+      pkce: true,
+      tokenAuthMethod: 'none',
+      allowedHosts: hosts,
+      baseUrl,
+      clientIdEnv: 'OAUTH_GOOGLE_CLIENT_ID', // unused for a definition provider
+      clientSecretEnv: 'OAUTH_GOOGLE_CLIENT_SECRET', // unused for a definition provider
+    },
+    creds: { clientId, clientSecret: '' },
+  };
+}
+
+/**
+ * A provider by slug: the static catalog first, else a tenant connector whose
+ * definition carries OAuth metadata (`providerFromDefinition`). One OAuth
+ * implementation either way: state, PKCE, vault sealing, refresh, revocation.
+ */
+async function resolveProvider(
+  env: Env,
+  slug: string,
+  scope: { tenantId?: string; connectorId?: string },
+): Promise<{ provider: NativeOAuthProvider; creds: ProviderCredentials }> {
+  const fixed = providerBySlug(slug);
+  if (fixed) return { provider: fixed, creds: requireCredentials(env, fixed) };
+  const row = scope.connectorId
+    ? await firstRow(env, `SELECT slug, name, base_url, definition_json FROM connectors WHERE id = ?`, [scope.connectorId])
+    : scope.tenantId
+      ? await firstRow(env, `SELECT slug, name, base_url, definition_json FROM connectors WHERE tenant_id = ? AND slug = ?`, [scope.tenantId, slug])
+      : null;
+  if (!row || row.slug !== slug) throw new Error('unknown_oauth_provider');
+  const resolved = providerFromDefinition(slug, String(row.name ?? slug), String(row.base_url ?? ''), jsonObject(String(row.definition_json ?? '{}')));
+  if (!resolved) throw new Error('unknown_oauth_provider');
+  return resolved;
+}
+
 export function nativeOAuthCallbackUrl(env: Env, provider: NativeOAuthProvider | string): string {
   const slug = typeof provider === 'string' ? provider : provider.slug;
   return `${oauthCallbackBase(env)}/api/factory/oauth/${slug}/callback`;
@@ -402,8 +489,7 @@ export async function startNativeOAuth(
     returnTo?: string;
   },
 ): Promise<{ authorizeUrl: string; callbackUrl: string; provider: string }> {
-  const provider = requireProvider(input.provider);
-  const creds = requireCredentials(env, provider);
+  const { provider, creds } = await resolveProvider(env, input.provider, { tenantId: input.tenantId });
   const shop = normalizeShop(provider, input.shop);
   const scopes = (input.scopes?.length ? input.scopes : provider.defaultScopes).map((scope) => scope.trim()).filter(Boolean);
   const pkce = provider.pkce ? await pkceChallenge() : null;
@@ -466,6 +552,7 @@ function tokenAuthFields(
   return provider.tokenAuthMethod === 'body'
     ? { client_id: creds.clientId, client_secret: creds.clientSecret }
     : { client_id: creds.clientId };
+  // 'basic' sends the secret in the header; 'none' (a public client) has no secret.
 }
 
 async function tokenRequest(
@@ -700,10 +787,9 @@ export async function completeNativeOAuthCallback(
   env: Env,
   input: { provider: string; code: string; state: string; fetchImpl?: NativeOAuthFetchImpl },
 ): Promise<{ tenantId: string; connectorId: string; bindingId: string; provider: string; returnTo?: string }> {
-  const provider = requireProvider(input.provider);
   if (!input.code) throw new Error('missing_oauth_code');
-  const state = await openOAuthState(env, provider.slug, input.state);
-  const creds = requireCredentials(env, provider);
+  const state = await openOAuthState(env, input.provider, input.state);
+  const { provider, creds } = await resolveProvider(env, input.provider, { tenantId: state.tenantId });
   const callbackUrl = nativeOAuthCallbackUrl(env, provider);
   const exchangeFields: Record<string, string | undefined> = {
     grant_type: provider.includeGrantType === false ? undefined : 'authorization_code',
@@ -857,7 +943,7 @@ export async function getNativeOAuthAccessToken(
   if (row.status !== 'active') throw new Error('oauth_binding_not_active');
   if (input.connectorId && input.connectorId !== row.connector_id) throw new Error('oauth_connector_mismatch');
   const config = jsonObject(row.config_json);
-  const provider = requireProvider(String(config.provider ?? ''));
+  const { provider, creds } = await resolveProvider(env, String(config.provider ?? ''), { connectorId: row.connector_id });
   const accessToken = await openBindingToken(env, row, 'access_token');
   if (!accessToken) throw new Error('oauth_access_token_missing');
   const expiresAt = typeof config.expiresAt === 'number' ? config.expiresAt : null;
@@ -866,7 +952,6 @@ export async function getNativeOAuthAccessToken(
 
   const refreshToken = await openBindingToken(env, row, 'refresh_token');
   if (!refreshToken) return { accessToken, expiresAt };
-  const creds = requireCredentials(env, provider);
   const shop = typeof config.shop === 'string' ? config.shop : undefined;
   const payload = await tokenRequest(
     provider,
@@ -888,15 +973,21 @@ export async function revokeNativeOAuthBinding(
   const row = await loadBinding(env, input.tenantId, input.bindingId);
   const config = jsonObject(row.config_json);
   let provider: NativeOAuthProvider | null = null;
+  let creds: ProviderCredentials | null = null;
   try {
-    provider = requireProvider(String(config.provider ?? ''));
+    const fixed = providerBySlug(String(config.provider ?? ''));
+    if (fixed) {
+      provider = fixed;
+      creds = credentials(env, fixed);
+    } else {
+      ({ provider, creds } = await resolveProvider(env, String(config.provider ?? ''), { connectorId: row.connector_id }));
+    }
   } catch {
     provider = null;
   }
 
   if (provider?.revokeUrl && row.status === 'active') {
     try {
-      const creds = credentials(env, provider);
       const token = (await openBindingToken(env, row, 'refresh_token')) ?? (await openBindingToken(env, row, 'access_token'));
       if (creds && token) {
         const shop = typeof config.shop === 'string' ? config.shop : undefined;
@@ -913,7 +1004,7 @@ export async function revokeNativeOAuthBinding(
           headers,
           body: formBody({
             token,
-            client_id: provider.tokenAuthMethod === 'body' ? creds.clientId : undefined,
+            client_id: provider.tokenAuthMethod !== 'basic' ? creds.clientId : undefined,
             client_secret: provider.tokenAuthMethod === 'body' ? creds.clientSecret : undefined,
           }),
           signal: AbortSignal.timeout(10_000),

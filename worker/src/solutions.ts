@@ -1,7 +1,13 @@
 export type Field = { name: string; label: string; secret: boolean; multiline?: boolean; fileAccept?: string; placeholder?: string; optional?: boolean };
 export type Integration = { id: string; label: string; vendor: string; fields: Field[]; steps: string[]; docs: string; scope: string };
 type IntegrationRef = { id: string; optional: boolean };
-export type Solution = { id: string; label: string; summary: string; requires: string[]; integrations: IntegrationRef[]; deliverables: string[]; questions: string[] };
+/**
+ * `runtime` names where the work runs when it is not the default delivery
+ * path: `everyapp` means the client's own EveryApp Gateway (see everyapp.ts).
+ * Such a solution lists no `integrations`: an Integration is "fields the owner
+ * stores in project_secrets", and the Gateway holds every EveryApp value itself.
+ */
+export type Solution = { id: string; label: string; summary: string; requires: string[]; integrations: IntegrationRef[]; deliverables: string[]; questions: string[]; runtime?: 'everyapp' };
 export type Verifier = (id: string, fields: Record<string, string>, fetchImpl?: typeof fetch) => Promise<{ ok: boolean; detail?: string; error?: string }>;
 
 export const SOLUTION_CATALOG: Solution[] = [
@@ -70,6 +76,20 @@ export const SOLUTION_CATALOG: Solution[] = [
     requires: [], integrations: [{ id: 'posthog', optional: true }, { id: 'ga4', optional: true }, { id: 'sentry', optional: true }],
     deliverables: ['Daily health and conversion checks', 'Capped proposed fixes with Work Packets', 'Weekly plain-English progress digest'],
     questions: ['Which customer journeys matter most to monitor?', 'Which analytics or error tools do you already use?', 'How many proposed fixes per day feel comfortable to review?', 'Who should receive the weekly Friday summary?'],
+  },
+  {
+    id: 'everyapp-gateway', runtime: 'everyapp', label: 'Private app gateway (EveryApp)',
+    summary: 'One sign-in, one place for keys, private apps that run in your own Cloudflare account.',
+    requires: ['everyapp-cli'], integrations: [],
+    deliverables: ['Gateway on your domain', 'Sign-in and access policy', 'AI tools address (MCP)'],
+    questions: ['Which domain should your apps live under?', 'Who signs in, and who may open which app?', 'Which AI client should reach your apps?', 'What must never leave your account?'],
+  },
+  {
+    id: 'everyapp-app', runtime: 'everyapp', label: 'Private app behind the gateway',
+    summary: 'A private web app on your own Cloudflare account, behind your gateway’s sign-in.',
+    requires: ['everyapp-cli'], integrations: [],
+    deliverables: ['Private app on your gateway', 'AI tools for the app', 'Setup and handover notes'],
+    questions: ['Who should be able to open the app?', 'What should someone do the first time they open it?', 'What must the app never do without asking?', 'Which of your tools or information should it read?'],
   },
 ];
 
@@ -207,6 +227,11 @@ export function parseSolutions(json: unknown): string[] {
 
 export function requiresFor(solutions: unknown): string[] {
   return [...new Set(cleanSolutions(solutions).flatMap(id => solutionsById.get(id)!.requires))];
+}
+
+/** The runtime the solutions run on: `everyapp` when any of them names it, else null. */
+export function runtimeFor(solutions: unknown): 'everyapp' | null {
+  return cleanSolutions(solutions).some(id => solutionsById.get(id)!.runtime === 'everyapp') ? 'everyapp' : null;
 }
 
 export function integrationsFor(solutions: unknown): IntegrationRef[] {

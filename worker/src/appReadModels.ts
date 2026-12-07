@@ -981,6 +981,101 @@ export function countWork(items: WorkItemView[]): WorkCounts {
   return { total: items.length, byLens, byKind };
 }
 
+/* ——————————————————————— EveryApp queued writes in Today (pure) ——————————————————————— */
+
+/**
+ * A write an app tool asked for through the client's EveryApp Gateway, waiting
+ * for a person. It is a `queued_writes` row like any connector write; Today
+ * shows it beside the ticket decisions, and approving it is the existing
+ * queued-write approve/reject route — there is no EveryApp-specific approval.
+ */
+export interface QueuedWriteDecisionView {
+  id: string;
+  kind: 'connector_write';
+  source: 'everyapp';
+  tenantId: string;
+  projectId: string | null;
+  projectName: string | null;
+  /** The Gateway tool, e.g. `crm_create_deal`. */
+  operation: string;
+  app: string | null;
+  gateway: string | null;
+  destructive: boolean;
+  createdAt: number;
+  title: string;
+  actions: ('approve' | 'reject')[];
+  approvePath: string;
+  rejectPath: string;
+}
+
+export interface QueuedWriteRow {
+  id: string;
+  tenant_id: string;
+  project_id: string | null;
+  operation: string;
+  created_at: number;
+  project_name?: string | null;
+  connector_slug?: string | null;
+  definition_json?: string | null;
+}
+
+/** One pending EveryApp write as a Today decision; null for any other connector. */
+export function toEveryAppDecision(row: QueuedWriteRow): QueuedWriteDecisionView | null {
+  if (!row.connector_slug || !/^everyapp-[0-9a-f]{12}$/.test(row.connector_slug)) return null;
+  let definition: { everyapp?: { gatewayDomain?: unknown }; operations?: { name?: unknown; app?: unknown; destructive?: unknown }[] } = {};
+  try { definition = JSON.parse(row.definition_json || '{}'); } catch { definition = {}; }
+  const op = (Array.isArray(definition.operations) ? definition.operations : []).find((o) => o?.name === row.operation);
+  const gateway = typeof definition.everyapp?.gatewayDomain === 'string' ? definition.everyapp.gatewayDomain : null;
+  const tenant = encodeURIComponent(row.tenant_id);
+  const id = encodeURIComponent(row.id);
+  return {
+    id: row.id,
+    kind: 'connector_write',
+    source: 'everyapp',
+    tenantId: row.tenant_id,
+    projectId: row.project_id,
+    projectName: row.project_name ?? null,
+    operation: row.operation,
+    app: typeof op?.app === 'string' ? op.app : null,
+    gateway,
+    destructive: op?.destructive === true,
+    createdAt: row.created_at,
+    title: `EveryApp: ${row.operation} waiting`,
+    actions: ['approve', 'reject'],
+    approvePath: `/factory/tenants/${tenant}/queued-writes/${id}/approve`,
+    rejectPath: `/factory/tenants/${tenant}/queued-writes/${id}/reject`,
+  };
+}
+
+/**
+ * Pending EveryApp writes the caller decides: every one for a super admin,
+ * else those on projects they own. A reporter, member or agent token sees none.
+ */
+async function pendingEveryAppDecisions(env: Env, caller: AppCaller): Promise<QueuedWriteDecisionView[]> {
+  if (caller.viaAgent) return [];
+  if (!caller.superAdmin && caller.ownedProjectIds.length === 0) return [];
+  const scoped = caller.superAdmin ? '' : `AND qw.project_id IN (${caller.ownedProjectIds.map(() => '?').join(',')})`;
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT qw.id, qw.tenant_id, qw.project_id, qw.operation, qw.created_at,
+              p.name AS project_name, c.slug AS connector_slug, c.definition_json
+         FROM queued_writes qw
+         JOIN connector_bindings b ON b.id = qw.binding_id
+         JOIN connectors c ON c.id = b.connector_id
+         LEFT JOIN projects p ON p.id = qw.project_id
+        WHERE qw.status = 'pending' AND c.slug LIKE 'everyapp-%' ${scoped}
+        ORDER BY qw.created_at ASC
+        LIMIT 100`,
+    )
+      .bind(...(caller.superAdmin ? [] : caller.ownedProjectIds))
+      .all<QueuedWriteRow>();
+    return (results ?? []).map(toEveryAppDecision).filter((d): d is QueuedWriteDecisionView => d !== null);
+  } catch {
+    // A database without the factory tables has no queued writes.
+    return [];
+  }
+}
+
 /* ——————————————————————— small server helpers ——————————————————————— */
 
 type AppCtx = Context<HonoEnv>;
@@ -1131,11 +1226,16 @@ appReadModels.get('/app/work', async (c) => {
   }
   const items = visible.filter((item) => lensMatches(lens, item)).sort((a, b) => lensOrder(lens, a, b));
   const nextCursor = cursor + limit < items.length ? cursor + limit : null;
+  // Today also holds the connector writes waiting for this person (EveryApp app tools).
+  const decisions = lens === 'today'
+    ? (await pendingEveryAppDecisions(env, caller)).filter((d) => !projectFilter || d.projectId === projectFilter)
+    : undefined;
   return reply(c, {
     lens,
     items: items.slice(cursor, cursor + limit),
     nextCursor,
     counts: countWork(visible),
+    ...(decisions ? { decisions } : {}),
   });
 });
 

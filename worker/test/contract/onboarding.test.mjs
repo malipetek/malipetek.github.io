@@ -22,6 +22,25 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { startHarness } from '../lib/e2e-harness.mjs';
 
+/**
+ * Start one hermetic world. Other work in the same checkout (another agent's
+ * dev server, a vite dependency re-optimization) can make the very first boot
+ * exceed the harness's startup budget; that is a boot problem, not a contract
+ * one, so give it a second and a third try before failing.
+ */
+async function startWorld(attempts = 3) {
+  let last;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      return await startHarness();
+    } catch (error) {
+      last = error;
+      if (attempt + 1 < attempts) await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+  }
+  throw last;
+}
+
 const ADMIN_EMAIL = 'ops@ptech.test';
 const OWNER_EMAIL = 'owner@acme.test';
 /** A Cloudflare account id is 32 lowercase hex characters (hosting.ts). */
@@ -140,7 +159,7 @@ function adoptTarget(projectId, h, admin, body) {
 /* —————————————————————— P0 —————————————————————— */
 
 test('p0/admin-created-ownerless: admin sees their job, the client sees PTech doing it, and nothing blocked is required of the client', async () => {
-  const h = await startHarness();
+  const h = await startWorld();
   try {
     const admin = h.account(ADMIN_EMAIL, { role: 'admin' });
     const project = await createProject(h, admin.session, { solutions: ['web'] });
@@ -186,7 +205,7 @@ test('p0/admin-created-ownerless: admin sees their job, the client sees PTech do
 });
 
 test('p0/client-invite-lands: the mailed invite signs in, reads a real snapshot, and the step they open persists', async () => {
-  const h = await startHarness();
+  const h = await startWorld();
   try {
     const admin = h.account(ADMIN_EMAIL, { role: 'admin' });
     const project = await createProject(h, admin.session, { solutions: ['web'] });
@@ -235,7 +254,7 @@ test('p0/client-invite-lands: the mailed invite signs in, reads a real snapshot,
 });
 
 test('p0/first-run-intake: an intake request is tracked honestly across reads and its ticket belongs to the person', async () => {
-  const h = await startHarness();
+  const h = await startWorld();
   try {
     const admin = h.account(ADMIN_EMAIL, { role: 'admin' });
     const { project, client } = await ownerProject(h, admin);
@@ -277,7 +296,7 @@ test('p0/first-run-intake: an intake request is tracked honestly across reads an
 });
 
 test('p0/adoption-rule-4: adopting an existing Pages project is a record, never a create or a deploy in the client Cloudflare account', async () => {
-  const h = await startHarness();
+  const h = await startWorld();
   try {
     const admin = h.account(ADMIN_EMAIL, { role: 'admin' });
     const { project, client } = await ownerProject(h, admin);
@@ -335,7 +354,7 @@ test('p0/adoption-rule-4: adopting an existing Pages project is a record, never 
 });
 
 test('p0/ready-needs-no-orphan-step: a read never stamps completion, an empty or Watchmen graph is not ready, and a real change is', async () => {
-  const h = await startHarness();
+  const h = await startWorld();
   try {
     const admin = h.account(ADMIN_EMAIL, { role: 'admin' });
     const project = await createProject(h, admin.session, { solutions: [] });
@@ -401,7 +420,7 @@ test('p0/ready-needs-no-orphan-step: a read never stamps completion, an empty or
 });
 
 test('p0/no-cross-user-credentials: another client’s Cloudflare or GitHub grant never satisfies a project owned by someone else', async () => {
-  const h = await startHarness();
+  const h = await startWorld();
   try {
     const admin = h.account(ADMIN_EMAIL, { role: 'admin' });
     const { project, client: owner } = await ownerProject(h, admin);
@@ -454,7 +473,7 @@ test('p0/no-cross-user-credentials: another client’s Cloudflare or GitHub gran
 /* —————————————————————— P1 —————————————————————— */
 
 test('p1/lapsed-grant: revoking the owner’s Cloudflare grant turns adoption into an honest error with the reconnect control', async () => {
-  const h = await startHarness();
+  const h = await startWorld();
   try {
     const admin = h.account(ADMIN_EMAIL, { role: 'admin' });
     const { project, client } = await ownerProject(h, admin);
@@ -497,7 +516,7 @@ test('p1/lapsed-grant: revoking the owner’s Cloudflare grant turns adoption in
 });
 
 test('p1/multi-account: adoption keeps the exact accountId and connectionId and names that account, whichever of the two is chosen', async () => {
-  const h = await startHarness();
+  const h = await startWorld();
   try {
     const admin = h.account(ADMIN_EMAIL, { role: 'admin' });
     const { project, client } = await ownerProject(h, admin);
@@ -577,7 +596,7 @@ test('p1/multi-account: adoption keeps the exact accountId and connectionId and 
 });
 
 test('p1/github-reasons: no_repo, owner_no_github, github_error and repo_not_granted stay distinct over HTTP, each with a recovery control', async () => {
-  const h = await startHarness();
+  const h = await startWorld();
   try {
     const admin = h.account(ADMIN_EMAIL, { role: 'admin' });
     const { project, client } = await ownerProject(h, admin);
@@ -637,7 +656,7 @@ test('p1/github-reasons: no_repo, owner_no_github, github_error and repo_not_gra
 });
 
 test('p1/skip-lifecycle: skipping an optional step shows as skipped, and changing solutions drops it and recomputes progress', async () => {
-  const h = await startHarness();
+  const h = await startWorld();
   try {
     const admin = h.account(ADMIN_EMAIL, { role: 'admin' });
     const { project, client } = await ownerProject(h, admin, { solutions: ['mobile-cross'], email: 'app@acme.test' });
@@ -680,7 +699,7 @@ test('p1/skip-lifecycle: skipping an optional step shows as skipped, and changin
 });
 
 test('p1/current-step-invalidation: a step removed by the solutions falls back and announces step_removed instead of pretending it exists', async () => {
-  const h = await startHarness();
+  const h = await startWorld();
   try {
     const admin = h.account(ADMIN_EMAIL, { role: 'admin' });
     const { project, client } = await ownerProject(h, admin, { solutions: ['mobile-cross'], email: 'app@acme.test' });
@@ -712,7 +731,7 @@ test('p1/current-step-invalidation: a step removed by the solutions falls back a
 });
 
 test('p1/verify-race: a failed verification with no detail is an error, credentials_changed is reported honestly, and new credentials clear the old verdict', async () => {
-  const h = await startHarness();
+  const h = await startWorld();
   try {
     const admin = h.account(ADMIN_EMAIL, { role: 'admin' });
     const { project } = await ownerProject(h, admin, { solutions: ['shopify'], email: 'shop@acme.test' });
@@ -775,7 +794,7 @@ test('p1/verify-race: a failed verification with no detail is an error, credenti
 });
 
 test('p1/invite-expiry: an expired invite is refused, and the ordinary sign-in still reaches the attached project and its guide', async () => {
-  const h = await startHarness();
+  const h = await startWorld();
   try {
     const admin = h.account(ADMIN_EMAIL, { role: 'admin' });
     const project = await createProject(h, admin.session, { solutions: ['web'] });
@@ -813,7 +832,7 @@ test('p1/invite-expiry: an expired invite is refused, and the ordinary sign-in s
 });
 
 test('p1/cross-actor-dismiss: the admin’s dismissal and open step never move the client’s guide', async () => {
-  const h = await startHarness();
+  const h = await startWorld();
   try {
     const admin = h.account(ADMIN_EMAIL, { role: 'admin' });
     const { project, client } = await ownerProject(h, admin);
@@ -858,7 +877,7 @@ test('p1/cross-actor-dismiss: the admin’s dismissal and open step never move t
 /* —————————————————————— P2 —————————————————————— */
 
 test('p2/snapshot-parity: admin and client read the same step graph when ownership is settled, and differ only where ownership is at stake', async () => {
-  const h = await startHarness();
+  const h = await startWorld();
   try {
     const admin = h.account(ADMIN_EMAIL, { role: 'admin' });
     const { project, client } = await ownerProject(h, admin);
@@ -909,7 +928,7 @@ test('p2/snapshot-parity: admin and client read the same step graph when ownersh
 });
 
 test('p2/trusted-developer: a trusted_developer membership gets an honest read-only snapshot, never the owner’s controls', async () => {
-  const h = await startHarness();
+  const h = await startWorld();
   try {
     const admin = h.account(ADMIN_EMAIL, { role: 'admin' });
     const { project, client: owner } = await ownerProject(h, admin, { solutions: ['shopify'], email: 'shop@acme.test' });

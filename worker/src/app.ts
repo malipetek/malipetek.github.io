@@ -33,6 +33,7 @@ import { kb, kbMcp, mcp } from './kb.ts';
 import { oauth } from './oauth.ts';
 import { factoryApi } from './factoryApi.ts';
 import { appReadModels } from './appReadModels.ts';
+import { everyapp } from './everyapp.ts';
 import {
   isAllowedOrigin,
   clientIp,
@@ -145,6 +146,8 @@ app.route('/', oauth);
 // Software Factory v3 control-plane API & generic ingress. See src/factoryApi.ts.
 app.route('/', factoryApi);
 app.route('/', appReadModels);
+// EveryApp runtime (Phase 6.2): status ingestion, refresh, adoption, MCP connect. See src/everyapp.ts.
+app.route('/', everyapp);
 
 app.get('/health', (c) =>
   json(

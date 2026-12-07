@@ -19,6 +19,7 @@
  */
 import { buildDefaultWorkPacket, parseHouseRules, parseProtectedAreas } from './factory.ts';
 import { normalizeGitHubRepo, verifyProjectGitHub, type GitHubVerificationResult, type GitHubVerifyReason } from './ghapp.ts';
+import { deriveEveryAppSteps, EVERYAPP_STEP_IDS } from './everyapp.ts';
 import { readDeployTarget, type DeployTarget } from './hosting.ts';
 import { verifyIntegration } from './integrations.ts';
 import { portalLinks } from './links.ts';
@@ -35,6 +36,7 @@ import {
   integrationStatus,
   parseSolutions,
   requiresFor,
+  runtimeFor,
   type Integration,
 } from './solutions.ts';
 
@@ -59,7 +61,7 @@ export interface OnboardingStepAction {
 
 export interface OnboardingStep {
   id: string;
-  kind: 'solutions' | 'owner' | 'github' | 'integration' | 'hosting' | 'pipelines' | 'ready';
+  kind: 'solutions' | 'owner' | 'github' | 'integration' | 'hosting' | 'everyapp' | 'pipelines' | 'ready';
   title: string;
   summary: string;
   required: boolean;
@@ -228,6 +230,8 @@ export interface OnboardingFacts {
   credentialsChanged?: Iterable<string>;
   intakeState?: IntakeState;
   links?: { connections: string; project: string };
+  /** The clock, unix seconds (default `now()`): makes staleness testable without a stub. */
+  now?: number;
 }
 
 export interface DerivedOnboarding {
@@ -294,6 +298,10 @@ export const SOLUTION_CAPABILITIES: Readonly<Record<string, SolutionCapabilities
   gcp: { code: true, web: false, mobile: false },
   'ai-workspace': { code: false, web: false, mobile: false },
   watchmen: { code: true, web: false, mobile: false },
+  // EveryApp: the app repo is code, the Gateway is web delivery (rule 4: a
+  // hosting target is required), and nothing ships to an app store.
+  'everyapp-gateway': { code: true, web: true, mobile: false },
+  'everyapp-app': { code: true, web: true, mobile: false },
 });
 
 const NO_CAPABILITIES: SolutionCapabilities = { code: false, web: false, mobile: false };
@@ -320,6 +328,7 @@ export function onboardingStepIdsFor(solutions: readonly string[]): string[] {
     ...(caps.code ? ['github'] : []),
     ...integrationsFor(clean).map((ref) => `integration:${ref.id}`),
     ...(caps.web ? ['hosting'] : []),
+    ...(runtimeFor(clean) === 'everyapp' ? [...EVERYAPP_STEP_IDS] : []),
     ...(caps.mobile ? ['pipelines'] : []),
     'ready',
   ];
@@ -842,7 +851,9 @@ export function deriveOnboarding(facts: OnboardingFacts, viewerIn: OnboardingVie
     ];
 
     if (target) {
-      const where = `${target.kind === 'workers' ? 'Workers' : 'Pages'} project ${target.name} · branch ${target.productionBranch}`;
+      const where = target.provider === 'everyapp'
+        ? `EveryApp gateway ${target.gatewayDomain} · app ${target.appId} · branch ${target.productionBranch}`
+        : `${target.kind === 'workers' ? 'Workers' : 'Pages'} project ${target.name} · branch ${target.productionBranch}`;
       if (target.connectionId) {
         const grants = facts.ownerCloudflare;
         const grant = grants?.find((g) => g.id === target.connectionId) ?? null;
@@ -871,7 +882,9 @@ export function deriveOnboarding(facts: OnboardingFacts, viewerIn: OnboardingVie
         } else {
           state = 'done';
           reasonCode = null;
-          detail = `Adopted Cloudflare ${where} in ${accountText}.`;
+          detail = target.provider === 'everyapp'
+            ? `${target.adopted ? 'Adopted' : 'Recorded'} ${where} in ${accountText}. Nothing changed in your account.`
+            : `Adopted Cloudflare ${where} in ${accountText}.`;
           actions = [act('adopt_site', 'Change site', 'modal', 'deploy-target')];
         }
       } else {
@@ -922,6 +935,13 @@ export function deriveOnboarding(facts: OnboardingFacts, viewerIn: OnboardingVie
         ],
       }),
     );
+  }
+
+  // 5a'. EveryApp (Phase 6.2): the client's own Gateway and apps, from the
+  // last `everyapp status --json` stored in facts.checks. Gateway-held keys
+  // are named, never asked for.
+  if (runtimeFor(solutions) === 'everyapp') {
+    for (const step of deriveEveryAppSteps(facts, viewer)) steps.push(gateOnOwner(step));
   }
 
   // 5b. Automated cloud builds (for mobile / app-release projects)

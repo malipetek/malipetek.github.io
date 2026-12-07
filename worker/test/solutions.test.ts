@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { CAPABILITY_CATALOG } from '../src/queue.ts';
 import {
   SOLUTION_CATALOG, INTEGRATION_CATALOG, parseSolutions, cleanSolutions,
-  requiresFor, integrationsFor, integrationStatus, fieldBelongs,
+  requiresFor, integrationsFor, integrationStatus, fieldBelongs, runtimeFor,
 } from '../src/solutions.ts';
 
 test('solutions and integrations are self-consistent and refer to known capabilities', async () => {
@@ -20,7 +20,7 @@ test('solutions and integrations are self-consistent and refer to known capabili
   }
   const capabilityIds = new Set(CAPABILITY_CATALOG.map(c => c.id));
   const integrationIds = new Set(INTEGRATION_CATALOG.map(i => i.id));
-  assert.equal(SOLUTION_CATALOG.length, 11);
+  assert.equal(SOLUTION_CATALOG.length, 13);
   assert.equal(integrationIds.size, 12);
   for (const solution of SOLUTION_CATALOG) {
     assert.ok(solution.requires.every(id => capabilityIds.has(id)));
@@ -34,7 +34,7 @@ test('stored solutions accept only known, distinct IDs, in input order', () => {
   assert.deepEqual(cleanSolutions('web'), []);
   assert.deepEqual(parseSolutions('["server","web","server"]'), ['server', 'web']);
   for (const input of [null, undefined, '{', 'null', '"web"', '{}']) assert.deepEqual(parseSolutions(input), []);
-  assert.equal(cleanSolutions(SOLUTION_CATALOG.map(s => s.id).concat('web')).length, 11);
+  assert.equal(cleanSolutions(SOLUTION_CATALOG.map(s => s.id).concat('web')).length, 13);
 });
 
 test('solution requirements and integrations are unions; required takes precedence', () => {
@@ -60,4 +60,19 @@ test('integration status lists only missing required names', () => {
   assert.equal(fieldBelongs('shopify', 'ASC_KEY_ID'), false);
   assert.equal(fieldBelongs('shopify', '__proto__'), false);
   assert.equal(fieldBelongs('fake', 'SHOPIFY_ADMIN_TOKEN'), false);
+});
+
+test('EveryApp solutions run on the client gateway and never list a pasted-key integration', () => {
+  for (const id of ['everyapp-gateway', 'everyapp-app']) {
+    const solution = SOLUTION_CATALOG.find(s => s.id === id)!;
+    assert.equal(solution.runtime, 'everyapp');
+    assert.deepEqual(solution.integrations, []);
+    assert.deepEqual(solution.requires, ['everyapp-cli']);
+  }
+  // The Gateway holds every EveryApp value: no INTEGRATION_CATALOG entry may exist for it.
+  assert.equal(INTEGRATION_CATALOG.some(i => /everyapp/i.test(i.id)), false);
+  assert.deepEqual(integrationsFor(['everyapp-gateway', 'everyapp-app']), []);
+  assert.deepEqual(requiresFor(['everyapp-gateway', 'everyapp-app']), ['everyapp-cli']);
+  assert.equal(runtimeFor(['web', 'everyapp-app']), 'everyapp');
+  assert.equal(runtimeFor(['web']), null);
 });

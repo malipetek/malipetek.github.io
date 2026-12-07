@@ -15,7 +15,7 @@ import type { Env } from './shared.ts';
  * grant (cloudflare_connections) and the account in it the target lives in;
  * without them the target deploys with a token stored on the project.
  */
-export type DeployTarget = {
+export type CloudflareTarget = {
   provider: 'cloudflare';
   kind: 'pages' | 'workers';
   name: string;
@@ -31,6 +31,40 @@ export type DeployTarget = {
   connectionId?: number;
   accountId?: string;
 };
+
+/**
+ * A client's own EveryApp Gateway (one `every-app-gateway` Worker + D1 + R2 in
+ * *their* Cloudflare account) and the project's default app on it. Reaching
+ * the account always goes through the project owner's Cloudflare grant
+ * (`connectionId`, rule 2), so both are required. `kind` says what the
+ * project delivers: the Gateway itself or an app behind it. `adopted` marks a
+ * Gateway that existed before PTech: recording it was a read, nothing more
+ * (rule 4). PTech holds no EveryApp value here or anywhere else.
+ */
+export type EveryAppTarget = {
+  provider: 'everyapp';
+  kind: 'gateway' | 'app';
+  /** The Worker name a run deploys: `every-app-gateway` or the app id. */
+  name: string;
+  /** `apps.client.com`: no scheme, no trailing dot, never a zone apex. */
+  gatewayDomain: string;
+  /** The project's default app; other apps on the Gateway are artifacts. EveryApp ids are permanent. */
+  appId: string;
+  /** Only this branch goes live (rule 4). */
+  productionBranch: string;
+  /** 32 hex: the client's Cloudflare account. */
+  accountId: string;
+  /** The project owner's `cloudflare_connections` row. */
+  connectionId: number;
+  /** Cloudflare Access in front of the Gateway: recorded; 'off' is a decision, never a default. */
+  access: 'on' | 'off';
+  /** The Gateway existed before PTech and was recorded by a read (rule 4). */
+  adopted: boolean;
+  /** EveryApp deploys only through `everyapp deploy` on a fleet node. */
+  builds: 'fleet';
+};
+
+export type DeployTarget = CloudflareTarget | EveryAppTarget;
 
 /** The project owner's Cloudflare grant, as the admin sees it. */
 export type ConnectionSummary = { id: number; email: string; accounts: { id: string; name: string }[] };
@@ -254,8 +288,101 @@ export function detectProviderBuild(
   return live.length === 1 ? said(live[0], { repoDiffers: true }) : null;
 }
 
+/** The Worker every EveryApp Gateway runs as. */
+export const EVERYAPP_GATEWAY_WORKER = 'every-app-gateway';
+const EVERYAPP_APP_WORKER = /^every-[a-z0-9]+-(?<appId>[a-z][a-z0-9-]+)$/;
+
+/** What `detectEveryApp` found in the account; a suggestion until `everyapp status --json` agrees. */
+export type DetectedEveryApp = {
+  provider: 'everyapp';
+  gatewayWorker: typeof EVERYAPP_GATEWAY_WORKER;
+  gatewayDomain: string;
+  /** App ids guessed from Worker names; `status.apps[]` decides. */
+  appCandidates: string[];
+};
+
+/**
+ * An existing EveryApp Gateway in the client's account, read from the same
+ * listings the hosting picker already makes with the owner's grant — so
+ * adopting it is a read (rule 4) and nothing is written to the account.
+ *
+ * Only an unambiguous answer counts, as in `detectProviderBuild`: exactly one
+ * `every-app-gateway` Worker (in the scripts or named by a custom domain) and
+ * exactly one custom domain serving it. Zero or several gives null so a
+ * person picks.
+ */
+export function detectEveryApp(
+  workers: WorkerScript[] | null | undefined,
+  domains: ServedBy[] | null | undefined,
+): DetectedEveryApp | null {
+  const scripts = workers ?? [];
+  const served = domains ?? [];
+  const gatewayScripts = scripts.filter((w) => w.name === EVERYAPP_GATEWAY_WORKER).length;
+  const gatewayHosts = [...new Set(
+    served
+      .filter((d) => d.kind === 'workers' && d.name === EVERYAPP_GATEWAY_WORKER && d.via === 'Worker custom domain')
+      .map((d) => d.host.toLowerCase().replace(/\.$/, '')),
+  )];
+  if (gatewayScripts > 1) return null;
+  if (gatewayScripts === 0 && gatewayHosts.length === 0) return null;
+  if (gatewayHosts.length !== 1) return null;
+  const appCandidates = [...new Set(
+    scripts
+      .filter((w) => w.name !== EVERYAPP_GATEWAY_WORKER)
+      .map((w) => EVERYAPP_APP_WORKER.exec(w.name)?.groups?.appId ?? null)
+      .filter((id): id is string => Boolean(id)),
+  )].sort();
+  return { provider: 'everyapp', gatewayWorker: EVERYAPP_GATEWAY_WORKER, gatewayDomain: gatewayHosts[0], appCandidates };
+}
+
 const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const BRANCH = /^[A-Za-z0-9._/-]{1,100}$/;
+const GATEWAY_DOMAIN = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+const APP_ID = /^[a-z][a-z0-9-]{1,48}$/;
+const ACCOUNT_ID = /^[0-9a-f]{32}$/;
+
+/**
+ * `apps.client.com` is a gateway domain; `client.com` (a zone apex) and
+ * anything with a scheme, port, path or trailing dot is not. A two-label
+ * public suffix such as `co.uk` makes `client.co.uk` an apex too.
+ */
+export function isGatewayDomain(raw: unknown): raw is string {
+  if (typeof raw !== 'string' || raw.length > 253 || !GATEWAY_DOMAIN.test(raw)) return false;
+  const labels = raw.split('.');
+  const twoLabelSuffix = labels.length >= 2 && /^(co|com|org|net|ac|gov|edu)$/.test(labels[labels.length - 2]) && labels[labels.length - 1].length === 2;
+  return labels.length > (twoLabelSuffix ? 3 : 2);
+}
+
+function parseEveryAppTarget(body: Record<string, unknown>): EveryAppTarget | { error: string } {
+  const kind = body.kind === undefined ? 'app' : body.kind;
+  if (kind !== 'gateway' && kind !== 'app') return { error: 'bad_kind' };
+  const gatewayDomain = typeof body.gatewayDomain === 'string' ? body.gatewayDomain.trim().toLowerCase() : '';
+  if (!isGatewayDomain(gatewayDomain)) return { error: 'bad_gateway_domain' };
+  const appId = typeof body.appId === 'string' ? body.appId.trim() : '';
+  if (!APP_ID.test(appId)) return { error: 'bad_app_id' };
+  const branch = body.productionBranch === undefined || body.productionBranch === '' ? 'main' : body.productionBranch;
+  if (typeof branch !== 'string' || !BRANCH.test(branch)) return { error: 'bad_branch' };
+  // EveryApp builds through `everyapp deploy` on a fleet node; the provider never builds it.
+  if (body.builds !== undefined && body.builds !== 'fleet') return { error: 'bad_builds' };
+  const connectionId = Number(body.connectionId);
+  if (body.connectionId === undefined || body.connectionId === null || !Number.isInteger(connectionId) || connectionId <= 0) return { error: 'bad_connection' };
+  const accountId = typeof body.accountId === 'string' ? body.accountId.trim() : '';
+  if (!ACCOUNT_ID.test(accountId)) return { error: 'bad_account' };
+  if (body.access !== 'on' && body.access !== 'off') return { error: 'bad_access' };
+  return {
+    provider: 'everyapp',
+    kind,
+    name: kind === 'gateway' ? EVERYAPP_GATEWAY_WORKER : appId,
+    gatewayDomain,
+    appId,
+    productionBranch: branch,
+    accountId,
+    connectionId,
+    access: body.access,
+    adopted: body.adopted === true,
+    builds: 'fleet',
+  };
+}
 
 /**
  * A deploy target from a request body, or an error key. `null` clears it.
@@ -265,6 +392,8 @@ export function parseDeployTarget(raw: unknown): DeployTarget | null | { error: 
   if (raw === null) return null;
   if (!raw || typeof raw !== 'object') return { error: 'bad_target' };
   const body = raw as Record<string, unknown>;
+  if (body.provider === 'everyapp') return parseEveryAppTarget(body);
+  if (body.provider !== undefined && body.provider !== 'cloudflare') return { error: 'bad_provider' };
   const kind = body.kind;
   if (kind !== 'pages' && kind !== 'workers') return { error: 'bad_kind' };
   const name = typeof body.name === 'string' ? body.name.trim() : '';
@@ -272,7 +401,7 @@ export function parseDeployTarget(raw: unknown): DeployTarget | null | { error: 
   const branch = body.productionBranch === undefined || body.productionBranch === '' ? 'main' : body.productionBranch;
   if (typeof branch !== 'string' || !BRANCH.test(branch)) return { error: 'bad_branch' };
   if (body.builds !== undefined && body.builds !== 'provider' && body.builds !== 'fleet') return { error: 'bad_builds' };
-  const target: DeployTarget = { provider: 'cloudflare', kind, name, productionBranch: branch, builds: body.builds === 'provider' ? 'provider' : 'fleet' };
+  const target: CloudflareTarget = { provider: 'cloudflare', kind, name, productionBranch: branch, builds: body.builds === 'provider' ? 'provider' : 'fleet' };
   if (body.connectionId !== undefined && body.connectionId !== null) {
     const connectionId = Number(body.connectionId);
     const accountId = typeof body.accountId === 'string' ? body.accountId.trim() : '';
@@ -299,8 +428,24 @@ export function readDeployTarget(stored: string | null | undefined): DeployTarge
  * the Cloudflare credential: the agent deploys previews to its ticket branch
  * and production to the production branch.
  */
-export function deployTargetEnv(target: DeployTarget | null): Record<string, string> {
+/** The everyapp CLI version every fleet run pins (never `latest`: the CLI migrates the Gateway's D1). */
+export const EVERYAPP_CLI_VERSION = '0.4.3';
+
+export function deployTargetEnv(target: DeployTarget | null, options: { everyappVersion?: string } = {}): Record<string, string> {
   if (!target) return {};
+  if (target.provider === 'everyapp') {
+    // No EveryApp value rides here: the Gateway holds every key and setting.
+    return {
+      PTECH_DEPLOY_PROVIDER: 'everyapp',
+      PTECH_DEPLOY_KIND: target.kind,
+      PTECH_DEPLOY_NAME: target.name,
+      PTECH_DEPLOY_GATEWAY: target.gatewayDomain,
+      PTECH_DEPLOY_APP_ID: target.appId,
+      PTECH_DEPLOY_PRODUCTION_BRANCH: target.productionBranch,
+      PTECH_DEPLOY_BUILDS: 'fleet',
+      PTECH_EVERYAPP_VERSION: options.everyappVersion || EVERYAPP_CLI_VERSION,
+    };
+  }
   return {
     PTECH_DEPLOY_PROVIDER: target.provider,
     PTECH_DEPLOY_KIND: target.kind,

@@ -200,10 +200,11 @@ export interface SetupInput {
    */
   deployTarget?: {
     provider: string;
-    kind: 'pages' | 'workers';
+    kind: 'pages' | 'workers' | 'gateway' | 'app';
     name: string;
     productionBranch: string;
     builds?: 'provider' | 'fleet';
+    gatewayDomain?: string;
   } | null;
 }
 
@@ -242,7 +243,9 @@ function siteChecks(input: SetupInput): SetupCheck[] {
   // hosting check is ready even when no site row of ours is (yet) there.
   const target = input.deployTarget ?? null;
   const adopted = target
-    ? make('preview', 'Live hosting', 'us', true, 'ready', target.kind === 'pages' ? `Cloudflare Pages (${target.name})` : `Cloudflare Workers (${target.name})`)
+    ? make('preview', 'Live hosting', 'us', true, 'ready', target.provider === 'everyapp'
+        ? `EveryApp ${target.kind === 'gateway' ? 'gateway' : `app ${target.name}`} on ${target.gatewayDomain ?? 'your gateway'}`
+        : target.kind === 'pages' ? `Cloudflare Pages (${target.name})` : `Cloudflare Workers (${target.name})`)
     : null;
   if (!site) {
     if (input.kind !== 'new') {

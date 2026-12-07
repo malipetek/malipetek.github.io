@@ -173,6 +173,7 @@ export const CAPABILITY_CATALOG = [
   { id: 'gpu', label: 'GPU', hint: 'local models, rendering' },
   { id: 'always-on', label: 'Always on', hint: 'never sleeps — long jobs' },
   { id: 'sandbox', label: 'Cloud sandbox', hint: 'Cloudflare, later' },
+  { id: 'everyapp-cli', label: 'EveryApp CLI', hint: 'pinned everyapp CLI, Node ≥ 22.18, git and pnpm' },
 ];
 export const EXECUTOR_CATALOG = [
   { id: 'dsh-go', label: 'Flash', hint: 'the Harness on OpenCode Go, DeepSeek v4.1 flash; the default' },

@@ -82,6 +82,8 @@ export interface ConnectorOperationDef {
   classifications?: string[]; // tenant data labels e.g. ['restricted']
   authHeader?: string; // e.g. 'Authorization' or 'X-API-Key'
   authPrefix?: string; // e.g. 'Bearer '
+  /** A write that cannot be undone: it never runs without a person's approval, whatever the caller holds. */
+  destructive?: boolean;
 }
 
 export interface ConnectorDefinition {
@@ -500,7 +502,8 @@ export async function invokeConnectorOperation(
   }
 
   // D3 — deterministic data classification policy enforcement at egress boundary.
-  let effectivePreApproved = Boolean(input.preApproved);
+  // A destructive write never auto-executes: only a person's approval releases it.
+  let effectivePreApproved = Boolean(input.preApproved) && !(op.destructive === true && !input.approvedByHuman);
   if (op.effect === 'write-external') {
     const labels = [...(op.classifications ?? []), ...(input.observedClassifications ?? [])];
     if (labels.length > 0) {
