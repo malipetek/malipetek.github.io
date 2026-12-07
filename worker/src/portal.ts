@@ -3146,7 +3146,10 @@ portal.get('/portal/tickets/:id', async (c) => {
     ...m,
     feedback: m.feedback ?? null,
   }));
-  return reply(c, { ticket: { ...visible, mine, workPacket: parseWorkPacket(ticket.work_packet as string | null) }, spawnedTicket, messages: clientMessages });
+  // Real before/after captures of the change, so the client sees what moved
+  // without opening the preview. Signed URLs: an <img> cannot send the session.
+  const screenshots = await screenshotsFor(c.env, ticket.id as number, siteUrl(c.env));
+  return reply(c, { ticket: { ...visible, mine, workPacket: parseWorkPacket(ticket.work_packet as string | null) }, spawnedTicket, messages: clientMessages, screenshots });
 });
 
 /* A file from the thread. Only files on messages the caller can see. */
