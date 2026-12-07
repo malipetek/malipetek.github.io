@@ -1003,20 +1003,25 @@ export class AcpModelAdapter {
      * costs arithmetic rather than tokens.
      */
     const notes = { tools: [], startedAt: Date.now(), lastAt: Date.now() };
-    const noteStatus = () => {
+    const noteStatus = (forced = false) => {
       if (!(this.statusEveryMs > 0)) return null;
       const now = Date.now();
       if (now - notes.lastAt < this.statusEveryMs) return null;
-      if (notes.tools.length === 0) return null;
+      // A silent stretch with no tool yet is exactly when a reader most needs to
+      // know the turn is alive: a reasoning model can think for minutes before
+      // saying anything. `forced` comes from the heartbeat timer below.
+      if (notes.tools.length === 0 && !forced) return null;
       notes.lastAt = now;
-      const count = notes.tools.length;
-      const last = notes.tools[count - 1];
       const seconds = Math.round((now - notes.startedAt) / 1000);
       const elapsed = seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`;
+      const count = notes.tools.length;
+      const last = count === 0 ? null : notes.tools[count - 1];
       return {
         type: 'reasoning-delta',
         index: indexFor('reasoning'),
-        text: `\n· ${count} tool${count === 1 ? '' : 's'} so far — last: ${last} (${elapsed})\n`,
+        text: count === 0
+          ? `\n· working (${elapsed})\n`
+          : `\n· ${count} tool${count === 1 ? '' : 's'} so far — last: ${last} (${elapsed})\n`,
       };
     };
     const onUpdate = (update) => {
@@ -1065,6 +1070,20 @@ export class AcpModelAdapter {
       `[${this.provider}] turn key=${sessionKey} forwarded=${JSON.stringify(text.slice(0, 72))} `
       + `from [${describeMessages((options?.messages ?? []).slice(-6))}]`,
     );
+
+    /**
+     * A turn can run for many minutes without a single update — a reasoning
+     * model thinking, or one long build. Nothing is sent to the harness in that
+     * time, so the screen shows a frozen turn. This timer is the only thing that
+     * speaks during a silence; it is cleared when the turn ends.
+     */
+    const heartbeat = this.statusEveryMs > 0 && typeof setInterval === 'function'
+      ? setInterval(() => {
+        const status = noteStatus(true);
+        if (status !== null) queue.push(status);
+      }, this.statusEveryMs)
+      : undefined;
+    heartbeat?.unref?.();
 
     const running = (async () => {
       const session = await this.connection.ensureSession(this.resolveCwd(), sessionKey);
@@ -1160,7 +1179,13 @@ export class AcpModelAdapter {
       return result;
     })();
 
-    running.then(() => queue.close(), (error) => queue.fail(error));
+    running.then(() => {
+      if (heartbeat !== undefined) clearInterval(heartbeat);
+      queue.close();
+    }, (error) => {
+      if (heartbeat !== undefined) clearInterval(heartbeat);
+      queue.fail(error);
+    });
     if (signal !== undefined) {
       signal.addEventListener('abort', () => {
         aborted = true;

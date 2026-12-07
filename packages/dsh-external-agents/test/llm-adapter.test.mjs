@@ -1051,3 +1051,33 @@ test('a notice inside a real message is stripped, not the whole message', async 
 
   assert.equal(sent[0], 'fix the header please');
 });
+
+test('a silent turn still reports that it is working', async () => {
+  // A reasoning model can think, or one build can run, for many minutes without a
+  // single update. The screen then shows a frozen turn and the reader concludes
+  // the agent died. The heartbeat is the only thing that speaks in that silence.
+  const chunks = [];
+  const connection = {
+    ensureSession: async () => ({ primed: true, sessionId: 's' }),
+    selectOption: async () => undefined,
+    markPrimed: () => undefined,
+    prompt: async (_text, options = {}) => {
+      await new Promise((resolve) => setTimeout(resolve, 90));
+      options.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'late answer' } });
+      return { stopReason: 'end_turn', text: 'late answer', updates: [], permissions: [] };
+    },
+  };
+  const adapter = new AcpModelAdapter({
+    connection, provider: 'acp-quiet', label: 'Quiet', approvalPolicy: 'allow',
+    resolveSessionKey: () => 'quiet', resolveCwd: () => scratch,
+    statusEveryMs: 25,
+  });
+  for await (const chunk of adapter.stream({
+    provider: 'acp-quiet',
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'think hard' }] }],
+  })) chunks.push(chunk);
+
+  const heartbeats = chunks.filter((chunk) => chunk.type === 'reasoning-delta' && /working \(/.test(chunk.text));
+  assert.ok(heartbeats.length >= 1, 'at least one heartbeat reached the harness');
+  assert.ok(chunks.some((chunk) => chunk.type === 'text-delta' && chunk.text === 'late answer'), 'and the answer still arrives');
+});
