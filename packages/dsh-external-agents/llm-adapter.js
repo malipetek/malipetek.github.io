@@ -229,7 +229,9 @@ export function toolLine(update, fallbackTitle = '') {
   const title = typeof update.title === 'string' && update.title.trim().length > 0
     ? update.title.trim()
     : fallbackTitle.trim();
-  const short = (value) => (value.length > 120 ? `${value.slice(0, 117)}…` : value);
+  // A chat renders a text block as a paragraph, so a long command wraps across
+  // several lines and reads as prose. One row means one line.
+  const short = (value) => (value.length > 72 ? `${value.slice(0, 71)}…` : value);
   if (detail === undefined) return title.length > 0 ? short(title) : null;
   const command = short(String(detail).replace(/\s+/g, ' ').trim());
   // The title often already carries the detail ("Read /etc/hosts"); repeating it
@@ -1037,6 +1039,18 @@ export class AcpModelAdapter {
     const pendingTools = new Map();
     /** Tool calls already written, so a later update does not repeat the line. */
     const toolsShown = new Set();
+    /**
+     * The block consecutive tool lines append to.
+     *
+     * One block per call made every call its own paragraph, with the blank line
+     * that implies — four commands read as four sections of prose. They stack in
+     * one block until the agent says something, then start again.
+     */
+    let toolBlock = null;
+    const pushToolLine = (line) => {
+      if (toolBlock === null) toolBlock = freshBlock('text');
+      queue.push({ type: 'text-delta', index: toolBlock, text: `→ ${line}\n` });
+    };
     /*
      * A status line built from **notes**, never from the conversation.
      *
@@ -1081,9 +1095,7 @@ export class AcpModelAdapter {
         }
         // No id to follow it up with, so this is the only word we will get.
         const labelled = toolLine(update, typeof update.title === 'string' ? update.title : '');
-        if (labelled !== null) {
-          queue.push({ type: 'text-delta', index: freshBlock('text'), text: `\n→ ${labelled}\n` });
-        }
+        if (labelled !== null) pushToolLine(labelled);
         return;
       }
       if (update?.sessionUpdate === 'tool_call_update') {
@@ -1094,7 +1106,7 @@ export class AcpModelAdapter {
           if (labelled !== null && !toolsShown.has(callId)) {
             toolsShown.add(callId);
             pendingTools.delete(callId);
-            queue.push({ type: 'text-delta', index: freshBlock('text'), text: `\n→ ${labelled}\n` });
+            pushToolLine(labelled);
           }
         }
         if (update.status !== 'failed') return;
@@ -1108,6 +1120,7 @@ export class AcpModelAdapter {
       // is untouched until it has something to say.
       const speakable = update?.sessionUpdate === 'agent_message_chunk' || reasoning;
       const index = speakable && stepBreak ? freshBlock(kind) : indexFor(kind);
+      if (speakable) toolBlock = null;
       if (speakable && stepBreak) stepBreak = false;
       const chunk = chunkForUpdate(update, index);
       if (chunk !== null) queue.push(chunk);
@@ -1234,7 +1247,7 @@ export class AcpModelAdapter {
       for (const [callId, title] of pendingTools) {
         if (toolsShown.has(callId) || title.length === 0) continue;
         toolsShown.add(callId);
-        queue.push({ type: 'text-delta', index: freshBlock('text'), text: `\n→ ${title}\n` });
+        pushToolLine(toolLine({ title }, title) ?? title);
       }
       pendingTools.clear();
     };
