@@ -266,6 +266,7 @@ export const STYLES = `
 .aw-grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 0 var(--aw-space-5); }
 .aw-inline { display: flex; align-items: center; gap: var(--aw-space-2); flex-wrap: wrap; }
 .aw-inline input { flex: 1; min-width: 120px; }
+.aw-inline input[type='checkbox'], .aw-inline input[type='radio'] { flex: none; min-width: 0; }
 .aw-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .aw-check input { flex: none; width: auto; min-width: 0; margin: 0; }
 .aw-people { margin: 6px 0; }

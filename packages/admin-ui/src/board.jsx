@@ -3,7 +3,7 @@
  * The board and the list are v2 workspaces: selecting a card or row opens the
  * Work Inspector beside them (never over them); Enter opens the ticket.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAdmin, useTicket } from './store.js';
 import { SendBackDialog } from './send-back.jsx';
 import {

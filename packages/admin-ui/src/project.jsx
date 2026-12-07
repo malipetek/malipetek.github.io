@@ -2,20 +2,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAdmin } from './store.js';
 import { Button, DataTable, Empty, ErrorNote, Field, Icon, Modal, OverflowMenu, PageHeader, PageTabs, Segmented, Skeleton, StatusPill, Tag } from './ui/index.js';
-import { RepoModal, ProjectEditModal } from './fleet.jsx';
+import { RepoModal, ProjectEditModal, useProducts } from './fleet.jsx';
 import { LOCALES } from '../../../src/lib/locales.js';
 import { ProjectSolutions, SolutionTags } from './project-solutions.jsx';
 import { ProjectOnboarding } from './project-onboarding.jsx';
 import { SitePanel } from './ticket.jsx';
 import { AskSuperagentButton } from './superagent-ask.jsx';
-import { ago, money } from './format.js';
+import { ago, errorText as apiErrorText, money } from './format.js';
 import { briefPayload, createProjectResource, projectTickets, projectWork, projectTopology, repoRef, resourceUrl, singleFlight } from './project-model.js';
 import { operatorTicketCounts, stationsFor, unshippedPreview } from './project-world-model.mjs';
+import { canSwitchFactory, normalizeProduct, productForProject } from './products-model.mjs';
 import { PipelineStrip, ProjectMap } from './project-world.jsx';
 import projectStyles from './project-styles.js';
 import { InjectedStyles } from './ui/injected-styles.js';
 
-const errorText = error => error?.message || String(error || 'Request failed');
+const errorText = error => apiErrorText(error);
 const pathFor = project => `/admin/projects/${encodeURIComponent(project.id)}`;
 
 /* Three tabs. Old stored tab keys (Solutions, Resources, People, Activity & review) still resolve. */
@@ -516,12 +517,78 @@ function Topology({ project, local, git }) {
   );
 }
 
+/**
+ * Factory mode for a project's default product. A named product is switched
+ * from Clients → Products instead; here the control exists only when the
+ * product is still the project's own default and the viewer may switch it
+ * (admin, or its advanced owner).
+ */
+function ProductFactory({ project, refresh }) {
+  const { api, data } = useAdmin();
+  const identityProject = useMemo(
+    () => (data.identity?.projects ?? []).find((item) => String(item.id) === String(project.id)) ?? null,
+    [data.identity?.projects, project.id],
+  );
+  const embedded = useMemo(() => {
+    const raw = project.product ?? identityProject?.product;
+    if (!raw) return null;
+    const product = normalizeProduct({ ...raw, projectIds: raw.projectIds ?? [project.id] });
+    return product.projectIds.length ? product : { ...product, projectIds: [project.id] };
+  }, [project, identityProject]);
+  const adminViewer = data.access?.superAdmin === true || data.user?.role === 'admin';
+  const [products, refreshProducts] = useProducts(0, !embedded && adminViewer);
+  const [state, write] = useWrite();
+  const product = embedded ?? productForProject(products.products, project.id);
+  const viewer = useMemo(
+    () => ({ ...(data.user ?? {}), role: adminViewer ? 'admin' : data.user?.role, advanced: Boolean(data.identity?.advanced ?? data.user?.advanced) }),
+    [adminViewer, data.identity?.advanced, data.user],
+  );
+  if (!embedded && products.loading) {
+    return (
+      <section className="aw-project__section" id="project-factory">
+        <h3>Factory mode</h3>
+        <Skeleton variant="rows" rows={1} />
+      </section>
+    );
+  }
+  if (!embedded && products.error) {
+    return (
+      <section className="aw-project__section" id="project-factory">
+        <h3>Factory mode</h3>
+        <ErrorNote error={products.error} onRetry={refreshProducts} />
+      </section>
+    );
+  }
+  if (!product || product.isDefault === false || !canSwitchFactory(product, project, viewer)) return null;
+  const save = (factoryEnabled) => {
+    if (state.busy || factoryEnabled === Boolean(product.factoryEnabled)) return;
+    void write(async () => {
+      await api('PATCH', `/admin/products/${encodeURIComponent(product.id)}`, { factoryEnabled });
+      await Promise.all([refreshProducts(), refresh()]);
+    }, factoryEnabled ? 'Factory mode on for this project.' : 'Factory mode off for this project.');
+  };
+  return (
+    <section className="aw-project__section" id="project-factory">
+      <h3>Factory mode</h3>
+      <p className="aw-muted">This project has its own default product. The switch applies to that product; named products are managed from Clients → Products.</p>
+      <Field label="Software Factory" hint="On shows the Software Factory in the client portal for this project. Off returns it to the regular portal.">
+        <label className="aw-check">
+          <input type="checkbox" checked={Boolean(product.factoryEnabled)} disabled={state.busy} onChange={(event) => save(event.target.checked)} />
+          <span>{product.factoryEnabled ? 'On — Software Factory visible in the portal' : 'Off — regular client portal'}</span>
+        </label>
+      </Field>
+      <Feedback state={state} />
+    </section>
+  );
+}
+
 /** Everything that makes the project work: kinds of work, owner, code, hosting, secrets. */
 function Setup({ project, refresh, host }) {
   return (
     <>
       <ProjectOnboarding project={project} refresh={refresh} />
       <section className="aw-project__section"><ProjectSolutions project={project} /></section>
+      <ProductFactory project={project} refresh={refresh} />
       <Guardrails project={project} refresh={refresh} />
       <WatchmenDigest project={project} refresh={refresh} />
       <People project={project} refresh={refresh} />

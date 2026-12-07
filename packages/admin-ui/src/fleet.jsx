@@ -5,6 +5,7 @@ import { useAdmin, usePoll } from './store.js';
 import { EXECUTORS, PRIORITIES, ago, chargeOf, money, priorityName, span, usd } from './format.js';
 import { AskSuperagentButton } from './superagent-ask.jsx';
 import { clientsLabel, projectRows } from './projects-model.mjs';
+import { governingTenantChoices, moveCandidates, moveTargets, productForProject, productName, productRows, tenantLabel } from './products-model.mjs';
 import {
   Button,
   Chips,
@@ -18,6 +19,7 @@ import {
   MetaChip,
   Modal,
   PageHeader,
+  PageTabs,
   Panel,
   SaveBar,
   Segmented,
@@ -553,8 +555,8 @@ function ClientControls({ c }) {
       {c.role !== 'admin' ? <FirstPreviewControl c={c} /> : null}
       {c.role !== 'admin' ? (
         <Field
-          label="Software Factory (Advanced)"
-          hint="Unlocks house rules, protected areas, spend caps, team reporters, note splitting, watchmen and Friday digests in this client’s portal. Off by default so regular clients keep the simple portal."
+          label="Factory mode permission"
+          hint="An advanced user who owns a default product’s single project may switch that product’s factory mode on. Factory visibility itself comes only from each project’s product."
         >
           <label className="aw-inline">
             <input
@@ -563,11 +565,11 @@ function ClientControls({ c }) {
               onChange={(e) =>
                 void act(
                   () => api('PATCH', `/admin/clients/${c.id}`, { advanced: e.target.checked }),
-                  e.target.checked ? 'Software Factory mode enabled for this client.' : 'Returned client to regular portal.',
+                  e.target.checked ? 'This client may switch factory mode on for a default product they own.' : 'This client can no longer switch factory mode on.',
                 )
               }
             />
-            <span>{c.advanced ? 'Enabled — Software Factory controls visible' : 'Off — regular client portal'}</span>
+            <span>{c.advanced ? 'Allowed for a default product they own' : 'Not allowed'}</span>
           </label>
         </Field>
       ) : null}
@@ -1136,7 +1138,7 @@ function ClientInspector({ c, onClose }) {
         <dt>Translation</dt>
         <dd>{TRANSLATION_LABEL[c.translation ?? 'deepseek'] ?? c.translation}</dd>
         {c.role !== 'admin' ? (<><dt>First preview</dt><dd>{c.first_preview_at ? `used ${ago(c.first_preview_at)} ago` : 'not used yet'}</dd></>) : null}
-        {c.role !== 'admin' ? (<><dt>Portal mode</dt><dd>{c.advanced ? 'Advanced (Software Factory)' : 'Regular'}</dd></>) : null}
+        {c.role !== 'admin' ? (<><dt>Factory permission</dt><dd>{c.advanced ? 'May enable factory mode for an owned default product' : 'Cannot enable factory mode'}</dd></>) : null}
         {c.handoff ? (<><dt>Hand-off</dt><dd>{c.handoff}</dd></>) : null}
       </dl>
       <div className="ui-section">
@@ -1188,6 +1190,9 @@ const CLIENT_SORTS = {
 export function ClientsView() {
   const { data, setModal, open } = useAdmin();
   const root = useRef(null);
+  const [tab, setTab] = useState('clients');
+  const [productsVersion, setProductsVersion] = useState(0);
+  const refreshProducts = useCallback(() => setProductsVersion((v) => v + 1), []);
   const [sort, setSort] = useState({ key: 'name', dir: 1 });
   const [selectedId, setSelectedId] = useState(null);
   const [query, setQuery] = useState('');
@@ -1208,14 +1213,31 @@ export function ClientsView() {
       <UiStyles />
       <PageHeader
         title="Clients"
-        subtitle={data.usageTotal ? `Across all clients: ${usageLine(data.usageTotal)}.` : 'Who you work for. Select a client to inspect them; Enter opens their page.'}
-        actions={
+        subtitle={tab === 'products'
+          ? 'What is being built: a product groups its projects and carries the factory mode.'
+          : data.usageTotal ? `Across all clients: ${usageLine(data.usageTotal)}.` : 'Who you work for. Select a client to inspect them; Enter opens their page.'}
+        actions={tab === 'products' ? (
+          <>
+            <Button onClick={() => setModal({ kind: 'project' })}>New project</Button>
+            <Button kind="primary" icon="plus" onClick={() => setModal({ kind: 'custom', render: (onClose) => <ProductNameModal refresh={refreshProducts} onClose={onClose} /> })}>New product</Button>
+          </>
+        ) : (
           <>
             <Button onClick={() => setModal({ kind: 'project' })}>New project</Button>
             <Button kind="primary" icon="plus" onClick={invite}>Invite client</Button>
           </>
-        }
+        )}
       />
+      <PageTabs
+        ariaLabel="Directory sections"
+        value={tab}
+        onChange={setTab}
+        items={[
+          { value: 'clients', label: 'Clients' },
+          { value: 'products', label: 'Products' },
+        ]}
+      />
+      {tab === 'products' ? <ProductsPanel refreshVersion={productsVersion} /> : (
       <div className="ui-split">
         <div className="ui-split__main">
           <FilterBar label="Client filters">
@@ -1264,9 +1286,412 @@ export function ClientsView() {
         </div>
         {selected ? <ClientInspector c={selected} onClose={close} /> : null}
       </div>
+      )}
     </div>
   );
 }
+
+/* ————— products ————— */
+
+/**
+ * What products exist, read on demand: `/admin/products` is the one source.
+ * The directory asks for defaults too because it renders each default product
+ * as its single project (never as a product group). Mutations refresh this
+ * list; `act` still reports and reloads the directory.
+ */
+export function useProducts(refreshVersion = 0, enabled = true) {
+  const { api } = useAdmin();
+  const [state, setState] = useState({ loading: true, error: null, products: [] });
+  const load = useCallback(
+    () =>
+      api('GET', '/admin/products?includeDefault=1').then(
+        (out) => setState({ loading: false, error: null, products: Array.isArray(out?.products) ? out.products : [] }),
+        (error) => setState((s) => ({ ...s, loading: false, error })),
+      ),
+    [api],
+  );
+  useEffect(() => {
+    if (enabled) void load();
+    else setState({ loading: false, error: null, products: [] });
+  }, [load, refreshVersion, enabled]);
+  return [state, load];
+}
+
+/**
+ * Named products and the single projects that stand for their default product.
+ * Selecting a row opens the Inspector that manages it. Default products are
+ * visible only through that single project: no name, no grouping, no product row.
+ */
+function ProductsPanel({ refreshVersion = 0 }) {
+  const { data, setModal, open } = useAdmin();
+  const root = useRef(null);
+  const [state, load] = useProducts(refreshVersion);
+  const [query, setQuery] = useState('');
+  const [selectedKey, setSelectedKey] = useState(null);
+  const all = useMemo(() => productRows(state.products, data.projects), [state.products, data.projects]);
+  const rows = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return q
+      ? all.filter((r) => `${r.name ?? ''} ${r.ownerTenantId ?? ''} ${r.projects.map((p) => `${p.name} ${p.slug ?? ''}`).join(' ')}`.toLowerCase().includes(q))
+      : all;
+  }, [all, query]);
+  const selected = selectedKey == null ? null : rows.find((r) => r.key === selectedKey) ?? null;
+  const close = () => setSelectedKey(null);
+  useRevealInspector(root, selected?.key ?? null);
+  const ctx = { open, setModal, refresh: load };
+  return (
+    <div className="ui-split" ref={root}>
+      <div className="ui-split__main">
+        <FilterBar label="Product filters">
+          <input className="aw-search" type="search" value={query} aria-label="Filter products and projects" placeholder="Filter products…" onChange={(e) => setQuery(e.target.value)} />
+          {query ? <Button kind="ghost" size="sm" onClick={() => setQuery('')}>Clear filters</Button> : null}
+          <span className="aw-toolbar__fill" />
+          <span className="ui-note">{state.error ? '0 of 0' : `${rows.length} of ${all.length}`}</span>
+        </FilterBar>
+        <DataTable
+          label="Products and projects"
+          rows={state.error ? [] : rows}
+          rowKey={(r) => r.key}
+          state={state.loading ? 'loading' : state.error ? 'error' : 'ready'}
+          selected={selected?.key ?? null}
+          onSelect={(r) => setSelectedKey(r.key)}
+          onOpen={(r) => {
+            if (r.kind === 'project') return open(`p:${r.projects[0].id}`);
+            setSelectedKey(r.key);
+            requestAnimationFrame(() => root.current?.querySelector('.ui-inspector button')?.focus());
+          }}
+          menu={(r) => productRowMenu(r, ctx)}
+          error={state.error}
+          onRetry={load}
+          empty={query
+            ? { title: 'No products or projects match that filter.', hint: 'Clear the search.' }
+            : { title: 'No products yet.', hint: 'Every project starts in its own default product. Create a named product to group several projects and carry one factory mode.' }}
+          columns={[
+            {
+              key: 'name',
+              header: 'Name',
+              render: (r) => (
+                <span title={r.name ?? undefined}>
+                  <strong>{r.name ?? 'Unnamed product'}</strong>
+                  {r.kind === 'product' ? <> <MetaChip>Product</MetaChip></> : null}
+                </span>
+              ),
+            },
+            {
+              key: 'factory',
+              header: 'Factory',
+              fit: true,
+              render: (r) => <StateIndicator state={r.factoryEnabled ? 'ok' : 'off'} label={r.factoryEnabled ? 'On' : 'Off'} title={r.factoryEnabled ? 'Factory mode is on for every project in this product' : 'Regular client portal'} />,
+            },
+            {
+              key: 'tenant',
+              header: 'Governing tenant',
+              render: (r) => (r.ownerTenantId ? <span title={r.ownerTenantId}>{tenantLabel(r.product, data.projects, data.clients)}</span> : <span className="ui-note">—</span>),
+            },
+            {
+              key: 'projects',
+              header: 'Projects',
+              render: (r) =>
+                r.kind === 'project'
+                  ? <span className="ui-note">Single project</span>
+                  : r.projects.length
+                    ? <span title={r.projects.map((p) => p.name).join(', ')}>{r.projects.map((p) => p.name).join(', ')}</span>
+                    : <StateIndicator state="none" tone="warn" label="Empty" title="A named product with no projects" />,
+            },
+          ]}
+        />
+      </div>
+      {selected ? <ProductInspector key={selected.key} row={selected} refresh={load} onClose={close} /> : null}
+    </div>
+  );
+}
+
+/** Row menu on the products table: the same actions the Inspector lists. */
+function productRowMenu(row, { open, setModal, refresh }) {
+  const project = row.projects[0];
+  const named = row.kind === 'product';
+  return [
+    row.kind === 'project' && project ? { label: `Open ${project.name}`, run: () => open(`p:${project.id}`) } : null,
+    row.product
+      ? { label: named ? 'Rename…' : 'Make it a product…', run: () => setModal({ kind: 'custom', render: (onClose) => <ProductNameModal product={row.product} refresh={refresh} onClose={onClose} /> }) }
+      : null,
+    named
+      ? { label: 'Move a project here…', run: () => setModal({ kind: 'custom', render: (onClose) => <MoveProjectModal product={row.product} refresh={refresh} onClose={onClose} /> }) }
+      : project
+        ? { label: 'Move to a product…', run: () => setModal({ kind: 'custom', render: (onClose) => <MoveProjectModal project={project} refresh={refresh} onClose={onClose} /> }) }
+        : null,
+  ];
+}
+
+/**
+ * The selected named product or single project. All product writes go through
+ * the actions here: rename (or promote a default product by naming it),
+ * factory mode, moving projects, and deleting an empty named product.
+ */
+function ProductInspector({ row, refresh, onClose }) {
+  const { api, act, ask, open, setModal, data } = useAdmin();
+  const product = row.product;
+  const single = row.kind === 'project' ? row.projects[0] : null;
+  const title = row.name ?? 'Unnamed product';
+  const named = row.kind === 'product';
+  const mutate = async (fn, done) => {
+    const out = await act(fn, done);
+    await refresh?.();
+    return out;
+  };
+  const toggleFactory = (on) =>
+    void mutate(
+      () => api('PATCH', `/admin/products/${product.id}`, { factoryEnabled: on }),
+      on ? `Factory mode on for ${title}.` : `Factory mode off for ${title}.`,
+    ).catch(() => undefined);
+  const deleteProduct = () =>
+    ask({
+      title: `Delete ${title}?`,
+      text: 'It is empty, so no project is deleted or moved. This cannot be undone.',
+      confirm: 'Delete product',
+      danger: true,
+      run: async () => {
+        await mutate(() => api('DELETE', `/admin/products/${product.id}`), `Deleted ${title}.`);
+        onClose();
+      },
+    });
+  return (
+    <Inspector title={title} label={named ? `Product ${title}` : `Project ${title}`} storageKey="ptech.products.inspector.w" onClose={onClose}>
+      {row.kind === 'project' ? (
+        <p className="ui-note">
+          {product ? 'Its own default product — no name, no grouping in the client portal. Name it to make it a product.' : 'Not part of a product yet.'}
+        </p>
+      ) : null}
+      <div className="ui-actions">
+        {single ? <Button onClick={() => open(`p:${single.id}`)} title="Open project page  Enter">Open project</Button> : null}
+        {product ? (
+          <Button kind="ghost" onClick={() => setModal({ kind: 'custom', render: (onClose) => <ProductNameModal product={product} refresh={refresh} onClose={onClose} /> })}>
+            {named ? 'Rename…' : 'Make it a product…'}
+          </Button>
+        ) : null}
+        {named ? (
+          <Button kind="ghost" onClick={() => setModal({ kind: 'custom', render: (onClose) => <MoveProjectModal product={product} refresh={refresh} onClose={onClose} /> })}>Move a project here…</Button>
+        ) : single ? (
+          <Button kind="ghost" onClick={() => setModal({ kind: 'custom', render: (onClose) => <MoveProjectModal project={single} refresh={refresh} onClose={onClose} /> })}>Move to a product…</Button>
+        ) : null}
+        {named && row.projectCount === 0 ? (
+          <Button kind="danger" onClick={deleteProduct}>Delete…</Button>
+        ) : null}
+      </div>
+      {product ? (
+        <dl className="ui-props">
+          <dt>Slug</dt>
+          <dd className="aw-mono">{product.slug ?? '—'}</dd>
+          <dt>Kind</dt>
+          <dd>{product.isDefault !== false ? 'Default product' : 'Named product'}</dd>
+          <dt>Governing tenant</dt>
+          <dd>{tenantLabel(product, data.projects, data.clients)}</dd>
+          {product.created_at ? (<><dt>Created</dt><dd>{ago(product.created_at)} ago</dd></>) : null}
+        </dl>
+      ) : null}
+      {product ? (
+        <div className="ui-section">
+          <Field
+            label="Factory mode"
+            hint="Applies to every project in this product: the client portal shows the Software Factory. Off by default."
+          >
+            <label className="aw-inline">
+              <input type="checkbox" checked={Boolean(product.factoryEnabled)} onChange={(e) => toggleFactory(e.target.checked)} />
+              <span>{product.factoryEnabled ? 'On — Software Factory visible in the portal' : 'Off — regular client portal'}</span>
+            </label>
+          </Field>
+        </div>
+      ) : null}
+      {product ? (
+        <div className="ui-section">
+          <h3 className="ui-section__title">Projects · {row.projects.length}</h3>
+          <DataTable
+            label={`Projects of ${title}`}
+            rows={row.projects}
+            onOpen={(p) => open(`p:${p.id}`)}
+            empty={{ title: 'No projects in this product.', hint: 'Move a project here to group it under this name.' }}
+            columns={[
+              { key: 'name', header: 'Project', render: (p) => <strong title={p.slug}>{p.name}</strong> },
+              { key: 'site', header: 'Site', render: (p) => siteStateOf(p) },
+              {
+                key: 'actions',
+                header: 'Actions',
+                fit: true,
+                render: (p) => (
+                  <span className="ui-meta">
+                    <Button size="sm" kind="ghost" aria-label={`Open ${p.name}`} onClick={(e) => { e.stopPropagation(); open(`p:${p.id}`); }}>Open</Button>
+                    <Button size="sm" kind="ghost" aria-label={`Move ${p.name} to another product`} onClick={(e) => { e.stopPropagation(); setModal({ kind: 'custom', render: (onClose) => <MoveProjectModal project={p} fromProductId={product.id} refresh={refresh} onClose={onClose} /> }); }}>Move…</Button>
+                  </span>
+                ),
+              },
+            ]}
+          />
+        </div>
+      ) : null}
+    </Inspector>
+  );
+}
+
+/**
+ * Create or rename a product. Renaming a default product is how an admin
+ * promotes it: a name clears its default state and the portal groups its
+ * projects under it. Creation also stores the governing tenant; step 1 keeps
+ * it as data for the automations that come later.
+ */
+function ProductNameModal({ product = null, refresh, onClose }) {
+  const { api, act, data } = useAdmin();
+  const promote = Boolean(product) && product.isDefault !== false && !product.name;
+  const [name, setName] = useState(product?.name ?? '');
+  const [ownerTenantId, setOwnerTenantId] = useState('');
+  const [tenantQuery, setTenantQuery] = useState('');
+  const [busy, setBusy] = useState(false);
+  const tenants = useMemo(() => governingTenantChoices(data.projects, data.clients), [data.projects, data.clients]);
+  const tenantNeedle = tenantQuery.trim().toLowerCase();
+  const shownTenants = tenants.filter((tenant) => !tenantNeedle || `${tenant.label} ${tenant.email} ${tenant.projectName}`.toLowerCase().includes(tenantNeedle));
+  const ready = name.trim().length > 0 && name.trim() !== (product?.name ?? '');
+  const save = async () => {
+    if (busy || !ready) return;
+    setBusy(true);
+    try {
+      await act(
+        () => (product
+          ? api('PATCH', `/admin/products/${product.id}`, { name: name.trim() })
+          : api('POST', '/admin/products', { name: name.trim(), ...(ownerTenantId ? { ownerTenantId } : {}) })),
+        product ? `Renamed to ${name.trim()}.` : `Product ${name.trim()} created.`,
+      );
+      refresh?.();
+      onClose();
+    } catch { /* act reports */ } finally { setBusy(false); }
+  };
+  return (
+    <Modal kind="create"
+      title={product ? (promote ? `Make ${product.name ?? 'this project'} a product` : `Rename ${product.name}`) : 'New product'}
+      subtitle={product ? (promote ? 'A name turns this default product into a named one: the client portal groups its projects under it.' : 'The name shows in the client portal above this product’s projects.') : 'A product groups the projects that build it and carries one factory mode.'}
+      onClose={() => !busy && onClose()}
+      actions={
+        <>
+          <Button onClick={onClose} disabled={busy}>Cancel</Button>
+          <Button kind="primary" busy={busy} disabled={!ready} disabledReason={ready ? undefined : 'Enter a name first.'} onClick={() => void save()}>
+            {busy ? 'Saving…' : product ? 'Save name' : 'Create product'}
+          </Button>
+        </>
+      }
+    >
+      <Field label="Name" hint={promote ? 'Naming it makes it a product the client sees.' : undefined}>
+        <input value={name} maxLength={80} placeholder="Acme storefront" onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void save(); } }} />
+      </Field>
+      {!product ? (
+        <>
+          <Field label="Find a governing tenant">
+            <input value={tenantQuery} placeholder="Search by client or project…" onChange={(e) => setTenantQuery(e.target.value)} />
+          </Field>
+          <div className="aw-assign__list" role="radiogroup" aria-label="Governing tenant">
+            <label className="aw-assign__row" data-checked={!ownerTenantId || undefined}>
+              <input type="radio" name="aw-product-tenant" checked={!ownerTenantId} onChange={() => setOwnerTenantId('')} />
+              <span className="aw-assign__name">No governing tenant yet</span>
+              <span className="aw-assign__slug">Optional</span>
+            </label>
+            {shownTenants.length === 0 ? (
+              <p className="aw-muted">{tenants.length ? `No client matches “${tenantQuery}”.` : 'No project owner to govern it yet. You can create the product now and move projects later.'}</p>
+            ) : shownTenants.map((tenant) => (
+              <label key={tenant.tenantId} className="aw-assign__row" data-checked={ownerTenantId === tenant.tenantId || undefined}>
+                <input type="radio" name="aw-product-tenant" checked={ownerTenantId === tenant.tenantId} onChange={() => setOwnerTenantId(tenant.tenantId)} />
+                <span className="aw-assign__name">{tenant.label}</span>
+                {tenant.email ? <span className="aw-assign__slug">{tenant.email}</span> : null}
+                {tenant.projectName ? <span className="aw-assign__state">{tenant.projectName}</span> : null}
+              </label>
+            ))}
+          </div>
+          <p className="aw-muted">Optional. Their automations, context, budgets and inbox govern this product; the choice cannot be edited here later.</p>
+        </>
+      ) : null}
+    </Modal>
+  );
+}
+
+/**
+ * Move a project between products. Two directions, one dialog:
+ * - `product` set: pick a project to move into it. Every candidate shows the
+ *   project owner, because credentials and billing stay with that person.
+ * - `project` set: pick the named product it moves to. Default products are
+ *   never valid targets; name one first.
+ */
+function MoveProjectModal({ product = null, project = null, fromProductId = null, refresh, onClose }) {
+  const { api, act, data } = useAdmin();
+  const [state] = useProducts();
+  const [query, setQuery] = useState('');
+  const [picked, setPicked] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const needle = query.trim().toLowerCase();
+  const candidates = product ? moveCandidates(state.products, data.projects, product.id, data.clients) : [];
+  const currentProductId = fromProductId ?? productForProject(state.products, project?.id)?.id ?? null;
+  const targets = project ? moveTargets(state.products, currentProductId) : [];
+  const shownProjects = candidates.filter((c) => !needle || `${c.project.name} ${c.project.slug ?? ''} ${c.ownerLabel} ${c.productLabel}`.toLowerCase().includes(needle));
+  const shownTargets = targets.filter((x) => !needle || `${productName(x)} ${x.slug ?? ''} ${x.ownerTenantId ?? ''}`.toLowerCase().includes(needle));
+  const move = async () => {
+    if (busy || picked == null) return;
+    setBusy(true);
+    try {
+      const projectId = product ? picked : project.id;
+      const targetId = product ? product.id : picked;
+      const what = product
+        ? `Moved ${candidates.find((c) => c.project.id === picked)?.project.name} to ${productName(product)}.`
+        : `Moved ${project.name} to ${productName(targets.find((x) => x.id === picked))}.`;
+      await act(() => api('POST', `/admin/products/${targetId}/projects`, { projectId }), what);
+      refresh?.();
+      onClose();
+    } catch { /* act reports */ } finally { setBusy(false); }
+  };
+  return (
+    <Modal kind="create"
+      title={product ? `Move a project to ${productName(product)}` : `Move ${project?.name} to a product`}
+      subtitle={product
+        ? 'A project belongs to exactly one product. Its owner keeps its credentials and billing wherever it moves.'
+        : 'It leaves its current product. Only named products are valid targets; a default product left empty is removed.'}
+      onClose={() => !busy && onClose()}
+      actions={
+        <>
+          <Button onClick={onClose} disabled={busy}>Cancel</Button>
+          <Button kind="primary" busy={busy} disabled={picked == null} disabledReason={picked == null ? 'Pick one first.' : undefined} onClick={() => void move()}>
+            {busy ? 'Moving…' : 'Move here'}
+          </Button>
+        </>
+      }
+    >
+      <Field label={product ? 'Find a project' : 'Find a product'}>
+        <input value={query} placeholder={product ? 'Search by project or owner…' : 'Search products…'} onChange={(e) => setQuery(e.target.value)} />
+      </Field>
+      <div className="aw-assign__list" role="group" aria-label={product ? 'Projects' : 'Products'}>
+        {product ? (
+          state.loading ? <p className="aw-muted">Loading projects…</p> : shownProjects.length === 0 ? (
+            <p className="aw-muted">{candidates.length ? `No project matches “${query}”.` : 'Every project is already in this product.'}</p>
+          ) : shownProjects.map((c) => (
+            <label key={c.project.id} className="aw-assign__row" data-checked={picked === c.project.id || undefined}>
+              <input type="radio" name="aw-move-target" checked={picked === c.project.id} onChange={() => setPicked(c.project.id)} />
+              <span className="aw-assign__name">{c.project.name}</span>
+              {c.project.slug ? <span className="aw-assign__slug">{c.project.slug}</span> : null}
+              <span className="aw-assign__state" title={`Now in ${c.productLabel}`}>Owner: {c.ownerLabel}</span>
+            </label>
+          ))
+        ) : (
+          state.loading ? <p className="aw-muted">Loading products…</p> : shownTargets.length === 0 ? (
+            <p className="aw-muted">{targets.length ? `No product matches “${query}”.` : 'No named product to move it to. Create one first.'}</p>
+          ) : shownTargets.map((x) => (
+            <label key={x.id} className="aw-assign__row" data-checked={picked === x.id || undefined}>
+              <input type="radio" name="aw-move-target" checked={picked === x.id} onChange={() => setPicked(x.id)} />
+              <span className="aw-assign__name">{productName(x)}</span>
+              <span className="aw-assign__slug">{`${(x.projectIds ?? []).length} project${(x.projectIds ?? []).length === 1 ? '' : 's'}`}</span>
+              <span className="aw-assign__state" title={x.ownerTenantId ? `Governing tenant ${x.ownerTenantId}` : undefined}>{x.factoryEnabled ? 'Factory on' : 'Factory off'}</span>
+            </label>
+          ))
+        )}
+      </div>
+      {product ? <p className="aw-muted">Moving a project out of a default product deletes that product when it empties.</p> : null}
+    </Modal>
+  );
+}
+
+
 
 /**
  * Every project in the portal, whether or not a client is on it yet. The
