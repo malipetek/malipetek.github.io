@@ -8,6 +8,7 @@
  * never leaves the Worker; a call the token is not allowed to make comes back
  * as a named missing permission, not as an empty list.
  */
+import type { Env } from './shared.ts';
 
 /**
  * `connectionId` and `accountId` name the project owner's Cloudflare OAuth
@@ -66,13 +67,32 @@ type Fetch = typeof fetch;
 const API = 'https://api.cloudflare.com/client/v4';
 const TIMEOUT_MS = 10_000;
 
+/**
+ * Where the Cloudflare REST calls go. `env.CF_API_BASE` wins over
+ * `env.CLOUDFLARE_API_BASE` (both are for the local end-to-end harness); with
+ * neither, the real API. Trailing slashes are dropped so a base never yields
+ * `//accounts`.
+ */
+export function cloudflareApiBase(env?: Env | null): string {
+  return (env?.CF_API_BASE || env?.CLOUDFLARE_API_BASE || API).replace(/\/+$/, '');
+}
+
+/** Per-call overrides: an `env` to read the base from, or the base itself. */
+export type HostingCall = { env?: Env; apiBase?: string };
+
+const baseOf = (options?: HostingCall | string): string => {
+  const explicit = typeof options === 'string' ? options : options?.apiBase;
+  const env = typeof options === 'string' ? undefined : options?.env;
+  return (explicit || cloudflareApiBase(env)).replace(/\/+$/, '');
+};
+
 /** The permission a refused call needs, in the words the token form uses. */
 const NEEDS = { pages: 'Cloudflare Pages: Read (Edit to deploy)', workers: 'Workers Scripts: Read (Edit to deploy)' } as const;
 
-async function call(fetchImpl: Fetch, token: string, path: string): Promise<{ status: number; body: any }> {
+async function call(fetchImpl: Fetch, token: string, path: string, options?: HostingCall | string): Promise<{ status: number; body: any }> {
   const signal = AbortSignal.timeout(TIMEOUT_MS);
   try {
-    const res = await fetchImpl(`${API}${path}`, { headers: { authorization: `Bearer ${token}` }, signal });
+    const res = await fetchImpl(`${baseOf(options)}${path}`, { headers: { authorization: `Bearer ${token}` }, signal });
     let body: any = null;
     try { body = await res.json(); } catch { body = null; }
     return { status: res.status, body };
@@ -108,8 +128,8 @@ function pagesSource(p: any): PagesSource {
 }
 
 /** The account's Pages projects, each with its production branch, domains and whether the provider builds it from Git. */
-export async function listPages(accountId: string, token: string, fetchImpl: Fetch = fetch): Promise<Listing<PagesProject>> {
-  const { status, body } = await call(fetchImpl, token, `/accounts/${encodeURIComponent(accountId)}/pages/projects`);
+export async function listPages(accountId: string, token: string, fetchImpl: Fetch = fetch, options?: HostingCall | string): Promise<Listing<PagesProject>> {
+  const { status, body } = await call(fetchImpl, token, `/accounts/${encodeURIComponent(accountId)}/pages/projects`, options);
   if (status !== 200 || body?.success !== true) return failure(status, body, NEEDS.pages);
   const items = (Array.isArray(body.result) ? body.result : []).map((p: any) => ({
     name: String(p?.name ?? ''),
@@ -122,8 +142,8 @@ export async function listPages(accountId: string, token: string, fetchImpl: Fet
 }
 
 /** The account's Worker scripts, newest change first. */
-export async function listWorkers(accountId: string, token: string, fetchImpl: Fetch = fetch): Promise<Listing<WorkerScript>> {
-  const { status, body } = await call(fetchImpl, token, `/accounts/${encodeURIComponent(accountId)}/workers/scripts`);
+export async function listWorkers(accountId: string, token: string, fetchImpl: Fetch = fetch, options?: HostingCall | string): Promise<Listing<WorkerScript>> {
+  const { status, body } = await call(fetchImpl, token, `/accounts/${encodeURIComponent(accountId)}/workers/scripts`, options);
   if (status !== 200 || body?.success !== true) return failure(status, body, NEEDS.workers);
   const items = (Array.isArray(body.result) ? body.result : [])
     .map((s: any) => ({ name: String(s?.id ?? ''), modifiedOn: typeof s?.modified_on === 'string' ? s.modified_on : null }))
@@ -140,8 +160,8 @@ export async function listWorkers(accountId: string, token: string, fetchImpl: F
  */
 export type ServedBy = { host: string; kind: 'workers' | 'pages' | 'dns'; name: string; via: string };
 
-export async function listDomains(accountId: string, token: string, fetchImpl: Fetch = fetch): Promise<Listing<ServedBy>> {
-  const zones = await call(fetchImpl, token, `/zones?account.id=${encodeURIComponent(accountId)}&per_page=50`);
+export async function listDomains(accountId: string, token: string, fetchImpl: Fetch = fetch, options?: HostingCall | string): Promise<Listing<ServedBy>> {
+  const zones = await call(fetchImpl, token, `/zones?account.id=${encodeURIComponent(accountId)}&per_page=50`, options);
   if (zones.status !== 200 || zones.body?.success !== true) return failure(zones.status, zones.body, 'Zone: Read');
   const items: ServedBy[] = [];
   const seen = new Set<string>();
@@ -149,7 +169,7 @@ export async function listDomains(accountId: string, token: string, fetchImpl: F
     const key = `${entry.host} ${entry.kind} ${entry.name}`;
     if (!seen.has(key)) { seen.add(key); items.push(entry); }
   };
-  const custom = await call(fetchImpl, token, `/accounts/${encodeURIComponent(accountId)}/workers/domains`);
+  const custom = await call(fetchImpl, token, `/accounts/${encodeURIComponent(accountId)}/workers/domains`, options);
   if (custom.status === 200 && Array.isArray(custom.body?.result)) {
     for (const d of custom.body.result) if (d?.hostname && d?.service) add({ host: String(d.hostname), kind: 'workers', name: String(d.service), via: 'Worker custom domain' });
   }
@@ -157,8 +177,8 @@ export async function listDomains(accountId: string, token: string, fetchImpl: F
     const zoneId = encodeURIComponent(String(zone?.id ?? ''));
     if (!zoneId) continue;
     const [routes, dns] = await Promise.all([
-      call(fetchImpl, token, `/zones/${zoneId}/workers/routes`),
-      call(fetchImpl, token, `/zones/${zoneId}/dns_records?per_page=100`),
+      call(fetchImpl, token, `/zones/${zoneId}/workers/routes`, options),
+      call(fetchImpl, token, `/zones/${zoneId}/dns_records?per_page=100`, options),
     ]);
     if (routes.status === 200 && Array.isArray(routes.body?.result)) {
       for (const r of routes.body.result) if (r?.pattern && r?.script) add({ host: String(r.pattern), kind: 'workers', name: String(r.script), via: 'Worker route' });

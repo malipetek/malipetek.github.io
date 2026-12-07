@@ -32,6 +32,7 @@ import { seo } from './seo.ts';
 import { kb, kbMcp, mcp } from './kb.ts';
 import { oauth } from './oauth.ts';
 import { factoryApi } from './factoryApi.ts';
+import { appReadModels } from './appReadModels.ts';
 import {
   isAllowedOrigin,
   clientIp,
@@ -143,6 +144,7 @@ app.route('/kb-mcp', kbMcp);
 app.route('/', oauth);
 // Software Factory v3 control-plane API & generic ingress. See src/factoryApi.ts.
 app.route('/', factoryApi);
+app.route('/', appReadModels);
 
 app.get('/health', (c) =>
   json(

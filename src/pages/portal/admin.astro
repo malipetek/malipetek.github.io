@@ -1,13 +1,22 @@
 ---
-import Base from '../../layouts/Base.astro';
-import AdminWorkbench from '../../components/AdminWorkbench.jsx';
-
-// Static shell. The Worker enforces the admin role on every /admin/* call;
-// this page only decides what to draw. The workbench is the same app the
-// Harness Admin plugin mounts (packages/admin-ui).
+// Legacy personal-domain mirror: the unified PTech Admin workbench now lives
+// solely in ptechsolutions-site at https://ptechsolutions.net/portal/admin.
 export const prerender = true;
+const target = 'https://ptechsolutions.net/portal/admin';
 ---
 
-<Base title="Portal admin — malipetek" description="Portal admin." current="/portal" chrome={false}>
-  <AdminWorkbench client:only="react" />
-</Base>
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="refresh" content={`0;url=${target}`} />
+    <link rel="canonical" href={target} />
+    <title>Redirecting to PTech Admin</title>
+  </head>
+  <body>
+    <script is:inline define:vars={{ target }}>
+      window.location.replace(target + window.location.search + window.location.hash);
+    </script>
+    <p>Redirecting to <a href={target}>{target}</a>…</p>
+  </body>
+</html>

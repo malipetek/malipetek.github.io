@@ -44,7 +44,15 @@ import { bodyLimit } from 'hono/body-limit';
 import { SOLUTION_CATALOG, INTEGRATION_CATALOG, cleanSolutions, fieldBelongs, integrationStatus, integrationsFor, parseSolutions, requiresFor } from './solutions.ts';
 import { verifyIntegration } from './integrations.ts';
 import { createXcodeCloudWorkflow, inspectProjectPipelines, type CreateXcodeCloudWorkflowInput } from './pipelines.ts';
-import { buildProjectOnboarding, chatProjectOnboarding, steerProjectCaptain, updateOnboardingState } from './onboarding.ts';
+import {
+  afterProjectFactsChanged,
+  buildProjectOnboarding,
+  chatProjectOnboarding,
+  pruneOnboardingStateForSolutions,
+  steerProjectCaptain,
+  updateOnboardingState,
+  type OnboardingViewer,
+} from './onboarding.ts';
 import { ATTENTION_KEYS, billOf, DEFAULT_ATTENTION, money, priceLine, priceOf } from '../../src/lib/pricing.js';
 import { claimTicketById, finishRun, normalizeReport, sessionKey, sharedLine, ticketRuns } from './runs.ts';
 import { finishContentCycle } from './content.ts';
@@ -1309,6 +1317,25 @@ const memberSolutions = (c: Ctx) => {
     'SELECT p.solutions FROM projects p LEFT JOIN user_projects up ON up.project_id = p.id AND up.user_id = ? WHERE p.id = ? AND (up.user_id IS NOT NULL OR p.owner_user_id = ?)',
   ).bind(user.id, id, user.id).first<{ solutions: string }>();
 };
+/**
+ * The guide a person sees. `onboarding.ts` resolves a signed-in client to
+ * `owner`, `trusted_dev` or `member`; the administrative surface always reads
+ * the admin graph. The person is named either way, so per-actor
+ * `onboarding_view` state (current step, dismissal) never crosses accounts.
+ */
+const onboardingViewerFor = async (c: Ctx, projectId: string): Promise<OnboardingViewer> => {
+  const user = c.get('user');
+  if (user.role === 'admin') return 'admin';
+  const project = await c.env.DB.prepare('SELECT owner_user_id FROM projects WHERE id = ?').bind(projectId).first<{ owner_user_id: string | null }>();
+  if (project?.owner_user_id === user.id) return 'owner';
+  const membership = await c.env.DB.prepare('SELECT member_type FROM project_memberships WHERE project_id = ? AND user_id = ?')
+    .bind(projectId, user.id).first<{ member_type: string | null }>();
+  return membership?.member_type === 'trusted_developer' ? 'trusted_dev' : 'member';
+};
+/** Reviews guide facts after a write that can complete or regress a step. */
+const refreshOnboarding = async (env: Env, projectId: string) => {
+  await afterProjectFactsChanged(env, projectId);
+};
 async function integrationView(c: Ctx, project: { solutions: string } | null) {
   if (!project) return reply(c, { error: 'not_found' }, 404);
   const solutions = parseSolutions(project.solutions);
@@ -1334,9 +1361,14 @@ for (const prefix of ['/portal/admin', '/admin']) {
     const body = await readJson<{ solutions?: unknown }>(c);
     if (!Array.isArray(body?.solutions)) return reply(c, { error: 'bad_solutions' }, 400);
     const solutions = cleanSolutions(body.solutions);
+    const id = c.req.param('id');
     const result = await c.env.DB.prepare('UPDATE projects SET solutions = ? WHERE id = ?')
-      .bind(JSON.stringify(solutions), c.req.param('id')).run();
-    return result.meta.changes ? reply(c, { ok: true, solutions }) : reply(c, { error: 'not_found' }, 404);
+      .bind(JSON.stringify(solutions), id).run();
+    if (!result.meta.changes) return reply(c, { error: 'not_found' }, 404);
+    // A skip on a step the new graph does not have is not a skip any more.
+    await pruneOnboardingStateForSolutions(c.env, id, solutions);
+    await refreshOnboarding(c.env, id);
+    return reply(c, { ok: true, solutions });
   });
   portal.get(`${prefix}/projects/:id/integrations`, async c => integrationView(c, await projectSolutions(c.env, c.req.param('id'))));
   portal.post(`${prefix}/projects/:id/integrations/:integration/verify`, async c => {
@@ -1373,6 +1405,7 @@ for (const prefix of ['/portal/admin', '/admin']) {
       ) = ? ON CONFLICT(project_id, integration) DO UPDATE SET ok=excluded.ok, detail=excluded.detail, checked_at=excluded.checked_at`)
       .bind(integration, result.ok ? 1 : 0, result.detail ?? result.error ?? null, now(), id, project.solutions, id, ...names, JSON.stringify(rows.map(row => [row.name, row.value_enc]))).run();
     c.header('Cache-Control', 'no-store');
+    await refreshOnboarding(c.env, c.req.param('id'));
     return recorded.meta.changes ? reply(c, result) : reply(c, { ok: false, error: 'credentials_changed' }, 409);
   });
   portal.get(`${prefix}/projects/:id/pipelines`, async c => {
@@ -1387,15 +1420,15 @@ for (const prefix of ['/portal/admin', '/admin']) {
     return out.ok ? reply(c, out, 201) : reply(c, { ok: false, error: out.error }, out.status ?? 400);
   });
   portal.get(`${prefix}/projects/:id/onboarding`, async c => {
-    const snap = await buildProjectOnboarding(c.env, c.req.param('id'), 'admin');
+    const snap = await buildProjectOnboarding(c.env, c.req.param('id'), await onboardingViewerFor(c, c.req.param('id')), {}, { userId: c.get('user').id });
     c.header('Cache-Control', 'no-store');
     return snap ? reply(c, snap) : reply(c, { error: 'not_found' }, 404);
   });
   portal.patch(`${prefix}/projects/:id/onboarding`, async c => {
     const id = c.req.param('id');
     const body = (await readJson<{ currentStep?: string | null; dismissed?: boolean; skipStep?: string; unskipStep?: string; skippedSteps?: string[]; resetChat?: boolean }>(c)) ?? {};
-    await updateOnboardingState(c.env, id, body);
-    const snap = await buildProjectOnboarding(c.env, id, 'admin');
+    await updateOnboardingState(c.env, id, body, { userId: c.get('user').id });
+    const snap = await buildProjectOnboarding(c.env, id, await onboardingViewerFor(c, id), {}, { userId: c.get('user').id });
     c.header('Cache-Control', 'no-store');
     return snap ? reply(c, snap) : reply(c, { error: 'not_found' }, 404);
   });
@@ -1433,7 +1466,10 @@ portal.get('/portal/solutions', c => reply(c, { solutions: SOLUTION_CATALOG, int
 portal.get('/portal/projects/:id/onboarding', requireBrowser, async c => {
   const member = await memberSolutions(c);
   if (!member) return reply(c, { error: 'not_found' }, 404);
-  const snap = await buildProjectOnboarding(c.env, c.req.param('id') ?? '', 'client');
+  const id = c.req.param('id') ?? '';
+  const user = c.get('user');
+  const viewer = await onboardingViewerFor(c, id);
+  const snap = await buildProjectOnboarding(c.env, id, viewer, {}, { userId: user.id });
   c.header('Cache-Control', 'no-store');
   return snap ? reply(c, snap) : reply(c, { error: 'not_found' }, 404);
 });
@@ -1441,9 +1477,11 @@ portal.patch('/portal/projects/:id/onboarding', requireBrowser, async c => {
   const member = await memberSolutions(c);
   if (!member) return reply(c, { error: 'not_found' }, 404);
   const id = c.req.param('id') ?? '';
+  const user = c.get('user');
   const body = (await readJson<{ currentStep?: string | null; dismissed?: boolean; skipStep?: string; unskipStep?: string; skippedSteps?: string[]; resetChat?: boolean }>(c)) ?? {};
-  await updateOnboardingState(c.env, id, body);
-  const snap = await buildProjectOnboarding(c.env, id, 'client');
+  await updateOnboardingState(c.env, id, body, { userId: user.id });
+  const viewer = await onboardingViewerFor(c, id);
+  const snap = await buildProjectOnboarding(c.env, id, viewer, {}, { userId: user.id });
   c.header('Cache-Control', 'no-store');
   return snap ? reply(c, snap) : reply(c, { error: 'not_found' }, 404);
 });
@@ -1485,7 +1523,10 @@ portal.put('/portal/projects/:id/solutions', requireBrowser, async c => {
   const body = await readJson<{ solutions?: unknown }>(c);
   if (!Array.isArray(body?.solutions)) return reply(c, { error: 'bad_solutions' }, 400);
   const solutions = cleanSolutions(body.solutions);
-  await c.env.DB.prepare('UPDATE projects SET solutions = ? WHERE id = ?').bind(JSON.stringify(solutions), c.req.param('id') ?? '').run();
+  const id = c.req.param('id') ?? '';
+  await c.env.DB.prepare('UPDATE projects SET solutions = ? WHERE id = ?').bind(JSON.stringify(solutions), id).run();
+  await pruneOnboardingStateForSolutions(c.env, id, solutions);
+  await refreshOnboarding(c.env, id);
   return reply(c, { ok: true, solutions });
 });
 portal.post('/portal/projects/:id/integrations/:integration/verify', requireBrowser, async c => {
@@ -1515,6 +1556,7 @@ portal.post('/portal/projects/:id/integrations/:integration/verify', requireBrow
     VALUES (?, ?, ?, ?, ?) ON CONFLICT(project_id, integration) DO UPDATE SET ok=excluded.ok, detail=excluded.detail, checked_at=excluded.checked_at`)
     .bind(id, integration, result.ok ? 1 : 0, result.detail ?? result.error ?? null, now()).run();
   c.header('Cache-Control', 'no-store');
+  await refreshOnboarding(c.env, id);
   return reply(c, result);
 });
 portal.post('/portal/projects/:id/pipelines/xcode-cloud/workflow', requireBrowser, async c => {
@@ -1570,6 +1612,7 @@ portal.put('/portal/projects/:id/integrations/:integration', requireBrowser,
     const results = await c.env.DB.batch([...statements, clearCheck]);
     results.pop(); // The check may not yet exist; only the credential writes must change rows.
     c.header('Cache-Control', 'no-store');
+    await refreshOnboarding(c.env, id);
     return results.every(row => row.meta.changes) ? reply(c, { ok: true }) : reply(c, { error: 'not_found' }, 404);
   });
 
@@ -4889,6 +4932,7 @@ portal.put('/admin/projects/:id/deploy-target', async (c) => {
   }
   const result = await c.env.DB.prepare('UPDATE projects SET deploy_target=? WHERE id=?').bind(parsed ? JSON.stringify(parsed) : null, id).run();
   if (!result.meta.changes) return reply(c, { error: 'not_found' }, 404);
+  await refreshOnboarding(c.env, id);
   return reply(c, { target: parsed });
 });
 
@@ -4953,6 +4997,7 @@ portal.put('/admin/projects/:id/secrets/:name', async (c) => {
     c.env.DB.prepare('INSERT INTO project_secrets(project_id,name,value_enc,updated_by,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(project_id,name) DO UPDATE SET value_enc=excluded.value_enc,updated_by=excluded.updated_by,updated_at=excluded.updated_at').bind(id,name,value,c.get('user').id,now()),
     ...invalidateSecretChecks(c.env,id,name),
   ]);
+  await refreshOnboarding(c.env, id);
   return reply(c,{ok:true});
 });
 portal.post('/admin/projects/:id/secrets/:name/reveal', async (c) => {
@@ -4971,6 +5016,7 @@ portal.delete('/admin/projects/:id/secrets/:name', async (c) => {
     c.env.DB.prepare('DELETE FROM project_secrets WHERE project_id=? AND name=?').bind(id,name),
     ...invalidateSecretChecks(c.env,id,name),
   ]);
+  await refreshOnboarding(c.env, id);
   return reply(c,{ok:true});
 });
 /** Every time a fleet run took this project's credentials, latest first (worker/src/node.ts). */
@@ -5011,9 +5057,11 @@ portal.patch('/admin/projects/:id', async (c) => {
   const current = await c.env.DB.prepare('SELECT kind FROM projects WHERE id = ?').bind(c.req.param('id')).first<{kind:string}>();
   if (!current) return reply(c, { error: 'not_found' }, 404);
   const sets: [string, unknown][] = [];
+  let nextSolutions: string[] | null = null;
   if (body?.solutions !== undefined) {
     if (!Array.isArray(body.solutions)) return reply(c, { error: 'bad_solutions' }, 400);
-    sets.push(['solutions', JSON.stringify(cleanSolutions(body.solutions))]);
+    nextSolutions = cleanSolutions(body.solutions);
+    sets.push(['solutions', JSON.stringify(nextSolutions)]);
   }
   if (body?.brief !== undefined) {
     const kind = body.kind ?? current.kind;
@@ -5085,6 +5133,10 @@ portal.patch('/admin/projects/:id', async (c) => {
     .bind(...sets.map(([, v]) => v), c.req.param('id'))
     .run();
   if (!res.meta.changes) return reply(c, { error: 'not_found' }, 404);
+  // Solutions and ownership decide which steps exist and whose credentials
+  // they use, so the guide's state is reviewed after either one moves.
+  if (nextSolutions) await pruneOnboardingStateForSolutions(c.env, c.req.param('id'), nextSolutions);
+  if (nextSolutions || body?.ownerUserId !== undefined) await refreshOnboarding(c.env, c.req.param('id'));
   const project = await c.env.DB.prepare(
     'SELECT p.id, p.slug, p.name, p.kind, p.brief, p.owner_user_id AS ownerUserId, p.house_rules, p.protected_areas, p.monthly_budget_cents, p.slack_channel_id, p.watchmen_config, p.digest_enabled, p.last_digest_week, u.email AS ownerEmail FROM projects p LEFT JOIN users u ON u.id = p.owner_user_id WHERE p.id = ?',
   ).bind(c.req.param('id')).first<{id:string;slug:string;name:string;kind:string;brief:string;ownerUserId:string|null;ownerEmail:string|null;house_rules:string|null;protected_areas:string|null;monthly_budget_cents:number|null;slack_channel_id:string|null;watchmen_config:string|null;digest_enabled:number|null;last_digest_week:string|null}>();
@@ -5111,6 +5163,7 @@ portal.put('/admin/projects/:id/repo', async (c) => {
   if (!checked) return reply(c, { error: 'not_found' }, 404);
   // An allocating site was waiting for exactly this.
   if (await getSite(c.env, id)) await advanceSite(c.env, id);
+  await refreshOnboarding(c.env, id);
   return reply(c, {
     ok: true,
     repo: checked.repo ?? repo,
@@ -5142,6 +5195,7 @@ portal.post('/admin/projects/:id/repo/create', async (c) => {
         WHERE project_id = ? AND state = 'failed'`,
     ).bind(now(), now(), id),
   ]);
+  await refreshOnboarding(c.env, id);
   return reply(c, { ok: true });
 });
 
@@ -5180,6 +5234,7 @@ portal.post('/admin/projects/:id/repo/github', async (c) => {
   if (!related) return reply(c,{error:'no_github'},400);
   try {
     const out = await useClientRepo(c.env, project, installation);
+    await refreshOnboarding(c.env, id);
     return reply(c, { ok: true, repo: out.repo, outcome: out.outcome, account: installation.account_login });
   } catch (error) {
     const message = (error as Error)?.message ?? 'Could not create the repo.';
@@ -5189,6 +5244,7 @@ portal.post('/admin/projects/:id/repo/github', async (c) => {
     )
       .bind(id)
       .run();
+    await refreshOnboarding(c.env, id);
     return reply(c, { error: 'github', message, fellBack: 'ours' }, 502);
   }
 });

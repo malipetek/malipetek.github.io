@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { deployTargetEnv, detectProviderBuild, listDomains, listPages, listWorkers, normalizeRepo, parseDeployTarget, pickConnection, readDeployTarget } from '../src/hosting.ts';
+import { cloudflareApiBase, deployTargetEnv, detectProviderBuild, listDomains, listPages, listWorkers, normalizeRepo, parseDeployTarget, pickConnection, readDeployTarget } from '../src/hosting.ts';
+import { GH_API, githubApiBase } from '../src/ghapp.ts';
+import type { Env } from '../src/shared.ts';
 
 const answer = (status: number, body: unknown) => (async () => new Response(JSON.stringify(body), { status })) as typeof fetch;
 
@@ -180,4 +182,48 @@ test('hosting: the domains say what serves them, a pages.dev CNAME naming the Pa
     'petekkoleji.com pages petekkoleji-site',
     'cms.petekkoleji.com dns directus.example.net',
   ]);
+});
+
+test('hosting: CLOUDFLARE_API_BASE / CF_API_BASE point every Cloudflare call at a fake', async () => {
+  const seen: string[] = [];
+  const fetchImpl = (async (url: string) => {
+    seen.push(String(url));
+    const body = (result: unknown) => new Response(JSON.stringify({ success: true, result }), { status: 200 });
+    if (String(url).endsWith('/pages/projects')) return body([]);
+    if (String(url).endsWith('/workers/scripts')) return body([]);
+    if (String(url).includes('/zones?account.id=')) return body([]);
+    if (String(url).endsWith('/workers/domains')) return body([]);
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+  const viaLong = { CLOUDFLARE_API_BASE: 'http://cf.test/client/v4/' } as unknown as Env;
+  await listPages('acc1', 'tok', fetchImpl, { env: viaLong });
+  await listWorkers('acc1', 'tok', fetchImpl, { env: viaLong });
+  await listDomains('acc1', 'tok', fetchImpl, { env: viaLong });
+  assert.ok(seen.length >= 4);
+  assert.ok(seen.every((url) => url.startsWith('http://cf.test/client/v4/')), seen.join('\n'));
+  assert.equal(seen[0], 'http://cf.test/client/v4/accounts/acc1/pages/projects');
+
+  // The shorter name wins when both are set, and an explicit apiBase wins over both.
+  seen.length = 0;
+  const both = { CF_API_BASE: 'http://cf-new.test/client/v4', CLOUDFLARE_API_BASE: 'http://cf-old.test/client/v4' } as unknown as Env;
+  await listPages('acc1', 'tok', fetchImpl, { env: both });
+  assert.equal(seen[0], 'http://cf-new.test/client/v4/accounts/acc1/pages/projects');
+  seen.length = 0;
+  await listPages('acc1', 'tok', fetchImpl, { env: both, apiBase: 'http://explicit.test/v4/' });
+  assert.equal(seen[0], 'http://explicit.test/v4/accounts/acc1/pages/projects');
+});
+
+test('hosting: cloudflareApiBase defaults to the real API and trims trailing slashes', () => {
+  assert.equal(cloudflareApiBase(), 'https://api.cloudflare.com/client/v4');
+  assert.equal(cloudflareApiBase({} as Env), 'https://api.cloudflare.com/client/v4');
+  assert.equal(cloudflareApiBase({ CF_API_BASE: 'http://a.test/v4//' } as Env), 'http://a.test/v4');
+  assert.equal(cloudflareApiBase({ CLOUDFLARE_API_BASE: 'http://b.test/v4/' } as Env), 'http://b.test/v4');
+});
+
+test('hosting: the GitHub API base follows GH_API_BASE / GITHUB_API_BASE like the Cloudflare one', () => {
+  assert.equal(githubApiBase({} as Env), GH_API);
+  assert.equal(githubApiBase({ GITHUB_API_BASE: 'http://gh.test/api' } as Env), 'http://gh.test/api');
+  assert.equal(githubApiBase({ GH_API_BASE: 'http://gh.test/api/' } as Env), 'http://gh.test/api');
+  // The shorter name wins when both are set.
+  assert.equal(githubApiBase({ GH_API_BASE: 'http://a.test', GITHUB_API_BASE: 'http://b.test' } as Env), 'http://a.test');
 });

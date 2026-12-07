@@ -1,15 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { CAPABILITY_CATALOG } from '../src/queue.ts';
 import {
   SOLUTION_CATALOG, INTEGRATION_CATALOG, parseSolutions, cleanSolutions,
   requiresFor, integrationsFor, integrationStatus, fieldBelongs,
 } from '../src/solutions.ts';
-import * as ui from '../../packages/admin-ui/src/solutions.js';
 
-test('solutions and integrations match the UI catalog and refer to known capabilities', () => {
-  assert.deepEqual(SOLUTION_CATALOG, ui.SOLUTION_CATALOG);
-  assert.deepEqual(INTEGRATION_CATALOG, ui.INTEGRATION_CATALOG);
+test('solutions and integrations are self-consistent and refer to known capabilities', async () => {
+  if (process.env.PTECH_SITE_REPO) {
+    const uiPath = resolve(process.env.PTECH_SITE_REPO, 'packages/admin-ui/src/solutions.js');
+    if (existsSync(uiPath)) {
+      const ui = await import(pathToFileURL(uiPath).href);
+      assert.deepEqual(SOLUTION_CATALOG, ui.SOLUTION_CATALOG);
+      assert.deepEqual(INTEGRATION_CATALOG, ui.INTEGRATION_CATALOG);
+    }
+  }
   const capabilityIds = new Set(CAPABILITY_CATALOG.map(c => c.id));
   const integrationIds = new Set(INTEGRATION_CATALOG.map(i => i.id));
   assert.equal(SOLUTION_CATALOG.length, 11);

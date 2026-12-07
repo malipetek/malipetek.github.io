@@ -2,7 +2,7 @@
 
 ## Product rules (read first)
 - Before building anything in the portal, Worker, fleet, admin UI or desktop plugin, read `docs/product/RULES.md`: extend what exists instead of adding a parallel path; credentials come only from the project owner's OAuth connections; deployment is provider-agnostic; every UI method is also a superagent action; reuse the admin UI primitives. Its section 7 lists the known violations and what removes them.
-- The `packages/admin-ui` copy here is what the desktop plugin bundles; it must match `ptechsolutions-site/packages/admin-ui` until the plugin builds from one source.
+- All UI packages (`packages/ui`, `packages/app`, `packages/contract`, `packages/admin-ui`, `packages/dsh-admin`) now live in `ptechsolutions-site` (checked across repos via `scripts/check-contract-sync.mjs`).
 
 ## One site, one Worker — plus the portal's home on a third host
 - **malipetek.dev** IS the developer lab: `/kb/*`, `/plugins/*`, `/plugins.json`, `/blog/*`, `/experience/*`, `/projects/*`, `/pdfextractor/*`, and its own KB MCP at `/mcp` (proxied to `/kb-mcp` on the intercom Worker). `www.` folds to the apex.

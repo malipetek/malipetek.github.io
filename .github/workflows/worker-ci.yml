@@ -1,0 +1,40 @@
+name: Worker CI
+
+# The portal Worker's own gate: typecheck and unit tests on every pull request
+# and every push to master. Deploys are still Cloudflare Workers Builds and the
+# end-to-end suite stays local (it boots the real Worker), so this is the fast,
+# hermetic check a merge has to pass.
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+concurrency:
+  group: worker-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: typecheck + unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: worker/pnpm-lock.yaml
+
+      - name: Install
+        run: pnpm --dir worker install --frozen-lockfile --ignore-workspace
+
+      - name: Typecheck
+        run: pnpm --dir worker run typecheck
+
+      - name: Unit tests
+        run: pnpm --dir worker run test:unit

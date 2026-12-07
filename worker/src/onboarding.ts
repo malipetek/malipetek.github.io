@@ -2,18 +2,24 @@
  * Project Onboarding Guide & Dedicated Onboarding Agent.
  *
  * Extends setup.ts, solutions.ts, integrations.ts, pipelines.ts and hosting.ts
- * with two cooperating layers persisted in D1:
- *   1. Deterministic live step graph (`buildProjectOnboarding`) computed from
- *      the project's solutions, owner, GitHub connection, integrations, hosting
- *      and automated build pipelines. Every step carries its visual diagram id,
- *      deep links, inline actions, and live status.
+ * with two cooperating layers:
+ *   1. A pure step graph (`deriveOnboarding`): facts in, snapshot out, no
+ *      reads and no writes. `buildProjectOnboarding` gathers the facts from
+ *      D1 and adds the per-person view state and the chat history. A GET
+ *      never writes onboarding state; write handlers call
+ *      `afterProjectFactsChanged` to stamp or clear `completed_at`.
  *   2. Dedicated conversational onboarding agent (`chatProjectOnboarding`)
  *      using the Worker's DeepSeek tool-calling engine (same pattern as
  *      intake.ts) with persistent message history and scoped project tools.
+ *
+ * Tables (migrations 0058 and 0062, never created at runtime):
+ *   project_onboarding_state  project truth: skipped_steps, completed_at
+ *   onboarding_view           per person: current_step, dismissed
+ *   project_onboarding_messages  the guide conversation
  */
 import { buildDefaultWorkPacket, parseHouseRules, parseProtectedAreas } from './factory.ts';
-import { normalizeGitHubRepo, verifyProjectGitHub, type GitHubVerificationResult } from './ghapp.ts';
-import { readDeployTarget } from './hosting.ts';
+import { normalizeGitHubRepo, verifyProjectGitHub, type GitHubVerificationResult, type GitHubVerifyReason } from './ghapp.ts';
+import { readDeployTarget, type DeployTarget } from './hosting.ts';
 import { verifyIntegration } from './integrations.ts';
 import { portalLinks } from './links.ts';
 import { createXcodeCloudWorkflow, inspectProjectPipelines, type ProjectPipelines } from './pipelines.ts';
@@ -36,9 +42,20 @@ const MAX_ROUNDS = 5;
 const MAX_TOOLS = 12;
 const MAX_MSG_CHARS = 4000;
 const MAX_HISTORY = 40;
-const MOBILE_SOLUTIONS = new Set(['mobile-ios', 'mobile-android', 'mobile-cross', 'app-release']);
 
-export type StepState = 'done' | 'active' | 'warning' | 'error' | 'skipped' | 'todo';
+/* ——————————————————————— Types ——————————————————————— */
+
+export type StepState = 'done' | 'active' | 'warning' | 'error' | 'skipped' | 'todo' | 'blocked';
+
+/** Who has to act for a step to move: the viewer, PTech, or the project owner. */
+export type StepActor = 'you' | 'ptech' | 'owner';
+
+export interface OnboardingStepAction {
+  id: string;
+  label: string;
+  kind: 'link' | 'modal' | 'action';
+  target?: string;
+}
 
 export interface OnboardingStep {
   id: string;
@@ -47,6 +64,10 @@ export interface OnboardingStep {
   summary: string;
   required: boolean;
   state: StepState;
+  actor: StepActor;
+  blockedBy?: string | null;
+  reasonCode?: string | null;
+  actions?: OnboardingStepAction[];
   detail: string;
   visual: string;
   steps: string[];
@@ -78,22 +99,41 @@ export interface OnboardingMessage {
   createdAt: number;
 }
 
+/**
+ * Who is looking. `client` is the v1 value; it reads as `owner` unless the
+ * caller passes a user id, in which case `buildProjectOnboarding` resolves it
+ * to `owner`, `member` or `trusted_dev`.
+ */
+export type OnboardingViewer = 'admin' | 'owner' | 'member' | 'trusted_dev' | 'client';
+export type IntakeState = 'idle' | 'working' | 'done' | 'failed';
+
+export interface OnboardingProgress {
+  /** Steps that are truly done. Skipped steps are never counted here. */
+  done: number;
+  skipped: number;
+  /** Steps in the graph, excluding `ready`. */
+  total: number;
+  requiredDone: number;
+  requiredTotal: number;
+  /** done / (total - skipped), 0..100. */
+  percent: number;
+  ready: boolean;
+}
+
 export interface OnboardingSnapshot {
   projectId: string;
   projectName: string;
   projectSlug: string;
   solutions: string[];
-  progress: {
-    done: number;
-    total: number;
-    requiredDone: number;
-    requiredTotal: number;
-    percent: number;
-    ready: boolean;
-  };
+  viewer: Exclude<OnboardingViewer, 'client'>;
+  readOnly: boolean;
+  progress: OnboardingProgress;
   steps: OnboardingStep[];
   nextStepId: string;
   activeStepId: string;
+  /** `step_removed` when the step this person had open left the graph. */
+  notice?: 'step_removed' | null;
+  intakeState?: IntakeState;
   state: {
     currentStep: string | null;
     dismissed: boolean;
@@ -134,11 +174,11 @@ type ChatMessage = {
   tool_call_id?: string;
 };
 
-interface ProjectFullRow {
+export interface OnboardingProjectFacts {
   id: string;
   name: string;
   slug: string;
-  kind: string;
+  kind?: string;
   repo: string | null;
   repo_error: string | null;
   solutions: string | null;
@@ -147,12 +187,72 @@ interface ProjectFullRow {
   deploy_target: string | null;
 }
 
-interface StateRow {
+export interface OnboardingSiteFacts {
+  id: string;
+  name: string | null;
+  slug: string | null;
+  state: string;
+  host: string | null;
+  custom_domain: string | null;
+  cloudflare_production_url: string | null;
+}
+
+export interface OnboardingCheckFacts {
+  integration: string;
+  ok: number;
+  detail: string | null;
+  checked_at: number;
+}
+
+/** One of the owner's Cloudflare grants, as onboarding needs it. */
+export interface OwnerCloudflareGrant {
+  id: number;
+  accounts: { id: string; name?: string | null }[];
+  lapsed: boolean;
+  revoked: boolean;
+}
+
+/** Everything the step graph depends on. Reading these is the caller's job. */
+export interface OnboardingFacts {
+  project: OnboardingProjectFacts;
+  githubDiag?: GitHubVerificationResult | null;
+  secretNames?: Iterable<string>;
+  checks?: OnboardingCheckFacts[];
+  sites?: OnboardingSiteFacts[];
+  pipelines?: ProjectPipelines | null;
+  ticketCount?: number;
+  skippedSteps?: Iterable<string>;
+  /** The owner's Cloudflare grants. `null` means not read (no adopted connection to check). */
+  ownerCloudflare?: OwnerCloudflareGrant[] | null;
+  /** Integrations whose last verification was dropped because the credentials changed mid-check. */
+  credentialsChanged?: Iterable<string>;
+  intakeState?: IntakeState;
+  links?: { connections: string; project: string };
+}
+
+export interface DerivedOnboarding {
+  viewer: Exclude<OnboardingViewer, 'client'>;
+  readOnly: boolean;
+  solutions: string[];
+  steps: OnboardingStep[];
+  nextStepId: string;
+  progress: OnboardingProgress;
+  ready: boolean;
+  intakeState: IntakeState;
+}
+
+interface ProjectStateRow {
   project_id: string;
   current_step: string | null;
   dismissed: number;
   skipped_steps: string | null;
   completed_at: number | null;
+  updated_at: number;
+}
+
+interface ViewRow {
+  current_step: string | null;
+  dismissed: number;
   updated_at: number;
 }
 
@@ -166,6 +266,80 @@ interface MessageRow {
   suggested_step: string | null;
   created_at: number;
 }
+
+/* ——————————————————————— Solutions capability table ——————————————————————— */
+
+/**
+ * What each kind of work needs from onboarding. Every `SOLUTION_CATALOG` id
+ * has a row (a unit test holds this); an unknown id needs nothing.
+ *   code   — a GitHub repository the agents read and push
+ *   web    — web delivery, so a hosting target is required (rule #4)
+ *   mobile — automated cloud builds for app stores
+ */
+export interface SolutionCapabilities {
+  code: boolean;
+  web: boolean;
+  mobile: boolean;
+}
+
+export const SOLUTION_CAPABILITIES: Readonly<Record<string, SolutionCapabilities>> = Object.freeze({
+  web: { code: true, web: true, mobile: false },
+  shopify: { code: true, web: false, mobile: false },
+  'mobile-ios': { code: true, web: false, mobile: true },
+  'mobile-android': { code: true, web: false, mobile: true },
+  'mobile-cross': { code: true, web: false, mobile: true },
+  'app-release': { code: true, web: false, mobile: true },
+  server: { code: true, web: false, mobile: false },
+  aws: { code: true, web: false, mobile: false },
+  gcp: { code: true, web: false, mobile: false },
+  'ai-workspace': { code: false, web: false, mobile: false },
+  watchmen: { code: true, web: false, mobile: false },
+});
+
+const NO_CAPABILITIES: SolutionCapabilities = { code: false, web: false, mobile: false };
+
+/** The union of capabilities for a list of solutions. `[]` needs nothing. */
+export function capabilitiesFor(solutions: readonly string[]): SolutionCapabilities {
+  const out = { ...NO_CAPABILITIES };
+  for (const id of solutions) {
+    const row = SOLUTION_CAPABILITIES[id] ?? NO_CAPABILITIES;
+    out.code ||= row.code;
+    out.web ||= row.web;
+    out.mobile ||= row.mobile;
+  }
+  return out;
+}
+
+/** Step ids the graph can contain for these solutions (the owner step included). */
+export function onboardingStepIdsFor(solutions: readonly string[]): string[] {
+  const clean = cleanSolutions([...solutions]);
+  const caps = capabilitiesFor(clean);
+  return [
+    'solutions',
+    'owner',
+    ...(caps.code ? ['github'] : []),
+    ...integrationsFor(clean).map((ref) => `integration:${ref.id}`),
+    ...(caps.web ? ['hosting'] : []),
+    ...(caps.mobile ? ['pipelines'] : []),
+    'ready',
+  ];
+}
+
+/** Steps that may be skipped for these solutions: optional integrations and pipelines. */
+function skippableStepIdsFor(solutions: readonly string[]): Set<string> {
+  const clean = cleanSolutions([...solutions]);
+  const ids = new Set(integrationsFor(clean).filter((ref) => ref.optional).map((ref) => `integration:${ref.id}`));
+  if (capabilitiesFor(clean).mobile) ids.add('pipelines');
+  return ids;
+}
+
+/** `skipped` without the ids that cannot be skipped for these solutions. Pure. */
+export function pruneSkippedSteps(skipped: Iterable<string>, solutions: readonly string[]): string[] {
+  const allowed = skippableStepIdsFor(solutions);
+  return [...new Set(skipped)].filter((id) => allowed.has(id));
+}
+
+/* ——————————————————————— Helpers ——————————————————————— */
 
 const integrationById = new Map(INTEGRATION_CATALOG.map((entry) => [entry.id, entry]));
 
@@ -235,49 +409,20 @@ function parseActions(raw: string | null | undefined): OnboardingActionChip[] {
   }
 }
 
-/** Ensure the onboarding tables exist even if a worker deploys ahead of a manual D1 migration. */
-let tablesEnsured = false;
-export async function ensureOnboardingTables(env: Env): Promise<void> {
-  if (tablesEnsured) return;
-  try {
-    await env.DB.batch([
-      env.DB.prepare(
-        `CREATE TABLE IF NOT EXISTS project_onboarding_state (
-          project_id TEXT PRIMARY KEY,
-          current_step TEXT,
-          dismissed INTEGER NOT NULL DEFAULT 0,
-          skipped_steps TEXT NOT NULL DEFAULT '[]',
-          completed_at INTEGER,
-          updated_at INTEGER NOT NULL
-        )`,
-      ),
-      env.DB.prepare(
-        `CREATE TABLE IF NOT EXISTS project_onboarding_messages (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          project_id TEXT NOT NULL,
-          role TEXT NOT NULL,
-          actor_role TEXT NOT NULL DEFAULT 'client',
-          author_name TEXT,
-          body TEXT NOT NULL,
-          actions_json TEXT,
-          suggested_step TEXT,
-          created_at INTEGER NOT NULL
-        )`,
-      ),
-      env.DB.prepare(
-        `CREATE INDEX IF NOT EXISTS idx_project_onboarding_messages_project
-          ON project_onboarding_messages(project_id, id)`,
-      ),
-    ]);
-    tablesEnsured = true;
-  } catch {
-    // Non-fatal in mocked unit tests whose DB does not support batch DDL.
-  }
+function isMissingTable(err: unknown, table: string): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /no such table/i.test(msg) && msg.includes(table);
 }
 
-export function __resetOnboardingCacheForTests(): void {
-  tablesEnsured = false;
-}
+/**
+ * @deprecated The onboarding tables come from migrations 0058 and 0062. This
+ * stub does nothing and stays only so old imports keep compiling; remove the
+ * call site and then this export.
+ */
+export async function ensureOnboardingTables(_env: Env): Promise<void> {}
+
+/** @deprecated Nothing is cached any more; kept for old tests. */
+export function __resetOnboardingCacheForTests(): void {}
 
 function integrationQuickQuestions(entry: Integration): string[] {
   if (entry.id === 'app-store-connect') {
@@ -307,83 +452,183 @@ function integrationQuickQuestions(entry: Integration): string[] {
   ];
 }
 
-export async function buildProjectOnboarding(
-  env: Env,
-  projectId: string,
-  viewerRole: 'admin' | 'client',
-  deps: OnboardingDeps = {},
-): Promise<OnboardingSnapshot | null> {
-  await ensureOnboardingTables(env);
-  const project = await env.DB.prepare(
-    `SELECT id, name, slug, kind, repo, repo_error, solutions, owner_user_id, github_installation_id, deploy_target
-       FROM projects WHERE id = ?`,
-  )
-    .bind(projectId)
-    .first<ProjectFullRow>();
-  if (!project) return null;
+const act = (id: string, label: string, kind: OnboardingStepAction['kind'], target?: string): OnboardingStepAction =>
+  target === undefined ? { id, label, kind } : { id, label, kind, target };
 
+/* ——————————————————————— GitHub reasons ——————————————————————— */
+
+interface GitHubCopy {
+  state: StepState;
+  detail: string;
+  steps: string[];
+  actions: OnboardingStepAction[];
+}
+
+/**
+ * Copy, state and recovery controls for each of the eight `ghapp.ts` reasons.
+ * `reasonCode` on the step is the reason itself, so each one is distinct.
+ */
+function githubCopy(
+  reason: GitHubVerifyReason,
+  diag: GitHubVerificationResult | null,
+  project: OnboardingProjectFacts,
+  viewer: Exclude<OnboardingViewer, 'client'>,
+  connections: string,
+): GitHubCopy {
+  const repo = diag?.repo ?? project.repo ?? '';
+  const repoName = diag?.repoName ?? repo;
+  const repoOwner = diag?.repoOwner ?? 'the repository owner';
+  const admin = viewer === 'admin';
+  const owner = viewer === 'owner';
+  const verify = act('verify_github', 'Check GitHub again', 'action', 'verify_github');
+  const setRepo = act('set_repo', admin ? 'Set repository' : 'Change repository', 'modal', 'repo');
+  const askPtech = act('ask_ptech', 'Ask PTech for help', 'action', 'chat');
+  const askOwner = act('ask_owner', 'Ask the project owner', 'action', 'chat');
+  const connect = act('connect_github', 'Connect GitHub', 'link', connections);
+  const installSettings = act('grant_repo', 'Open GitHub App settings', 'link', 'https://github.com/settings/installations');
+
+  switch (reason) {
+    case 'connected':
+      return {
+        state: 'done',
+        detail: diag?.detail || `Connected: ${repo}`,
+        steps: ['PTech can read this repository and push branches to it.'],
+        actions: admin || owner ? [act('manage_repo', 'Manage repository', 'modal', 'repo'), verify] : [verify],
+      };
+    case 'no_repo':
+      return {
+        state: 'todo',
+        detail: 'No repository is recorded for this project yet.',
+        steps: [
+          'Open Connections in PTech and click Connect GitHub (uses the official GitHub App — never paste a token).',
+          'Choose “Only select repositories” and pick this project’s repository, then click Install & Authorize.',
+          'Return here — PTech detects the repo automatically and checks your project files.',
+        ],
+        actions: admin ? [setRepo, connect] : owner ? [connect, setRepo, askPtech] : [askOwner, askPtech],
+      };
+    case 'not_github_url':
+      return {
+        state: 'error',
+        detail: `The recorded repository (${repo}) is not a GitHub address. PTech agents work from GitHub repositories only.`,
+        steps: [
+          'If the code is on GitHub, record its address (https://github.com/owner/name).',
+          'If it lives on GitLab, Bitbucket or a server, ask PTech to move it to GitHub for you.',
+        ],
+        actions: admin ? [setRepo] : owner ? [setRepo, askPtech] : [askOwner, askPtech],
+      };
+    case 'repo_not_granted':
+      return {
+        state: 'error',
+        detail: diag?.detail || `The PTech GitHub App cannot see ${repoName}.`,
+        steps: [
+          `Open GitHub → Settings → Applications → PTech GitHub App → Configure for @${diag?.accountLogin ?? repoOwner}.`,
+          `Under Repository access, make sure ${repoName} is included (or select All repositories) and click Save.`,
+          'Return here and click Check GitHub again.',
+        ],
+        actions: admin || owner ? [installSettings, verify] : [askOwner, verify],
+      };
+    case 'github_error':
+      return {
+        state: 'error',
+        detail: project.repo_error
+          ? `GitHub access error: ${project.repo_error}`
+          : diag?.detail || 'GitHub answered with an error while checking this repository.',
+        steps: [
+          'This is usually temporary on GitHub’s side. Wait a minute and click Check GitHub again.',
+          'If it keeps failing, ask PTech — we will look at the error for you.',
+        ],
+        actions: [verify, askPtech],
+      };
+    case 'no_owner':
+      return {
+        state: 'blocked',
+        detail: 'PTech is assigning an owner. GitHub uses the owner’s connection, so it waits for that.',
+        steps: ['PTech attaches the person whose accounts this project uses, then GitHub can be connected.'],
+        actions: admin ? [act('assign_owner', 'Assign owner', 'modal', 'people')] : [askPtech],
+      };
+    case 'owner_no_github':
+      return {
+        state: 'warning',
+        detail: owner
+          ? 'You have not connected GitHub to PTech yet.'
+          : `The project owner${diag?.ownerEmail ? ` (${diag.ownerEmail})` : ''} has not connected GitHub to PTech yet.`,
+        steps: [
+          `Open Connections in PTech signed in as ${owner ? 'yourself' : diag?.ownerEmail ?? 'the project owner'} and click Connect GitHub.`,
+          `Install the PTech GitHub App on @${repoOwner} and select ${repoName}.`,
+          'Return here and click Check GitHub again.',
+        ],
+        actions: owner ? [connect, verify] : admin ? [act('invite_owner', 'Remind the owner', 'action', 'invite'), verify] : [askOwner],
+      };
+    case 'account_not_installed':
+      return {
+        state: 'warning',
+        detail: `The PTech GitHub App is not installed on @${repoOwner}, where ${repoName} lives.`,
+        steps: [
+          `Open Connections in PTech signed in as ${owner ? 'yourself' : diag?.ownerEmail ?? 'the project owner'} (or connect PTech’s agency account if the repo lives under @${repoOwner}).`,
+          `Install the PTech GitHub App on @${repoOwner} and select ${repoName}.`,
+          'Return here and click Check GitHub again.',
+        ],
+        actions: owner || admin ? [connect, verify] : [askOwner],
+      };
+  }
+}
+
+/** The reason for a project when no live diagnosis exists. */
+function fallbackGitHubReason(project: OnboardingProjectFacts): GitHubVerifyReason {
+  if (!project.repo) return 'no_repo';
+  if (project.repo_error) return 'github_error';
+  if (!/github\.com[/:]/i.test(project.repo) && !/^[\w.-]+\/[\w.-]+$/.test(project.repo)) return 'not_github_url';
+  if (!project.owner_user_id) return 'no_owner';
+  return project.github_installation_id ? 'connected' : 'account_not_installed';
+}
+
+/* ——————————————————————— The pure step graph ——————————————————————— */
+
+function normalizeViewer(viewer: OnboardingViewer): Exclude<OnboardingViewer, 'client'> {
+  return viewer === 'client' ? 'owner' : viewer;
+}
+
+function siteUrl(site: OnboardingSiteFacts): string | null {
+  if (site.custom_domain) return `https://${site.custom_domain}`;
+  return site.cloudflare_production_url || (site.slug ? `https://${site.slug}.ptechsolutions.dev` : null);
+}
+
+/**
+ * The onboarding step graph for one viewer. Pure: facts in, graph out.
+ *
+ * Rules (see ptech-v2-plan §3.4):
+ *   - `owner` is in every graph while the project has none. Non-admins see it
+ *     as PTech's job (blocked); the steps that need the owner's credentials
+ *     are blocked and not required for them.
+ *   - Which steps exist comes from `SOLUTION_CAPABILITIES`; `[]` gives only
+ *     `solutions` (+ `owner`) + `ready`.
+ *   - `hosting` is required for web delivery and is done only with a target
+ *     and, when the target names a connection, a live owner grant covering
+ *     the account.
+ *   - `progress.done` counts done steps only; `skipped` is separate.
+ */
+export function deriveOnboarding(facts: OnboardingFacts, viewerIn: OnboardingViewer): DerivedOnboarding {
+  const viewer = normalizeViewer(viewerIn);
+  const admin = viewer === 'admin';
+  const readOnly = viewer === 'trusted_dev';
+  const canAct = !readOnly;
+  const project = facts.project;
   const solutions = parseSolutions(project.solutions);
-  const hasMobile = solutions.some((s) => MOBILE_SOLUTIONS.has(s));
-  const needsWebHosting = solutions.length === 0 || solutions.includes('web');
-  const needsCodeRepo = !solutions.length || solutions.some((s) => s !== 'ai-workspace');
-
-  // Reconcile GitHub before inspecting pipelines: when a repo is recorded without
-  // a linked installation yet, resolve & verify any eligible owner/agency install
-  // once so projects like PTech-hosted repos self-heal immediately on load.
-  const githubDiag = needsCodeRepo
-    ? await verifyProjectGitHub(env, projectId, {
-        probeApi: Boolean(project.repo && !project.github_installation_id),
-        persist: true,
-        fetchImpl: deps.fetchImpl,
-        getGitHubToken: deps.getGitHubToken,
-      })
-    : null;
-  const effectiveInstallationId = githubDiag?.installationId ?? project.github_installation_id;
-  const effectiveRepoError = githubDiag?.connected ? null : project.repo_error;
-
-  const [secretsRes, checksRes, sitesRes, ticketsCountRow, stateRow, messagesRes, pipelines] = await Promise.all([
-    env.DB.prepare('SELECT name FROM project_secrets WHERE project_id = ?').bind(projectId).all<{ name: string }>(),
-    env.DB.prepare('SELECT integration, ok, detail, checked_at FROM project_integration_checks WHERE project_id = ?')
-      .bind(projectId)
-      .all<{ integration: string; ok: number; detail: string | null; checked_at: number }>(),
-    env.DB.prepare('SELECT id, name, slug, state, host, custom_domain, cloudflare_production_url FROM sites WHERE project_id = ?').bind(projectId).all<{
-      id: string;
-      name: string | null;
-      slug: string | null;
-      state: string;
-      host: string | null;
-      custom_domain: string | null;
-      cloudflare_production_url: string | null;
-    }>(),
-    env.DB.prepare(`SELECT count(*) AS n FROM tickets WHERE project_id = ? AND kind != 'intake'`).bind(projectId).first<{ n: number }>(),
-    env.DB.prepare('SELECT project_id, current_step, dismissed, skipped_steps, completed_at, updated_at FROM project_onboarding_state WHERE project_id = ?')
-      .bind(projectId)
-      .first<StateRow>(),
-    env.DB.prepare(
-      `SELECT id, role, actor_role, author_name, body, actions_json, suggested_step, created_at
-         FROM project_onboarding_messages WHERE project_id = ? ORDER BY id DESC LIMIT ?`,
-    )
-      .bind(projectId, MAX_HISTORY)
-      .all<MessageRow>(),
-    hasMobile || (project.repo && effectiveInstallationId)
-      ? inspectProjectPipelines(env, projectId, { fetchImpl: deps.fetchImpl, getGitHubToken: deps.getGitHubToken })
-      : Promise.resolve(null),
-  ]);
-
-  const secretNames = new Set((secretsRes.results ?? []).map((r) => r.name));
-  const checkById = new Map((checksRes.results ?? []).map((r) => [r.integration, r]));
-  const sites = sitesRes.results ?? [];
-  const deployTarget = readDeployTarget(project.deploy_target);
-  const skipped = new Set(parseJsonArray(stateRow?.skipped_steps));
-  const links = portalLinks(env);
-  const onboardingLink = `${links.project(project.id)}?onboarding=1`;
-
+  const caps = capabilitiesFor(solutions);
+  const links = facts.links ?? { connections: '/portal/#/connections', project: `/portal/#/project/${project.id}` };
+  const secretNames = new Set(facts.secretNames ?? []);
+  const checkById = new Map((facts.checks ?? []).map((r) => [r.integration, r]));
+  const raced = new Set(facts.credentialsChanged ?? []);
+  const sites = facts.sites ?? [];
+  const pipelines = facts.pipelines ?? null;
+  const skippable = skippableStepIdsFor(solutions);
+  const skipped = new Set([...(facts.skippedSteps ?? [])].filter((id) => skippable.has(id)));
+  const ownerMissing = !project.owner_user_id;
+  const doerForOwnerCredentials: StepActor = viewer === 'owner' || admin ? 'you' : 'owner';
   const steps: OnboardingStep[] = [];
 
   // 1. Kind of work (solutions)
-  const solutionLabels = solutions
-    .map((id) => SOLUTION_CATALOG.find((s) => s.id === id)?.label ?? id)
-    .join(', ');
+  const solutionLabels = solutions.map((id) => SOLUTION_CATALOG.find((s) => s.id === id)?.label ?? id).join(', ');
   steps.push({
     id: 'solutions',
     kind: 'solutions',
@@ -391,6 +636,9 @@ export async function buildProjectOnboarding(
     summary: 'Pick the project type so PTech loads only the exact accounts and build checks you need.',
     required: true,
     state: solutions.length > 0 ? 'done' : 'todo',
+    actor: readOnly ? 'owner' : 'you',
+    reasonCode: solutions.length > 0 ? null : 'no_solutions',
+    actions: canAct ? [act('choose_solutions', solutions.length ? 'Change project type' : 'Choose project type', 'modal', 'solutions')] : [],
     detail: solutions.length > 0 ? `Selected: ${solutionLabels}` : 'No project type selected yet — pick one below or tell the guide.',
     visual: 'solutions',
     steps: [
@@ -406,89 +654,105 @@ export async function buildProjectOnboarding(
     ],
   });
 
-  // 2. Project owner (shown to admins when missing, per RULES.md #2)
-  if (viewerRole === 'admin' && !project.owner_user_id) {
-    steps.push({
-      id: 'owner',
-      kind: 'owner',
-      title: 'Assign a project owner',
-      summary: 'A project uses its owner’s GitHub and Cloudflare connections — never another user’s credentials.',
-      required: true,
-      state: 'todo',
-      detail: 'No owner set yet. Attach the client in People and click Make owner.',
-      visual: 'owner',
-      steps: [
-        'Scroll to People on this Setup tab and invite or select the client who owns the accounts.',
-        'Click Make owner so their OAuth connections carry the repository and hosting.',
-      ],
-      deepLink: null,
-      deepLinkLabel: null,
-      docsUrl: null,
-      quickQuestions: [
-        'Why does a project need an owner before connecting GitHub or Cloudflare?',
-      ],
-    });
+  // 2. Project owner (RULES.md #2): in every viewer's graph while missing.
+  if (ownerMissing) {
+    steps.push(
+      admin
+        ? {
+            id: 'owner',
+            kind: 'owner',
+            title: 'Assign a project owner',
+            summary: 'A project uses its owner’s GitHub and Cloudflare connections — never another user’s credentials.',
+            required: true,
+            state: 'todo',
+            actor: 'you',
+            reasonCode: 'no_owner',
+            actions: [act('assign_owner', 'Assign owner', 'modal', 'people')],
+            detail: 'No owner set yet. Attach the client in People and click Make owner.',
+            visual: 'owner',
+            steps: [
+              'Scroll to People on this Setup tab and invite or select the client who owns the accounts.',
+              'Click Make owner so their OAuth connections carry the repository and hosting.',
+            ],
+            deepLink: null,
+            deepLinkLabel: null,
+            docsUrl: null,
+            quickQuestions: ['Why does a project need an owner before connecting GitHub or Cloudflare?'],
+          }
+        : {
+            id: 'owner',
+            kind: 'owner',
+            title: 'PTech is assigning an owner',
+            summary: 'PTech is assigning an owner. The owner’s accounts carry the code and hosting, so those steps wait for it.',
+            required: false,
+            state: 'blocked',
+            actor: 'ptech',
+            reasonCode: 'no_owner',
+            actions: canAct ? [act('ask_ptech', 'Ask PTech', 'action', 'chat')] : [],
+            detail: 'PTech is assigning an owner. Nothing is needed from you for this step.',
+            visual: 'owner',
+            steps: ['PTech attaches the person whose GitHub and Cloudflare accounts this project uses. The steps below unlock after that.'],
+            deepLink: null,
+            deepLinkLabel: null,
+            docsUrl: null,
+            quickQuestions: ['Why does a project need an owner before connecting GitHub or Cloudflare?'],
+          },
+    );
   }
+
+  /** Marks a step that needs the owner. Non-admins see it blocked and not required. */
+  const gateOnOwner = (step: OnboardingStep): OnboardingStep => {
+    if (!ownerMissing || step.state === 'done') return step;
+    if (admin) return { ...step, blockedBy: 'owner' };
+    return {
+      ...step,
+      state: 'blocked',
+      required: false,
+      blockedBy: 'owner',
+      reasonCode: 'no_owner',
+      actor: 'ptech',
+      actions: [],
+      canSkip: false,
+      detail: `Waiting for PTech to assign an owner. ${step.detail}`.trim(),
+    };
+  };
 
   // 3. GitHub / Codebase
-  if (needsCodeRepo) {
-    const ghDone = Boolean(githubDiag ? githubDiag.connected : project.repo && effectiveInstallationId && !effectiveRepoError);
-    const ghState: StepState = effectiveRepoError || githubDiag?.reason === 'repo_not_granted'
-      ? 'error'
-      : ghDone
-        ? 'done'
-        : project.repo
-          ? 'warning'
-          : 'todo';
-    const ghDetail = effectiveRepoError
-      ? `GitHub access error: ${effectiveRepoError}`
-      : githubDiag?.detail
-        ? githubDiag.detail
-        : ghDone
-          ? `Connected: ${project.repo}`
-          : project.repo
-            ? `Repository recorded (${project.repo}) — finish installing the GitHub App so agents can read & push branches.`
-            : 'GitHub is not connected to this project yet.';
-    const ghSteps =
-      githubDiag?.reason === 'repo_not_granted'
-        ? [
-            `Open GitHub → Settings → Applications → PTech GitHub App → Configure for @${githubDiag.accountLogin}.`,
-            `Under Repository access, make sure ${githubDiag.repoName} is included (or select All repositories) and click Save.`,
-            'Return here and click Verify GitHub.',
-          ]
-        : githubDiag?.reason === 'owner_no_github' || githubDiag?.reason === 'account_not_installed'
-          ? [
-              `Open Connections in PTech signed in as ${githubDiag.ownerEmail ?? 'the project owner'} (or connect PTech’s agency account if the repo lives under @${githubDiag.repoOwner}).`,
-              `Install the PTech GitHub App on @${githubDiag.repoOwner} and select ${githubDiag.repoName}.`,
-              'Return here and click Verify GitHub.',
-            ]
-          : [
-              'Open Connections in PTech and click Connect GitHub (uses the official GitHub App — never paste a token).',
-              'Choose “Only select repositories” and pick this project’s repository, then click Install & Authorize.',
-              'Return here — PTech detects the repo automatically and checks your project files.',
-            ];
-    steps.push({
-      id: 'github',
-      kind: 'github',
-      title: 'Connect your code on GitHub',
-      summary: 'Install the PTech GitHub App on just this repository — no personal tokens or passwords.',
-      required: true,
-      state: ghState,
-      detail: ghDetail,
-      visual: 'github',
-      steps: ghSteps,
-      deepLink: links.connections,
-      deepLinkLabel: 'Open GitHub Connections',
-      docsUrl: 'https://docs.github.com/en/apps/using-github-apps/installing-a-github-app-from-a-third-party',
-      quickQuestions: [
-        'My code is not on GitHub yet — what are my options?',
-        'Can I grant PTech access to only this single repo?',
-        'Check if my GitHub repo is ready now',
-      ],
-    });
+  if (caps.code) {
+    const diag = facts.githubDiag ?? null;
+    let reason: GitHubVerifyReason = diag?.reason ?? fallbackGitHubReason(project);
+    if (reason === 'connected' && diag && !diag.connected) reason = 'github_error';
+    if (diag?.connected) reason = 'connected';
+    else if (project.repo_error && reason !== 'repo_not_granted' && reason !== 'not_github_url') reason = 'github_error';
+    const copy = githubCopy(reason, diag, project, viewer, links.connections);
+    steps.push(
+      gateOnOwner({
+        id: 'github',
+        kind: 'github',
+        title: 'Connect your code on GitHub',
+        summary: 'Install the PTech GitHub App on just this repository — no personal tokens or passwords.',
+        required: true,
+        state: copy.state,
+        actor: copy.state === 'done' ? 'you' : reason === 'no_owner' ? 'ptech' : doerForOwnerCredentials,
+        blockedBy: reason === 'no_owner' ? 'owner' : null,
+        reasonCode: reason,
+        actions: canAct ? copy.actions : [],
+        detail: copy.detail,
+        visual: 'github',
+        steps: copy.steps,
+        deepLink: links.connections,
+        deepLinkLabel: 'Open GitHub Connections',
+        docsUrl: 'https://docs.github.com/en/apps/using-github-apps/installing-a-github-app-from-a-third-party',
+        quickQuestions: [
+          'My code is not on GitHub yet — what are my options?',
+          'Can I grant PTech access to only this single repo?',
+          'Check if my GitHub repo is ready now',
+        ],
+      }),
+    );
   }
 
-  // 4. Required & optional integrations from solutions catalog
+  // 4. Required & optional integrations from the solutions catalog
   for (const ref of integrationsFor(solutions)) {
     const entry = integrationById.get(ref.id);
     if (!entry) continue;
@@ -496,91 +760,175 @@ export async function buildProjectOnboarding(
     const check = checkById.get(ref.id);
     const stepId = `integration:${ref.id}`;
     const isSkipped = ref.optional && skipped.has(stepId);
-    const verifiedOk = Boolean(st.connected && check?.ok === 1);
-    const hasError = Boolean(check?.ok === 0 && check.detail);
-    const state: StepState = verifiedOk
-      ? 'done'
+    // A verification the worker dropped because the credentials changed no longer
+    // describes the stored values, so even an older `ok = 1` row cannot read as done.
+    const credentialsChanged = raced.has(ref.id) || check?.detail === 'credentials_changed';
+    const verifiedOk = Boolean(st.connected && check?.ok === 1) && !credentialsChanged;
+    const failed = !verifiedOk && (check?.ok === 0 || credentialsChanged);
+    const state: StepState = verifiedOk ? 'done' : isSkipped ? 'skipped' : failed ? 'error' : st.connected ? 'warning' : 'todo';
+    const reasonCode = verifiedOk
+      ? null
       : isSkipped
         ? 'skipped'
-        : hasError
-          ? 'error'
-          : st.connected
-            ? 'warning'
-            : 'todo';
+        : credentialsChanged
+          ? 'credentials_changed'
+          : failed
+            ? 'verify_failed'
+            : st.connected
+              ? 'unverified'
+              : 'missing_fields';
+    const failText = credentialsChanged
+      ? 'The credentials changed while PTech was checking them, so that check was not saved. Click Verify to check the current values.'
+      : check?.detail && check.detail !== 'verification_failed'
+        ? `Verification issue: ${check.detail}`
+        : `${entry.label} rejected the saved values. Check them against ${entry.vendor} and click Verify again.`;
     const meta = INTEGRATION_DEEP_LINKS[ref.id];
-    steps.push({
-      id: stepId,
-      kind: 'integration',
-      title: `Connect ${entry.label}`,
-      summary: entry.scope,
-      required: !ref.optional,
-      state,
-      detail: verifiedOk
-        ? `Connected and verified${check?.detail ? ` · ${check.detail}` : ''}.`
-        : hasError
-          ? `Verification issue: ${check?.detail}`
-          : st.connected
-            ? `Values saved — click Verify to confirm ${entry.label} accepts the key.`
-            : `Still needed: ${st.missing.join(', ')}.`,
-      visual: meta?.visual ?? 'generic-key',
-      steps: entry.steps,
-      deepLink: meta?.url ?? entry.docs,
-      deepLinkLabel: meta?.label ?? `Open ${entry.label}`,
-      docsUrl: entry.docs,
-      integrationId: entry.id,
-      missingFields: st.missing,
-      verifyError: hasError ? check?.detail ?? null : null,
-      verifiedAt: check?.ok === 1 ? check.checked_at : null,
-      canSkip: ref.optional,
-      quickQuestions: integrationQuickQuestions(entry),
-    });
+    const actions: OnboardingStepAction[] = [];
+    if (canAct && !verifiedOk) {
+      actions.push(act('enter_credentials', st.connected ? `Update ${entry.label} values` : `Add ${entry.label} values`, 'modal', stepId));
+      if (st.connected) actions.push(act('verify_integration', 'Verify now', 'action', ref.id));
+      actions.push(act('open_vendor', meta?.label ?? `Open ${entry.label}`, 'link', meta?.url ?? entry.docs));
+      if (ref.optional) actions.push(isSkipped ? act('unskip', 'Bring back', 'action', stepId) : act('skip', 'Skip for now', 'action', stepId));
+    } else if (canAct) {
+      actions.push(act('verify_integration', 'Verify again', 'action', ref.id));
+    }
+    steps.push(
+      gateOnOwner({
+        id: stepId,
+        kind: 'integration',
+        title: `Connect ${entry.label}`,
+        summary: entry.scope,
+        required: !ref.optional,
+        state,
+        actor: readOnly ? 'owner' : 'you',
+        reasonCode,
+        actions,
+        detail: verifiedOk
+          ? `Connected and verified${check?.detail && check.detail !== 'verified' ? ` · ${check.detail}` : ''}.`
+          : isSkipped
+            ? 'Skipped for now.'
+            : failed
+              ? failText
+              : st.connected
+                ? `Values saved — click Verify to confirm ${entry.label} accepts the key.`
+                : `Still needed: ${st.missing.join(', ')}.`,
+        visual: meta?.visual ?? 'generic-key',
+        steps: entry.steps,
+        deepLink: meta?.url ?? entry.docs,
+        deepLinkLabel: meta?.label ?? `Open ${entry.label}`,
+        docsUrl: entry.docs,
+        integrationId: entry.id,
+        missingFields: st.missing,
+        verifyError: failed ? (credentialsChanged ? 'credentials_changed' : check?.detail || 'verification_failed') : null,
+        verifiedAt: verifiedOk ? check?.checked_at ?? null : null,
+        canSkip: ref.optional && canAct,
+        quickQuestions: integrationQuickQuestions(entry),
+      }),
+    );
   }
 
-  // 5a. Hosting (for websites)
-  if (needsWebHosting) {
+  // 5a. Hosting (rule #4): required for web delivery.
+  if (caps.web) {
+    const target: DeployTarget | null = readDeployTarget(project.deploy_target);
     const readySite = sites.find((s) => s.state === 'ready');
-    const readySiteUrl = readySite
-      ? readySite.custom_domain
-        ? `https://${readySite.custom_domain}`
-        : readySite.cloudflare_production_url || (readySite.slug ? `https://${readySite.slug}.ptechsolutions.dev` : null)
-      : null;
-    const hostingDone = Boolean(deployTarget || readySite);
-    const hostingSkipped = skipped.has('hosting');
-    steps.push({
-      id: 'hosting',
-      kind: 'hosting',
-      title: 'Connect preview & live hosting',
-      summary: 'Adopt your existing Cloudflare Pages/Workers site via OAuth, or use PTech instant previews.',
-      required: false,
-      state: hostingDone ? 'done' : hostingSkipped ? 'skipped' : 'todo',
-      detail: deployTarget
-        ? `Adopted ${deployTarget.provider} (${deployTarget.name} · branch ${deployTarget.productionBranch}).`
-        : readySite
-          ? `Live preview active${readySiteUrl ? ` at ${readySiteUrl}` : ''}.`
-          : 'No hosting target linked yet — connect Cloudflare OAuth to adopt your existing site, or skip to use PTech previews.',
-      visual: 'cloudflare',
-      steps: [
-        'If your site already runs on Cloudflare, open Connections and click Connect Cloudflare (“Ptech Solutions” OAuth app).',
-        'PTech automatically detects the Cloudflare Pages project linked to your GitHub repo — nothing changes on your live site.',
-        'If you host elsewhere or want PTech previews only, click Skip for now.',
-      ],
-      deepLink: links.connections,
-      deepLinkLabel: 'Open Cloudflare Connections',
-      docsUrl: null,
-      canSkip: true,
-      quickQuestions: [
-        'I am not sure where my website is hosted — how do I check?',
-        'Will connecting Cloudflare touch my live website right away?',
-      ],
-    });
+    const readySiteUrl = readySite ? siteUrl(readySite) : null;
+    let state: StepState = 'todo';
+    let reasonCode: string | null = 'no_target';
+    let detail = 'No hosting target linked yet — connect Cloudflare to adopt your existing site, or let PTech host a preview.';
+    const reconnect = act('reconnect_cloudflare', 'Reconnect Cloudflare', 'link', links.connections);
+    let actions: OnboardingStepAction[] = [
+      act('connect_cloudflare', 'Connect Cloudflare', 'link', links.connections),
+      act('adopt_site', 'Choose the site to adopt', 'modal', 'deploy-target'),
+    ];
+
+    if (target) {
+      const where = `${target.kind === 'workers' ? 'Workers' : 'Pages'} project ${target.name} · branch ${target.productionBranch}`;
+      if (target.connectionId) {
+        const grants = facts.ownerCloudflare;
+        const grant = grants?.find((g) => g.id === target.connectionId) ?? null;
+        const account = grant?.accounts.find((a) => a.id === target.accountId) ?? null;
+        const accountText = `${account?.name ? `${account.name} · ` : ''}account ${target.accountId}`;
+        if (grants == null) {
+          // Nobody could read the owner's grants: either the project has no
+          // owner yet, or the caller did not gather them. Never claim the
+          // connection is gone when it was not checked.
+          state = ownerMissing ? 'todo' : 'warning';
+          reasonCode = ownerMissing ? 'no_owner' : 'grant_unverified';
+          detail = ownerMissing
+            ? `A site is recorded (${where}), but PTech is waiting for a project owner to check the Cloudflare connection.`
+            : `Could not read the owner’s Cloudflare connection for ${accountText}, so ${where} is unconfirmed. Reconnect Cloudflare to check it.`;
+          actions = [reconnect, act('adopt_site', 'Change site', 'modal', 'deploy-target')];
+        } else if (!grant || grant.revoked || grant.lapsed) {
+          state = 'error';
+          reasonCode = 'grant_lapsed';
+          detail = `The owner’s Cloudflare connection for ${accountText} has ${grant?.lapsed ? 'expired' : 'been removed'}. PTech cannot deploy ${where} until it is reconnected.`;
+          actions = [reconnect];
+        } else if (!account) {
+          state = 'error';
+          reasonCode = 'account_mismatch';
+          detail = `The owner’s Cloudflare connection no longer covers account ${target.accountId}. Reconnect Cloudflare and include that account, or adopt the site again.`;
+          actions = [reconnect, act('adopt_site', 'Adopt the site again', 'modal', 'deploy-target')];
+        } else {
+          state = 'done';
+          reasonCode = null;
+          detail = `Adopted Cloudflare ${where} in ${accountText}.`;
+          actions = [act('adopt_site', 'Change site', 'modal', 'deploy-target')];
+        }
+      } else {
+        state = 'done';
+        reasonCode = null;
+        detail = `Adopted ${target.provider} (${target.name} · branch ${target.productionBranch}).`;
+        actions = [act('adopt_site', 'Change site', 'modal', 'deploy-target')];
+      }
+    } else if (readySite) {
+      state = 'done';
+      reasonCode = null;
+      detail = `Live preview active${readySiteUrl ? ` at ${readySiteUrl}` : ''}.`;
+      actions = [act('adopt_site', 'Adopt an existing site instead', 'modal', 'deploy-target')];
+    }
+
+    steps.push(
+      gateOnOwner({
+        id: 'hosting',
+        kind: 'hosting',
+        title: 'Connect preview & live hosting',
+        summary: 'Adopt your existing Cloudflare Pages/Workers site via OAuth, or use PTech instant previews.',
+        required: true,
+        state,
+        actor: state === 'done' ? 'you' : doerForOwnerCredentials,
+        reasonCode,
+        actions: canAct ? actions : [],
+        detail,
+        visual: 'cloudflare',
+        steps:
+          reasonCode === 'grant_lapsed' || reasonCode === 'account_mismatch'
+            ? [
+                'Open Connections signed in as the project owner and click Connect Cloudflare (“Ptech Solutions” OAuth app).',
+                'Pick the Cloudflare account that holds the live site.',
+                'Return here — PTech re-checks the site automatically. Nothing changes on your live site.',
+              ]
+            : [
+                'If your site already runs on Cloudflare, open Connections and click Connect Cloudflare (“Ptech Solutions” OAuth app).',
+                'PTech automatically detects the Cloudflare Pages project linked to your GitHub repo — nothing changes on your live site.',
+                'If you host elsewhere, ask PTech to set up a preview site for you.',
+              ],
+        deepLink: links.connections,
+        deepLinkLabel: reasonCode === 'grant_lapsed' ? 'Reconnect Cloudflare' : 'Open Cloudflare Connections',
+        docsUrl: null,
+        canSkip: false,
+        quickQuestions: [
+          'I am not sure where my website is hosted — how do I check?',
+          'Will connecting Cloudflare touch my live website right away?',
+        ],
+      }),
+    );
   }
 
   // 5b. Automated cloud builds (for mobile / app-release projects)
-  if (hasMobile) {
+  if (caps.mobile) {
     const active = pipelines?.active ?? [];
     const xc = pipelines?.xcodeCloud;
     const gha = pipelines?.githubActions;
-    const eas = pipelines?.eas;
     const ciDone = Boolean(pipelines?.hasCloudBuilds);
     const ciSkipped = skipped.has('pipelines');
     const recommended = pipelines?.recommended ?? (solutions.includes('mobile-cross') ? 'eas' : solutions.includes('mobile-android') ? 'github-actions' : 'xcode-cloud');
@@ -614,42 +962,57 @@ export async function buildProjectOnboarding(
             ? `GitHub check note: ${gha.error}`
             : 'No automated cloud builds detected yet. Setting up Xcode Cloud or GitHub Actions makes TestFlight/store delivery effortless.';
 
-    steps.push({
-      id: 'pipelines',
-      kind: 'pipelines',
-      title: 'Enable automated cloud builds',
-      summary: recommended === 'xcode-cloud'
-        ? 'Ship TestFlight builds automatically with Xcode Cloud (25 free hrs/mo, auto-signing) or GitHub Actions.'
-        : 'Run automated cloud builds on every change so releases never wait on a local laptop.',
-      required: false,
-      state: ciDone ? 'done' : ciSkipped ? 'skipped' : xc?.linked ? 'warning' : 'todo',
-      detail,
-      visual,
-      steps: ciSteps,
-      deepLink: recommended === 'xcode-cloud' ? 'https://appstoreconnect.apple.com/apps' : null,
-      deepLinkLabel: recommended === 'xcode-cloud' ? 'Open App Store Connect → Xcode Cloud' : null,
-      docsUrl: recommended === 'xcode-cloud'
-        ? 'https://developer.apple.com/documentation/xcode/configuring-your-first-xcode-cloud-workflow'
-        : 'https://docs.github.com/en/actions',
-      canSkip: true,
-      quickQuestions: recommended === 'xcode-cloud'
-        ? [
-            'Should I use Xcode Cloud or GitHub Actions for this app?',
-            'Check my Xcode Cloud and GitHub Actions status now',
-            'Draft a GitHub Actions CI setup task for me',
-          ]
-        : [
-            'Help me choose the simplest CI build setup',
-            'Draft a GitHub Actions CI setup task for me',
-          ],
-    });
+    const state: StepState = ciDone ? 'done' : ciSkipped ? 'skipped' : xc?.linked ? 'warning' : 'todo';
+    const actions: OnboardingStepAction[] = [];
+    if (canAct && !ciDone) {
+      if (xc?.linked) actions.push(act('create_xcode_cloud_workflow', 'Create TestFlight workflow', 'action', 'xcode-cloud'));
+      actions.push(act('file_setup_task', recommended === 'eas' ? 'Set up Expo EAS' : 'Set up GitHub Actions', 'action', recommended));
+      actions.push(ciSkipped ? act('unskip', 'Bring back', 'action', 'pipelines') : act('skip', 'Skip for now', 'action', 'pipelines'));
+    }
+
+    steps.push(
+      gateOnOwner({
+        id: 'pipelines',
+        kind: 'pipelines',
+        title: 'Enable automated cloud builds',
+        summary: recommended === 'xcode-cloud'
+          ? 'Ship TestFlight builds automatically with Xcode Cloud (25 free hrs/mo, auto-signing) or GitHub Actions.'
+          : 'Run automated cloud builds on every change so releases never wait on a local laptop.',
+        required: false,
+        state,
+        actor: readOnly ? 'owner' : 'you',
+        reasonCode: ciDone ? null : ciSkipped ? 'skipped' : xc?.linked ? 'xcode_cloud_no_workflow' : gha?.error ? 'github_actions_error' : 'no_cloud_builds',
+        actions,
+        detail,
+        visual,
+        steps: ciSteps,
+        deepLink: recommended === 'xcode-cloud' ? 'https://appstoreconnect.apple.com/apps' : null,
+        deepLinkLabel: recommended === 'xcode-cloud' ? 'Open App Store Connect → Xcode Cloud' : null,
+        docsUrl: recommended === 'xcode-cloud'
+          ? 'https://developer.apple.com/documentation/xcode/configuring-your-first-xcode-cloud-workflow'
+          : 'https://docs.github.com/en/actions',
+        canSkip: canAct,
+        quickQuestions: recommended === 'xcode-cloud'
+          ? [
+              'Should I use Xcode Cloud or GitHub Actions for this app?',
+              'Check my Xcode Cloud and GitHub Actions status now',
+              'Draft a GitHub Actions CI setup task for me',
+            ]
+          : [
+              'Help me choose the simplest CI build setup',
+              'Draft a GitHub Actions CI setup task for me',
+            ],
+      }),
+    );
   }
 
-  // 6. Ready / First work
+  // 6. Ready / first work
   const requiredSteps = steps.filter((s) => s.required);
   const requiredDone = requiredSteps.filter((s) => s.state === 'done').length;
-  const allRequiredDone = requiredSteps.length > 0 && requiredDone === requiredSteps.length;
-  const hasWork = (ticketsCountRow?.n ?? 0) > 0;
+  const anyBlocked = steps.some((s) => s.state === 'blocked');
+  const ready = requiredSteps.length > 0 && requiredDone === requiredSteps.length && !anyBlocked;
+  const hasWork = (facts.ticketCount ?? 0) > 0;
+  const remaining = requiredSteps.length - requiredDone;
 
   steps.push({
     id: 'ready',
@@ -657,12 +1020,18 @@ export async function buildProjectOnboarding(
     title: 'Ready for your first change',
     summary: 'Everything is wired up. Send a plain-English request and review the preview or TestFlight build before anything goes live.',
     required: false,
-    state: allRequiredDone && hasWork ? 'done' : allRequiredDone ? 'active' : 'todo',
-    detail: allRequiredDone
+    state: ready ? (hasWork ? 'done' : 'active') : anyBlocked && remaining === 0 ? 'blocked' : 'todo',
+    actor: readOnly ? 'owner' : 'you',
+    blockedBy: anyBlocked && remaining === 0 ? 'owner' : null,
+    reasonCode: ready ? null : anyBlocked && remaining === 0 ? 'no_owner' : 'required_steps_left',
+    actions: canAct && ready ? [act('new_request', 'Send your first request', 'modal', 'new-request')] : [],
+    detail: ready
       ? hasWork
         ? `${project.name} is fully onboarded with active work.`
         : `${project.name} is ready — send your first request whenever you like.`
-      : `Finish the ${requiredSteps.length - requiredDone} required step${requiredSteps.length - requiredDone === 1 ? '' : 's'} above first.`,
+      : remaining > 0
+        ? `Finish the ${remaining} required step${remaining === 1 ? '' : 's'} above first.`
+        : 'Waiting for PTech to assign an owner.',
     visual: 'ready',
     steps: [
       'Describe any change in plain English — no technical jargon needed.',
@@ -677,37 +1046,232 @@ export async function buildProjectOnboarding(
     ],
   });
 
-  // Compute first incomplete step (required first, then optional before 'ready', then 'ready')
-  const firstIncompleteRequired = steps.find((s) => s.required && s.state !== 'done');
-  const firstIncompleteOptional = steps.find((s) => !s.required && s.id !== 'ready' && s.state !== 'done' && s.state !== 'skipped');
-  const nextStepId = firstIncompleteRequired?.id ?? firstIncompleteOptional?.id ?? 'ready';
+  // First step to look at: an open required step, then an open optional one,
+  // then whatever is blocked (so the viewer sees why), then `ready`.
+  const open = (s: OnboardingStep) => s.state !== 'done' && s.state !== 'skipped' && s.state !== 'blocked';
+  const nextStepId =
+    steps.find((s) => s.required && open(s))?.id ??
+    steps.find((s) => !s.required && s.id !== 'ready' && open(s))?.id ??
+    steps.find((s) => s.state === 'blocked' && s.id !== 'ready')?.id ??
+    'ready';
 
-  const persistedCurrent = stateRow?.current_step && steps.some((s) => s.id === stateRow.current_step)
-    ? stateRow.current_step
-    : null;
-  const activeStepId = persistedCurrent ?? nextStepId;
+  const countable = steps.filter((s) => s.id !== 'ready');
+  const done = countable.filter((s) => s.state === 'done').length;
+  const skippedCount = countable.filter((s) => s.state === 'skipped').length;
+  const denominator = countable.length - skippedCount;
+  const percent = denominator > 0 ? Math.min(100, Math.round((done / denominator) * 100)) : 0;
 
-  const countableSteps = steps.filter((s) => s.id !== 'ready');
-  const doneCount = countableSteps.filter((s) => s.state === 'done' || s.state === 'skipped').length;
-  const totalCount = countableSteps.length || 1;
-  const percent = Math.round((doneCount / totalCount) * 100);
+  return {
+    viewer,
+    readOnly,
+    solutions,
+    steps,
+    nextStepId,
+    progress: {
+      done,
+      skipped: skippedCount,
+      total: countable.length,
+      requiredDone,
+      requiredTotal: requiredSteps.length,
+      percent,
+      ready,
+    },
+    ready,
+    intakeState: facts.intakeState ?? 'idle',
+  };
+}
 
-  let completedAt = stateRow?.completed_at ?? null;
-  if (allRequiredDone && !completedAt) {
-    completedAt = now();
+/* ——————————————————————— Reading the facts ——————————————————————— */
+
+interface GatheredFacts {
+  facts: OnboardingFacts;
+  project: OnboardingProjectFacts;
+  projectState: ProjectStateRow | null;
+  links: ReturnType<typeof portalLinks>;
+}
+
+async function readOwnerCloudflare(env: Env, ownerId: string): Promise<OwnerCloudflareGrant[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT id, kind, accounts, expires_at, refresh_enc IS NOT NULL AS renewable, revoked_at
+       FROM cloudflare_connections WHERE user_id = ?`,
+  )
+    .bind(ownerId)
+    .all<{ id: number; kind: string | null; accounts: string | null; expires_at: number | null; renewable: number; revoked_at: number | null }>();
+  const t = now();
+  return (results ?? []).map((r) => {
+    let accounts: { id: string; name?: string | null }[] = [];
     try {
-      await env.DB.prepare(
-        `INSERT INTO project_onboarding_state (project_id, current_step, dismissed, skipped_steps, completed_at, updated_at)
-         VALUES (?, ?, 0, '[]', ?, ?)
-         ON CONFLICT(project_id) DO UPDATE SET completed_at = COALESCE(project_onboarding_state.completed_at, excluded.completed_at), updated_at = excluded.updated_at`,
-      )
-        .bind(projectId, activeStepId, completedAt, completedAt)
-        .run();
+      const parsed = JSON.parse(r.accounts || '[]');
+      if (Array.isArray(parsed)) accounts = parsed.filter((a) => a && typeof a.id === 'string');
     } catch {
-      // Non-fatal in read-only or mocked DB tests.
+      accounts = [];
     }
-  }
+    return {
+      id: Number(r.id),
+      accounts,
+      revoked: r.revoked_at !== null && r.revoked_at !== undefined,
+      // Same rule as GET /portal/cloudflare: a token does not expire; an OAuth grant without a refresh token dies at expires_at.
+      lapsed: r.kind !== 'token' && !r.renewable && r.expires_at !== null && r.expires_at < t,
+    };
+  });
+}
 
+async function readIntakeState(env: Env, projectId: string, ownerId: string | null): Promise<IntakeState> {
+  const row = await env.DB.prepare(
+    `SELECT status, intake_lock_at FROM tickets
+      WHERE kind = 'intake' AND (project_id = ? OR (? IS NOT NULL AND user_id = ?))
+      ORDER BY id DESC LIMIT 1`,
+  )
+    .bind(projectId, ownerId, ownerId)
+    .first<{ status: string; intake_lock_at: number | null }>();
+  if (!row || !row.status) return 'idle';
+  if (row.status === 'declined') return 'failed';
+  if (row.status === 'review' || row.status === 'done') return 'done';
+  return 'working';
+}
+
+async function gatherFacts(
+  env: Env,
+  projectId: string,
+  deps: OnboardingDeps,
+  options: { probeGitHub: boolean; persistGitHub: boolean },
+): Promise<GatheredFacts | null> {
+  const project = await env.DB.prepare(
+    `SELECT id, name, slug, kind, repo, repo_error, solutions, owner_user_id, github_installation_id, deploy_target
+       FROM projects WHERE id = ?`,
+  )
+    .bind(projectId)
+    .first<OnboardingProjectFacts>();
+  if (!project) return null;
+
+  const solutions = parseSolutions(project.solutions);
+  const caps = capabilitiesFor(solutions);
+
+  // GitHub reconcile is owned by ghapp.ts: when a repo is recorded without a
+  // linked installation it resolves an eligible owner/agency install once.
+  const githubDiag = caps.code
+    ? await verifyProjectGitHub(env, projectId, {
+        probeApi: options.probeGitHub && Boolean(project.repo && !project.github_installation_id),
+        persist: options.persistGitHub,
+        fetchImpl: deps.fetchImpl,
+        getGitHubToken: deps.getGitHubToken,
+      })
+    : null;
+  const effectiveInstallationId = githubDiag?.installationId ?? project.github_installation_id;
+  const target = caps.web ? readDeployTarget(project.deploy_target) : null;
+
+  const [secretsRes, checksRes, sitesRes, ticketsCountRow, projectState, pipelines, ownerCloudflare, intakeState] = await Promise.all([
+    env.DB.prepare('SELECT name FROM project_secrets WHERE project_id = ?').bind(projectId).all<{ name: string }>(),
+    env.DB.prepare('SELECT integration, ok, detail, checked_at FROM project_integration_checks WHERE project_id = ?')
+      .bind(projectId)
+      .all<OnboardingCheckFacts>(),
+    env.DB.prepare('SELECT id, name, slug, state, host, custom_domain, cloudflare_production_url FROM sites WHERE project_id = ?')
+      .bind(projectId)
+      .all<OnboardingSiteFacts>(),
+    env.DB.prepare(`SELECT count(*) AS n FROM tickets WHERE project_id = ? AND kind != 'intake'`).bind(projectId).first<{ n: number }>(),
+    env.DB.prepare('SELECT project_id, current_step, dismissed, skipped_steps, completed_at, updated_at FROM project_onboarding_state WHERE project_id = ?')
+      .bind(projectId)
+      .first<ProjectStateRow>(),
+    caps.mobile || (project.repo && effectiveInstallationId)
+      ? inspectProjectPipelines(env, projectId, { fetchImpl: deps.fetchImpl, getGitHubToken: deps.getGitHubToken })
+      : Promise.resolve(null),
+    target?.connectionId && project.owner_user_id ? readOwnerCloudflare(env, project.owner_user_id) : Promise.resolve(null),
+    readIntakeState(env, projectId, project.owner_user_id),
+  ]);
+
+  const links = portalLinks(env);
+  return {
+    project,
+    projectState: projectState ?? null,
+    links,
+    facts: {
+      project,
+      githubDiag,
+      secretNames: (secretsRes.results ?? []).map((r) => r.name),
+      checks: checksRes.results ?? [],
+      sites: sitesRes.results ?? [],
+      pipelines,
+      ticketCount: ticketsCountRow?.n ?? 0,
+      skippedSteps: parseJsonArray(projectState?.skipped_steps),
+      ownerCloudflare,
+      intakeState,
+      links: { connections: links.connections, project: links.project(project.id) },
+    },
+  };
+}
+
+/** `client` with a user id becomes owner, trusted_dev or member. */
+async function resolveViewer(
+  env: Env,
+  project: OnboardingProjectFacts,
+  viewer: OnboardingViewer,
+  userId: string | null | undefined,
+): Promise<OnboardingViewer> {
+  if (viewer !== 'client' || !userId) return viewer;
+  if (project.owner_user_id === userId) return 'owner';
+  try {
+    const row = await env.DB.prepare(
+      `SELECT member_type FROM project_memberships WHERE project_id = ? AND user_id = ?`,
+    )
+      .bind(project.id, userId)
+      .first<{ member_type: string | null }>();
+    if (row?.member_type === 'trusted_developer') return 'trusted_dev';
+  } catch (err) {
+    if (!isMissingTable(err, 'project_memberships')) throw err;
+  }
+  return 'member';
+}
+
+async function readView(env: Env, projectId: string, userId: string): Promise<ViewRow | null | undefined> {
+  try {
+    return await env.DB.prepare('SELECT current_step, dismissed, updated_at FROM onboarding_view WHERE project_id = ? AND user_id = ?')
+      .bind(projectId, userId)
+      .first<ViewRow>();
+  } catch (err) {
+    // A database without migration 0062 falls back to the project row.
+    if (isMissingTable(err, 'onboarding_view')) return undefined;
+    throw err;
+  }
+}
+
+/**
+ * The guide snapshot for one viewer. Read-only for onboarding state: it never
+ * writes `project_onboarding_state` or `onboarding_view`. (GitHub link repair
+ * inside `verifyProjectGitHub` is ghapp.ts's own write.)
+ *
+ * @param options.userId — whose view state (`current_step`, `dismissed`) to read.
+ */
+export async function buildProjectOnboarding(
+  env: Env,
+  projectId: string,
+  viewerRole: OnboardingViewer,
+  deps: OnboardingDeps = {},
+  options: { userId?: string | null } = {},
+): Promise<OnboardingSnapshot | null> {
+  const gathered = await gatherFacts(env, projectId, deps, { probeGitHub: true, persistGitHub: true });
+  if (!gathered) return null;
+  const { project, projectState, links, facts } = gathered;
+
+  const viewer = await resolveViewer(env, project, viewerRole, options.userId);
+  const derived = deriveOnboarding(facts, viewer);
+  const { steps } = derived;
+
+  const view = options.userId ? await readView(env, projectId, options.userId) : undefined;
+  const viewState = view === undefined
+    ? { current_step: projectState?.current_step ?? null, dismissed: projectState?.dismissed ?? 0, updated_at: projectState?.updated_at ?? null }
+    : { current_step: view?.current_step ?? null, dismissed: view?.dismissed ?? 0, updated_at: view?.updated_at ?? projectState?.updated_at ?? null };
+
+  const stepIds = new Set(steps.map((s) => s.id));
+  const persistedCurrent = viewState.current_step && stepIds.has(viewState.current_step) ? viewState.current_step : null;
+  const notice = viewState.current_step && !persistedCurrent ? 'step_removed' : null;
+  const activeStepId = persistedCurrent ?? derived.nextStepId;
+
+  const messagesRes = await env.DB.prepare(
+    `SELECT id, role, actor_role, author_name, body, actions_json, suggested_step, created_at
+       FROM project_onboarding_messages WHERE project_id = ? ORDER BY id DESC LIMIT ?`,
+  )
+    .bind(projectId, MAX_HISTORY)
+    .all<MessageRow>();
   const messages: OnboardingMessage[] = (messagesRes.results ?? [])
     .reverse()
     .map((row) => ({
@@ -725,64 +1289,155 @@ export async function buildProjectOnboarding(
     projectId: project.id,
     projectName: project.name,
     projectSlug: project.slug,
-    solutions,
-    progress: {
-      done: doneCount,
-      total: totalCount,
-      requiredDone,
-      requiredTotal: requiredSteps.length,
-      percent,
-      ready: allRequiredDone,
-    },
+    solutions: derived.solutions,
+    viewer: derived.viewer,
+    readOnly: derived.readOnly,
+    progress: derived.progress,
     steps,
-    nextStepId,
+    nextStepId: derived.nextStepId,
     activeStepId,
+    notice,
+    intakeState: derived.intakeState,
     state: {
       currentStep: persistedCurrent,
-      dismissed: Boolean(stateRow?.dismissed),
-      skippedSteps: [...skipped],
-      completedAt,
-      updatedAt: stateRow?.updated_at ?? null,
+      dismissed: Boolean(viewState.dismissed),
+      skippedSteps: steps.filter((s) => s.state === 'skipped').map((s) => s.id),
+      completedAt: projectState?.completed_at ?? null,
+      updatedAt: viewState.updated_at,
     },
     messages,
-    pipelines,
-    github: githubDiag,
+    pipelines: facts.pipelines ?? null,
+    github: facts.githubDiag ?? null,
     links: {
       connections: links.connections,
       project: links.project(project.id),
-      onboarding: onboardingLink,
+      onboarding: `${links.project(project.id)}?onboarding=1`,
       githubConnect: links.connections,
       cloudflareConnect: links.connections,
     },
   };
 }
 
+/* ——————————————————————— Writes ——————————————————————— */
+
+/**
+ * Call after any write that changes onboarding facts (solutions, deploy
+ * target, integration verify, repo, secrets, owner). Stamps `completed_at`
+ * when the project is ready, and clears it when a required step regressed.
+ * Each branch is one conditional statement, so concurrent callers agree.
+ */
+export async function afterProjectFactsChanged(
+  env: Env,
+  projectId: string,
+  deps: OnboardingDeps = {},
+): Promise<{ ready: boolean; completedAt: number | null; changed: boolean } | null> {
+  const gathered = await gatherFacts(env, projectId, deps, { probeGitHub: false, persistGitHub: false });
+  if (!gathered) return null;
+  const derived = deriveOnboarding(gathered.facts, 'admin');
+  const t = now();
+  if (derived.ready) {
+    const res = await env.DB.prepare(
+      `INSERT INTO project_onboarding_state (project_id, current_step, dismissed, skipped_steps, completed_at, updated_at)
+       VALUES (?, ?, 0, '[]', ?, ?)
+       ON CONFLICT(project_id) DO UPDATE SET completed_at = excluded.completed_at, updated_at = excluded.updated_at
+       WHERE project_onboarding_state.completed_at IS NULL`,
+    )
+      .bind(projectId, null, t, t)
+      .run();
+    const changed = Number(res?.meta?.changes ?? 0) > 0;
+    return { ready: true, completedAt: changed ? t : gathered.projectState?.completed_at ?? t, changed };
+  }
+  const res = await env.DB.prepare(
+    `UPDATE project_onboarding_state SET completed_at = NULL, updated_at = ? WHERE project_id = ? AND completed_at IS NOT NULL`,
+  )
+    .bind(t, projectId)
+    .run();
+  return { ready: false, completedAt: null, changed: Number(res?.meta?.changes ?? 0) > 0 };
+}
+
+/**
+ * Call when a project's solutions change: drops skips for steps the new
+ * solutions do not have. A person's open step that left the graph shows as
+ * `notice: 'step_removed'` on their next snapshot.
+ */
+export async function pruneOnboardingStateForSolutions(
+  env: Env,
+  projectId: string,
+  nextSolutions: readonly string[],
+): Promise<{ skippedSteps: string[]; removed: string[] }> {
+  const row = await env.DB.prepare('SELECT skipped_steps FROM project_onboarding_state WHERE project_id = ?')
+    .bind(projectId)
+    .first<{ skipped_steps: string | null }>();
+  const current = parseJsonArray(row?.skipped_steps);
+  const kept = pruneSkippedSteps(current, nextSolutions);
+  const removed = current.filter((id) => !kept.includes(id));
+  if (row && removed.length) {
+    await env.DB.prepare('UPDATE project_onboarding_state SET skipped_steps = ?, updated_at = ? WHERE project_id = ?')
+      .bind(JSON.stringify(kept), now(), projectId)
+      .run();
+  }
+  return { skippedSteps: kept, removed };
+}
+
+export interface OnboardingStatePatch {
+  currentStep?: string | null;
+  dismissed?: boolean;
+  skipStep?: string;
+  unskipStep?: string;
+  skippedSteps?: string[];
+  resetChat?: boolean;
+}
+
+/**
+ * Writes guide state. With `options.userId`, `currentStep` and `dismissed`
+ * go to that person's `onboarding_view` row; skips are project truth and go
+ * to `project_onboarding_state`. Without a user id everything goes to the
+ * project row (v1 callers).
+ */
 export async function updateOnboardingState(
   env: Env,
   projectId: string,
-  patch: {
-    currentStep?: string | null;
-    dismissed?: boolean;
-    skipStep?: string;
-    unskipStep?: string;
-    skippedSteps?: string[];
-    resetChat?: boolean;
-  },
+  patch: OnboardingStatePatch,
+  options: { userId?: string | null } = {},
 ): Promise<void> {
-  await ensureOnboardingTables(env);
   const existing = await env.DB.prepare(
     'SELECT current_step, dismissed, skipped_steps, completed_at FROM project_onboarding_state WHERE project_id = ?',
   )
     .bind(projectId)
-    .first<StateRow>();
+    .first<ProjectStateRow>();
 
   const skipped = new Set(Array.isArray(patch.skippedSteps) ? patch.skippedSteps.filter((x) => typeof x === 'string') : parseJsonArray(existing?.skipped_steps));
   if (typeof patch.skipStep === 'string' && patch.skipStep.trim()) skipped.add(patch.skipStep.trim());
   if (typeof patch.unskipStep === 'string' && patch.unskipStep.trim()) skipped.delete(patch.unskipStep.trim());
-
-  const currentStep = patch.currentStep !== undefined ? (patch.currentStep ? String(patch.currentStep).slice(0, 80) : null) : (existing?.current_step ?? null);
-  const dismissed = patch.dismissed !== undefined ? (patch.dismissed ? 1 : 0) : (existing?.dismissed ?? 0);
+  const cleanStep = (v: string | null | undefined) => (v ? String(v).slice(0, 80) : null);
   const t = now();
+
+  let wroteView = false;
+  if (options.userId && (patch.currentStep !== undefined || patch.dismissed !== undefined)) {
+    try {
+      const view = await env.DB.prepare('SELECT current_step, dismissed, updated_at FROM onboarding_view WHERE project_id = ? AND user_id = ?')
+        .bind(projectId, options.userId)
+        .first<ViewRow>();
+      const currentStep = patch.currentStep !== undefined ? cleanStep(patch.currentStep) : (view?.current_step ?? null);
+      const dismissed = patch.dismissed !== undefined ? (patch.dismissed ? 1 : 0) : (view?.dismissed ?? 0);
+      await env.DB.prepare(
+        `INSERT INTO onboarding_view (project_id, user_id, current_step, dismissed, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(project_id, user_id) DO UPDATE SET
+           current_step = excluded.current_step,
+           dismissed = excluded.dismissed,
+           updated_at = excluded.updated_at`,
+      )
+        .bind(projectId, options.userId, currentStep, dismissed, t)
+        .run();
+      wroteView = true;
+    } catch (err) {
+      if (!isMissingTable(err, 'onboarding_view')) throw err;
+    }
+  }
+
+  const currentStep = !wroteView && patch.currentStep !== undefined ? cleanStep(patch.currentStep) : (existing?.current_step ?? null);
+  const dismissed = !wroteView && patch.dismissed !== undefined ? (patch.dismissed ? 1 : 0) : (existing?.dismissed ?? 0);
 
   await env.DB.prepare(
     `INSERT INTO project_onboarding_state (project_id, current_step, dismissed, skipped_steps, completed_at, updated_at)
@@ -800,6 +1455,7 @@ export async function updateOnboardingState(
     await env.DB.prepare('DELETE FROM project_onboarding_messages WHERE project_id = ?').bind(projectId).run();
   }
 }
+
 
 /* ——————————————————————— Dedicated Onboarding Agent ——————————————————————— */
 

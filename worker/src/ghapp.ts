@@ -9,6 +9,16 @@
 import { now, type Env } from './shared.ts';
 
 export const GH_API = 'https://api.github.com';
+
+/**
+ * Where the GitHub REST calls go. A local end-to-end harness points
+ * `env.GH_API_BASE` (or `GITHUB_API_BASE`) at its fake; everything else gets
+ * `GH_API`. Trailing slashes are dropped so a base never yields `//repos`.
+ */
+export function githubApiBase(env: Env): string {
+  return (env.GH_API_BASE || env.GITHUB_API_BASE || GH_API).replace(/\/+$/, '');
+}
+
 export const APP_SLUG = 'malipetek-dev';
 const TOKEN_MARGIN_SECONDS = 120; // treat a token as dead this early
 
@@ -59,7 +69,7 @@ export async function installationToken(
   repositories?: string[],
   extra?: Record<string, string>,
 ) {
-  const res = await fetch(`${GH_API}/app/installations/${installationId}/access_tokens`, {
+  const res = await fetch(`${githubApiBase(env)}/app/installations/${installationId}/access_tokens`, {
     method: 'POST',
     headers: ghHeaders(await appJwt(env)),
     body: JSON.stringify({
@@ -391,7 +401,7 @@ export async function verifyProjectGitHub(
         continue;
       }
       try {
-        const res = await fetchFn(`${GH_API}/repos/${parts.owner}/${parts.name}`, {
+        const res = await fetchFn(`${githubApiBase(env)}/repos/${parts.owner}/${parts.name}`, {
           headers: ghHeaders(token),
           signal: AbortSignal.timeout(10_000),
         });
@@ -601,7 +611,7 @@ export async function ensureRepo(env: Env, projectId: string): Promise<'exists' 
   // The lookup only needs contents; asking for administration here would fail
   // the token for an app that was never granted it, and break ordinary runs.
   const { token } = await installationToken(env, project.github_installation_id);
-  const known = await fetch(`${GH_API}/repos/${parts.owner}/${parts.name}`, {
+  const known = await fetch(`${githubApiBase(env)}/repos/${parts.owner}/${parts.name}`, {
     headers: ghHeaders(token),
     signal: AbortSignal.timeout(10_000),
   });
@@ -618,8 +628,8 @@ export async function ensureRepo(env: Env, projectId: string): Promise<'exists' 
     .bind(project.github_installation_id)
     .first<{ account_type: string }>();
   const where = installation?.account_type === 'Organization'
-    ? `${GH_API}/orgs/${parts.owner}/repos`
-    : `${GH_API}/user/repos`;
+    ? `${githubApiBase(env)}/orgs/${parts.owner}/repos`
+    : `${githubApiBase(env)}/user/repos`;
   const created = await fetch(where, {
     method: 'POST',
     headers: ghHeaders(admin),

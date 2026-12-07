@@ -128,6 +128,17 @@ export interface Env {
   /** Var, tests only: where the Cloudflare OAuth and API calls go. */
   CLOUDFLARE_OAUTH_BASE?: string;
   CLOUDFLARE_API_BASE?: string;
+  /**
+   * Var, tests only: the same override under the shorter name. `CF_API_BASE`
+   * wins over `CLOUDFLARE_API_BASE`; both default to the real API.
+   */
+  CF_API_BASE?: string;
+  /**
+   * Vars, tests only: where the GitHub REST calls go. `GH_API_BASE` wins over
+   * `GITHUB_API_BASE`; both default to `GH_API` (src/ghapp.ts).
+   */
+  GH_API_BASE?: string;
+  GITHUB_API_BASE?: string;
   /** Var, local dev only. "1" returns the magic link in the /auth/request response. */
   DEV_RETURN_LINK?: string;
   /** Secret. DeepSeek API key: the ticket translation bridge (src/translate.ts). */
