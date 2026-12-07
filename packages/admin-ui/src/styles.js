@@ -581,7 +581,8 @@ button.aw-file:hover { background: var(--aw-hover); }
 .aw-modal__head p { margin: 4px 0 0; color: var(--aw-ink-2); font-size: var(--aw-type-sm); }
 .aw-modal__body { padding: var(--aw-space-2) var(--aw-space-4) var(--aw-space-3); overflow-y: auto; }
 .aw-modal__foot { display: flex; align-items: center; justify-content: flex-end; gap: var(--aw-space-2); padding: var(--aw-space-3) var(--aw-space-4); border-top: 1px solid var(--aw-hairline); flex-wrap: wrap; }
-.aw-modal__foot .aw-predict { margin: 0 auto 0 0; }
+/* The hint fills the left of the footer; on a narrow modal it takes its own line and the buttons stay together below it. */
+.aw-modal__foot > :is(.aw-predict, .aw-muted) { margin: 0 auto 0 0; flex: 1 1 300px; min-width: 0; }
 .aw-palette { width: min(620px, 100%); background: var(--aw-surface-raised); border-radius: 10px; box-shadow: var(--aw-shadow-float); overflow: hidden; animation: aw-rise var(--aw-dur) var(--aw-ease); }
 .aw-palette input { width: 100%; background: none; }
 .aw-palette input:not(#aw-override) { border: 0; border-bottom: 1px solid var(--aw-hairline); border-radius: 0; padding: 14px 16px; font-size: var(--aw-type-lg); outline: none; }

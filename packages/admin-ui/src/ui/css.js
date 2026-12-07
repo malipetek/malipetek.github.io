@@ -230,7 +230,9 @@ const PRIMITIVES_CSS = `
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3'/%3E%3C/svg%3E");
 }
 @media (max-width: 600px) {
-  .ui-filterbar > select, .ui-filterbar > .aw-search { flex: 1 1 140px; }
+  .ui-filterbar > select { flex: 1 1 140px; }
+  /* The search gets its own line so its placeholder is never clipped; the filters wrap below it. */
+  .ui-filterbar > .aw-search { flex: 1 1 100%; width: auto; }
 }
 
 /* —— forms and SaveBar —— */
