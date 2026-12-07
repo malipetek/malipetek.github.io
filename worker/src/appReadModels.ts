@@ -596,6 +596,8 @@ export interface ProjectRow {
   protected_areas?: string | null;
   monthly_budget_cents?: number | null;
   owner_user_id: string | null;
+  owner_name?: string | null;
+  owner_email?: string | null;
   slack_channel_id?: string | null;
   watchmen_config?: string | null;
   digest_enabled?: number | null;
@@ -692,6 +694,9 @@ export interface ProjectView {
   sites: SiteView[];
   projectRole: ProjectRole;
   isOwner: boolean;
+  ownerUserId: string | null;
+  ownerName: string | null;
+  ownerEmail: string | null;
   factoryEnabled: boolean;
   product: { id: string; name: string | null; isDefault: boolean; factoryEnabled: boolean } | null;
   houseRules: string[];
@@ -759,6 +764,9 @@ export function toProjectView(row: ProjectRow, extras: ProjectViewExtras): Proje
     sites,
     projectRole: extras.role,
     isOwner: extras.isOwner,
+    ownerUserId: row.owner_user_id ?? null,
+    ownerName: row.owner_name ?? null,
+    ownerEmail: extras.clientSafe ? null : (row.owner_email ?? null),
     // Factory mode is a property of the project's product, never of the viewer.
     factoryEnabled: Boolean(row.product_factory_enabled) && !reporter,
     product: row.product_id
@@ -1394,6 +1402,7 @@ const PROJECT_COLUMNS = `p.id, p.slug, p.name, p.kind, p.brief, p.repo, p.repo_k
   p.github_installation_id, p.created_by, p.created_at, p.solutions, p.deploy_target,
   p.house_rules, p.protected_areas, p.monthly_budget_cents, p.owner_user_id, p.slack_channel_id,
   p.watchmen_config, p.digest_enabled, p.last_digest_week, p.product_id,
+  uo.name AS owner_name, uo.email AS owner_email,
   up.project_role, pr.name AS product_name, pr.is_default AS product_is_default,
   pr.factory_enabled AS product_factory_enabled`;
 
@@ -1402,6 +1411,7 @@ async function loadProjects(env: Env, caller: AppCaller): Promise<ProjectRow[]> 
   const { results } = await env.DB.prepare(
     `SELECT ${PROJECT_COLUMNS}
        FROM projects p
+       LEFT JOIN users uo ON uo.id = p.owner_user_id
        LEFT JOIN products pr ON pr.id = p.product_id
        LEFT JOIN user_projects up ON up.project_id = p.id AND up.user_id = ?
       WHERE ${scope.sql}
@@ -1417,6 +1427,7 @@ async function projectRow(env: Env, caller: AppCaller, projectId: string): Promi
   return env.DB.prepare(
     `SELECT ${PROJECT_COLUMNS}
        FROM projects p
+       LEFT JOIN users uo ON uo.id = p.owner_user_id
        LEFT JOIN products pr ON pr.id = p.product_id
        LEFT JOIN user_projects up ON up.project_id = p.id AND up.user_id = ?
       WHERE p.id = ? AND ${scope.sql}`,
