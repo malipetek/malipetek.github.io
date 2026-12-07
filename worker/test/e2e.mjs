@@ -143,6 +143,20 @@ function startFakeCloudflare() {
        * DeepSeek, for the translation bridge: "TR:" text is Turkish, the rest
        * English; a translation is the text tagged with its target locale.
        */
+      // Independent run review: a small valid verdict, so no check depends on
+      // the real OpenRouter key that local development may have in .dev.vars.
+      if (req.method === 'POST' && req.url === '/review/chat/completions') {
+        if (req.headers.authorization !== 'Bearer e2e-review') return json(401, {});
+        return json(200, {
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({ verdict: 'pass', headline: 'The change answers the request.', points: [] }),
+              },
+            },
+          ],
+        });
+      }
       if (req.method === 'POST' && req.url === '/deepseek/chat/completions') {
         if (req.headers.authorization !== 'Bearer e2e-deepseek') return json(401, {});
         const ask = JSON.parse(body);
@@ -248,13 +262,33 @@ function sql(query) {
   throw new Error(`sql failed after retries: ${String(last?.stderr ?? last).slice(-500)}`);
 }
 
+/*
+ * The production Worker disables the legacy shared runner token. The suite
+ * mints real per-node credentials in its throwaway D1, the same shape the
+ * admin token endpoint writes; run tokens still come from each claim.
+ */
+const NODE_TOKENS = new Map();
+function nodeToken(nodeId) {
+  const normalized = String(nodeId).trim().toLowerCase();
+  if (!NODE_TOKENS.has(normalized)) {
+    const token = `ntk_e2e_${randomBytes(18).toString('hex')}`;
+    const hash = createHash('sha256').update(token).digest('hex');
+    const id = `nt_${randomUUID()}`;
+    const t = Math.floor(Date.now() / 1000);
+    sql(`INSERT INTO node_tokens (id, node_id, token_hash, allowed_project_ids, scopes, created_at) VALUES ('${id}', '${normalized}', '${hash}', NULL, '["node"]', ${t});`);
+    NODE_TOKENS.set(normalized, token);
+  }
+  return NODE_TOKENS.get(normalized);
+}
+const opsToken = () => nodeToken('e2e-ops');
+
 const node = (id, slugs, { running = [], slots = 1, executors = ['claude'] } = {}) =>
   call('/node/heartbeat', {
     method: 'POST',
-    auth: RUNNER_TOKEN,
+    auth: nodeToken(id),
     body: { node: { id, hostname: id, os: 'macos', capabilities: ['os:macos'], executors, slugs, slots, version: 'e2e' }, running },
   });
-const claim = async (nodeId) => (await call('/node/claim', { method: 'POST', auth: RUNNER_TOKEN, body: { nodeId } })).data;
+const claim = async (nodeId) => (await call('/node/claim', { method: 'POST', auth: nodeToken(nodeId), body: { nodeId } })).data;
 const requeue = (admin, id) => call(`/admin/tickets/${id}`, { method: 'PATCH', auth: admin, body: { status: 'approved' } });
 /**
  * Approve, or send finished work back. Finished work (review or done) only goes
@@ -530,9 +564,9 @@ const groups = {
     check('the contact without a gap is held, not sent', contacts.find((c) => c.email === 'nobody@example.test')?.status === 'paused');
 
     const emails = (await call('/admin/marketing/messages?channel=email', { auth: admin })).data.messages;
-    check('three steps are scheduled for the queued contact', emails.filter((m) => m.status === 'scheduled' && m.contactEmail === 'sara@bakery-nine.test').length === 3);
+    check('two steps are scheduled for the queued contact', emails.filter((m) => m.status === 'scheduled' && m.contactEmail === 'sara@bakery-nine.test').length === 2);
     const firstEmail = emails.find((m) => m.step === 0 && m.contactEmail === 'sara@bakery-nine.test');
-    check('the first email uses the approved pitch, every placeholder filled', /five-minute fix, I do it for free/.test(firstEmail?.body ?? '') && !firstEmail.body.includes('{{'));
+    check('the first email uses the approved pitch, every placeholder filled', /Do you want it fixed\?/.test(firstEmail?.body ?? '') && /\$100 an hour/.test(firstEmail.body) && !firstEmail.body.includes('{{'));
     // A big import is one request; only individually eligible contacts in
     // an explicit selection may subsequently be queued.
     const bigCsv = [
@@ -570,15 +604,15 @@ const groups = {
     const bulk = await postContact('/queue', { sequence: 'cold_a', batch: 'bulk-verified', ids: selected, genericGap: true });
     const reasons = (id) => bulk.data.excluded?.find((row) => row.id === id)?.reasons ?? [];
     check('named batch reports inclusion and all quality exclusions', bulk.status === 200 && bulk.data.batch === 'bulk-verified' && bulk.data.queued === 1 && bulk.data.included[0].id === batchId && bulk.data.included.length + bulk.data.excluded.length === 100 && reasons(nobody.id).includes('gap_required') && reasons(nobody.id).includes('trigger_required') && reasons(nobody.id).includes('unverified') && reasons(bouncedId).includes('bounced') && reasons(suppressedId).includes('suppressed') && reasons(noMxId).includes('no_mx'), JSON.stringify(bulk.data).slice(0, 600));
-    const firstOf = (column) => sql(`SELECT m.${column} FROM marketing_messages m JOIN marketing_contacts c ON c.id = m.contact_id
-             WHERE c.email = 'bulk7@example.test' AND m.step = 0 AND m.status = 'scheduled'`).toString();
+    const firstOf = (column) => rows(`SELECT m.${column} AS v FROM marketing_messages m JOIN marketing_contacts c ON c.id = m.contact_id
+             WHERE c.email = 'bulk7@example.test' AND m.step = 0 AND m.status = 'scheduled'`)[0]?.v;
     sql(`UPDATE marketing_messages SET body = 'stale wording', subject = 'Vibe contracting', sequence_kind = NULL WHERE step = 0 AND status = 'scheduled' AND to_email = 'bulk7@example.test';`);
     const rerendered = await call('/admin/marketing/messages/rerender', { method: 'POST', auth: admin });
-    check('re-render recognizes older subjects and updates to current templates', rerendered.status === 200 && rerendered.data.updated >= 6 && /five-minute fix/.test(firstOf('body')), JSON.stringify(rerendered.data));
+    check('re-render recognizes older subjects and updates to current templates', rerendered.status === 200 && rerendered.data.updated === 7 && /Do you want it fixed\?/.test(firstOf('body')), JSON.stringify(rerendered.data));
     check('an unknown sequence move is refused', (await call('/admin/marketing/messages/rerender', { method: 'POST', auth: admin, body: { from: 'cold_a', to: 'nope' } })).status === 400);
     const slot = firstOf('scheduled_at');
     const movedSeq = await call('/admin/marketing/messages/rerender', { method: 'POST', auth: admin, body: { from: 'cold_a', to: 'cold_b' } });
-    check('queued Cold A can move to Cold B with its trigger and original slots', movedSeq.status === 200 && movedSeq.data.moved === 6 && /Bulk Co 7 — quick one/.test(firstOf('subject')) && /updating the winter menu/.test(firstOf('body')) && firstOf('scheduled_at') === slot, JSON.stringify(movedSeq.data));
+    check('queued Cold A can move to Cold B in its original slots', movedSeq.status === 200 && movedSeq.data.moved === 4 && /cold_b/.test(firstOf('sequence_kind')) && /bulk7\.example\.test/.test(firstOf('subject')) && /The menu still says summer\./.test(firstOf('body')) && firstOf('scheduled_at') === slot, JSON.stringify(movedSeq.data));
 
     const bad = await call('/admin/marketing/settings', { method: 'PUT', auth: admin, body: { dailyCap: 0, live: 'yes' } });
     check('a bad setting is refused and the old value stands', bad.data.rejected.length === 2 && bad.data.settings.dailyCap === 20);
@@ -710,8 +744,8 @@ const groups = {
     check('the brief asks for the outbox and the launch kit', /marketing\/launch\/proof\.md/.test(brief) && brief.includes('<<<OUTBOX'), brief.slice(0, 200));
     check('the brief carries the desk’s voice notes', brief.includes('Keep it dry.'), brief.slice(0, 400));
     check(
-      'the brief frames each post as a first introduction, not a price sheet',
-      brief.includes('never heard of this') && brief.includes('Pricing is not the subject'),
+      'the brief frames each post as one real thing, not an ad',
+      brief.includes('Each post is about ONE real thing') && brief.includes('At most one of the three posts may name the price or link'),
       brief.slice(0, 600),
     );
     check(
@@ -769,7 +803,7 @@ const groups = {
     const project = (await newProject(a.session, { kind: 'new', name: 'Feedback Cafe', brief: NEW_BRIEF })).data.project;
     const slug = `feedback-${Date.now() % 100000}`;
     const started = (await call(`/portal/projects/${project.id}/site`, { method: 'POST', auth: a.session, body: { name: 'Main', siteSlug: slug } })).data.site;
-    await call(`/node/sites/${slug}/repo`, { method: 'POST', auth: RUNNER_TOKEN, body: { repo: `https://github.com/malipetek/${slug}` } });
+    await call(`/node/sites/${slug}/repo`, { method: 'POST', auth: opsToken(), body: { repo: `https://github.com/malipetek/${slug}` } });
     const site = (await call(`/portal/projects/${project.id}/sites`, { auth: a.session })).data.sites.find((s) => s.id === started.id);
     check(
       'a ready site hands out a feedback link but shows a clean preview address',
@@ -856,14 +890,14 @@ const groups = {
     check('another client cannot start this site', (await call(`/portal/projects/${project.id}/site`, { method: 'POST', auth: other.session, body: {} })).status === 404);
     const start = await call(`/portal/projects/${project.id}/site`, { method: 'POST', auth: a.session, body: {} });
     check('start → allocating, with the preview address', start.status === 201 && start.data.site.state === 'allocating' && start.data.site.previewUrl === 'https://rosa-florist--preview.ptechsolutions.dev', JSON.stringify(start.data));
-    const np0 = (await call('/node/projects', { auth: RUNNER_TOKEN })).data.projects.find((x) => x.id === project.id);
+    const np0 = (await call('/node/projects', { auth: opsToken() })).data.projects.find((x) => x.id === project.id);
     check('nodes are asked to make the repo', np0?.needsRepo?.site === 'rosa-florist' && np0.needsRepo.template === 'site');
     // A fleet node creates the repo and reports it; then the site is ready.
-    const reported = await call('/node/sites/rosa-florist/repo', { method: 'POST', auth: RUNNER_TOKEN, body: { repo: 'https://github.com/malipetek/rosa-florist' } });
+    const reported = await call('/node/sites/rosa-florist/repo', { method: 'POST', auth: opsToken(), body: { repo: 'https://github.com/malipetek/rosa-florist' } });
     check('a node reports the repo it made', reported.status === 200 && reported.data.state === 'ready', JSON.stringify(reported.data));
     const site = (await call(`/portal/projects/${project.id}/site`, { auth: a.session })).data.site;
     check('ready, with preview and production addresses', site.state === 'ready' && site.productionUrl === 'https://rosa-florist.ptechsolutions.dev');
-    const np = (await call('/node/projects', { auth: RUNNER_TOKEN })).data.projects.find((x) => x.id === project.id);
+    const np = (await call('/node/projects', { auth: opsToken() })).data.projects.find((x) => x.id === project.id);
     check('nodes get the repo and the preview base', np?.repo === 'https://github.com/malipetek/rosa-florist' && np.baseRef === 'origin/preview' && np.site === 'rosa-florist');
     const p = (await call('/portal/me', { auth: a.session })).data.projects.find((x) => x.id === project.id);
     const checks = Object.fromEntries(p.setup.checks.map((c) => [c.key, c]));
@@ -872,14 +906,14 @@ const groups = {
     // Deploys: manifest first, the blobs it lacks, then finish → the preview moves.
     const sha = (s) => createHash('sha256').update(s).digest('hex');
     const one = [{ path: 'index.html', sha256: sha('<h1>one</h1>'), size: 11, type: 'text/html' }];
-    const made = await call('/node/sites/rosa-florist/deploys', { method: 'POST', auth: RUNNER_TOKEN, body: { files: one } });
+    const made = await call('/node/sites/rosa-florist/deploys', { method: 'POST', auth: opsToken(), body: { files: one } });
     check('a deploy opens and names what it lacks', made.status === 201 && made.data.needed?.length === 1 && /^d[0-9a-f]{40}$/.test(made.data.deployId ?? ''), JSON.stringify(made.data));
-    check('the same files are the same deploy', (await call('/node/sites/rosa-florist/deploys', { method: 'POST', auth: RUNNER_TOKEN, body: { files: one } })).data.deployId === made.data.deployId);
-    const put = (id, sh, bytes) => fetch(`${W}/node/sites/rosa-florist/deploys/${id}/files/${sh}`, { method: 'PUT', headers: { authorization: `Bearer ${RUNNER_TOKEN}`, 'content-length': String(bytes.length) }, body: bytes });
+    check('the same files are the same deploy', (await call('/node/sites/rosa-florist/deploys', { method: 'POST', auth: opsToken(), body: { files: one } })).data.deployId === made.data.deployId);
+    const put = (id, sh, bytes) => fetch(`${W}/node/sites/rosa-florist/deploys/${id}/files/${sh}`, { method: 'PUT', headers: { authorization: `Bearer ${opsToken()}`, 'content-length': String(bytes.length) }, body: bytes });
     check('a blob not in the manifest is refused', (await put(made.data.deployId, sha('nope'), new TextEncoder().encode('nope'))).status === 400);
     check('bytes must match their sha', (await put(made.data.deployId, one[0].sha256, new TextEncoder().encode('wrong'))).status === 400);
     check('the manifest blob uploads', (await put(made.data.deployId, one[0].sha256, new TextEncoder().encode('<h1>one</h1>'))).status === 200);
-    const fin = await call(`/node/sites/rosa-florist/deploys/${made.data.deployId}/finish`, { method: 'POST', auth: RUNNER_TOKEN, body: {} });
+    const fin = await call(`/node/sites/rosa-florist/deploys/${made.data.deployId}/finish`, { method: 'POST', auth: opsToken(), body: {} });
     check('finish points the preview at it', fin.status === 200 && fin.data.deployId === made.data.deployId, JSON.stringify(fin.data));
     check('…but production still shows the placeholder', (await call(`/portal/projects/${project.id}/site`, { auth: a.session })).data.site.previewDeploy === made.data.deployId);
 
@@ -906,9 +940,9 @@ const groups = {
     const handed = (await node(rbNode, [project.slug])).data.rebuilds;
     check('a node holding it is handed the rebuild', handed?.length === 1 && handed[0].site === 'rosa-florist' && handed[0].slug === project.slug, JSON.stringify(handed));
     check('…once', (await node(`${rbNode}-2`, [project.slug])).data.rebuilds?.length === 0);
-    await call('/node/sites/rosa-florist/rebuilt', { method: 'POST', auth: RUNNER_TOKEN, body: { ok: false, error: 'pnpm missing' } });
+    await call('/node/sites/rosa-florist/rebuilt', { method: 'POST', auth: opsToken(), body: { ok: false, error: 'pnpm missing' } });
     check('a failed rebuild is shown', (await call(`/portal/projects/${project.id}/site`, { auth: a.session })).data.site.rebuildError === 'pnpm missing');
-    await call('/node/sites/rosa-florist/rebuilt', { method: 'POST', auth: RUNNER_TOKEN, body: { ok: true } });
+    await call('/node/sites/rosa-florist/rebuilt', { method: 'POST', auth: opsToken(), body: { ok: true } });
     check('a good one clears it', (await call(`/portal/projects/${project.id}/site`, { auth: a.session })).data.site.rebuildError === null);
 
     const existing = (await newProject(a.session, { kind: 'existing', name: 'Old Shop', brief: OLD_BRIEF, repoKind: 'none' })).data.project;
@@ -918,9 +952,9 @@ const groups = {
 
   async repos({ admin }) {
     const stamp = Date.now() % 1000000;
-    const np = async (slug) => (await call('/node/projects', { auth: RUNNER_TOKEN })).data.projects.find((x) => x.slug === slug);
+    const np = async (slug) => (await call('/node/projects', { auth: opsToken() })).data.projects.find((x) => x.slug === slug);
     const adminProject = async (id) => (await call('/admin/projects', { auth: admin })).data.projects.find((x) => x.id === id);
-    const claimRepo = (slug, nodeId) => call(`/node/projects/${slug}/repo-claim`, { method: 'POST', auth: RUNNER_TOKEN, body: { nodeId } });
+    const claimRepo = (slug, nodeId) => call(`/node/projects/${slug}/repo-claim`, { method: 'POST', auth: nodeToken(nodeId), body: { nodeId } });
 
     // An admin-made project gets a repo by default.
     const slug = `repo-e2e-${stamp}`;
@@ -933,12 +967,12 @@ const groups = {
     check('a second node is refused while the lease holds', (await claimRepo(slug, 'node-b')).data.ok === false);
     check('the holder may claim again', (await claimRepo(slug, 'node-a')).data.ok === true);
     check('the admin card names the node creating it', (await adminProject(made.data.id)).repoStatus?.state === 'creating');
-    await call(`/node/projects/${slug}/repo-failed`, { method: 'POST', auth: RUNNER_TOKEN, body: { nodeId: 'node-a', error: 'name taken' } });
+    await call(`/node/projects/${slug}/repo-failed`, { method: 'POST', auth: nodeToken('node-a'), body: { nodeId: 'node-a', error: 'name taken' } });
     check('a reported failure stops the offer', !(await np(slug)).needsRepo);
     const failed = await adminProject(made.data.id);
     check('…and the admin card says why', failed.repoStatus?.state === 'failed' && /name taken/.test(failed.repoStatus.detail));
     check('retry from the admin view offers it again', (await call(`/admin/projects/${made.data.id}/repo/create`, { method: 'POST', auth: admin })).status === 200 && (await np(slug)).needsRepo?.name === slug);
-    await call(`/node/projects/${slug}/repo`, { method: 'POST', auth: RUNNER_TOKEN, body: { repo: `https://github.com/malipetek/${slug}` } });
+    await call(`/node/projects/${slug}/repo`, { method: 'POST', auth: opsToken(), body: { repo: `https://github.com/malipetek/${slug}` } });
     const done = await np(slug);
     check('a reported repo ends it', done.repo === `https://github.com/malipetek/${slug}` && !done.needsRepo);
     check('create on a project with a repo is refused', (await call(`/admin/projects/${made.data.id}/repo/create`, { method: 'POST', auth: admin })).status === 409);
@@ -984,7 +1018,7 @@ const groups = {
 
     // The heartbeat carries a fingerprint so nodes re-read the list at once.
     const beat = await node(`e2e-r-${stamp}`, []);
-    check('the heartbeat carries the project fingerprint', /^\d+:\d+:\d+:\d+$/.test(beat.data?.projects ?? ''), JSON.stringify(beat.data));
+    check('the heartbeat carries the project fingerprint', /^\d+:\d+:\d+:\d+(:[0-9a-f]{12})?$/.test(beat.data?.projects ?? ''), JSON.stringify(beat.data));
   },
 
   async cloudflare({ admin }) {
@@ -1044,7 +1078,7 @@ const groups = {
     );
     check('the chosen address is taken', (await call(`/portal/site-address?slug=${slug}`, { auth: a.session })).data.available === false);
     check('another address is free', (await call(`/portal/site-address?slug=${slug}-free`, { auth: a.session })).data.available === true);
-    await call(`/node/sites/${slug}/repo`, { method: 'POST', auth: RUNNER_TOKEN, body: { repo: `https://github.com/malipetek/${slug}` } });
+    await call(`/node/sites/${slug}/repo`, { method: 'POST', auth: opsToken(), body: { repo: `https://github.com/malipetek/${slug}` } });
     const hosted = (await call(`/portal/projects/${created.data.project.id}/site`, { auth: a.session })).data.site;
     check('the site is ready after the repo report', hosted?.state === 'ready' && hosted?.host === 'cloudflare', JSON.stringify(hosted));
     const moved = await call(`/portal/projects/${created.data.project.id}/site/host`, {
@@ -1078,7 +1112,7 @@ const groups = {
     const hook = await fetch(`${W}/hooks/github`, { method: 'POST', headers: { 'x-github-event': 'installation', 'x-hub-signature-256': sig, 'content-type': 'application/json' }, body });
     check('a signed installation.created registers (unclaimed)', hook.status === 200);
     check('a wrong signature is refused', (await fetch(`${W}/hooks/github`, { method: 'POST', headers: { 'x-github-event': 'installation', 'x-hub-signature-256': 'sha256=' + '0'.repeat(64), 'content-type': 'application/json' }, body })).status === 401);
-    check('git-token needs a github-connected project', (await call('/node/git-token', { method: 'POST', auth: RUNNER_TOKEN, body: { slug: 'nope' } })).status === 404);
+    check('git-token needs a github-connected project', (await call('/node/git-token', { method: 'POST', auth: opsToken(), body: { slug: 'nope' } })).status === 404);
     check('…and the runner token', (await call('/node/git-token', { method: 'POST', auth: 'wrong', body: { slug: 'nope' } })).status === 401);
     check('the callback refuses a bad state', (await fetch(`${W}/auth/github/callback?code=x&installation_id=1&state=bogus`, { redirect: 'manual' })).headers.get('location')?.includes('github=signin'));
     const { installUrl } = (await call('/portal/github', { auth: a.session })).data;
@@ -1092,7 +1126,7 @@ const groups = {
     await approve(admin, ticketId);
     const warned = async () => ((await call('/portal/github', { auth: a.session })).data.unconnected ?? []).some((p) => p.slug === project.slug);
     check('naming a repo alone raises no "connect GitHub" warning: a node may read it fine', !(await warned()));
-    const failed = await call(`/node/projects/${project.slug}/clone-failed`, { method: 'POST', auth: RUNNER_TOKEN, body: { nodeId: 'macbook', error: 'private repo this machine has no access to' } });
+    const failed = await call(`/node/projects/${project.slug}/clone-failed`, { method: 'POST', auth: nodeToken('macbook'), body: { nodeId: 'macbook', error: 'private repo this machine has no access to' } });
     check('a node reports a failed clone', failed.status === 200);
     check('…and only then the portal asks the client to connect GitHub', await warned());
     await node(`e2e-gh-none-${Date.now() % 100000}`, []); // a live node that does not hold the folder
@@ -1102,13 +1136,13 @@ const groups = {
     check('the admin card says so too', card?.repoStatus?.state === 'failed' && /cannot clone/.test(card.repoStatus.detail), JSON.stringify(card?.repoStatus));
     sql(`UPDATE github_installations SET user_id = '${a.user.id}' WHERE id = 42424242;`);
     await call('/portal/github', { auth: a.session });
-    const linked = (await call('/node/projects', { auth: RUNNER_TOKEN })).data.projects.find((p) => p.id === project.id);
+    const linked = (await call('/node/projects', { auth: opsToken() })).data.projects.find((p) => p.id === project.id);
     check('connecting GitHub links the project whose repo is under that account', linked?.githubApp === true, JSON.stringify(linked));
     check('…and clears the old clone failure', (await call('/admin/projects', { auth: admin })).data.projects.find((p) => p.id === project.id)?.repoStatus?.state === 'ready');
     const { project: other } = (await newProject(a.session, { kind: 'existing', name: `Elsewhere ${Date.now() % 100000}`, brief: OLD_BRIEF, repoKind: 'repo', repo: 'https://github.com/someoneelse/site' })).data;
     await call('/portal/github', { auth: a.session });
-    check('a repo under another account is not linked', !(await call('/node/projects', { auth: RUNNER_TOKEN })).data.projects.find((p) => p.id === other.id)?.githubApp);
-    await call(`/node/projects/${other.slug}/clone-failed`, { method: 'POST', auth: RUNNER_TOKEN, body: { nodeId: 'macbook', error: 'no access' } });
+    check('a repo under another account is not linked', !(await call('/node/projects', { auth: opsToken() })).data.projects.find((p) => p.id === other.id)?.githubApp);
+    await call(`/node/projects/${other.slug}/clone-failed`, { method: 'POST', auth: nodeToken('macbook'), body: { nodeId: 'macbook', error: 'no access' } });
     await node(`e2e-gh-${Date.now() % 100000}`, [other.slug]);
     check('a node that holds the folder clears the failure', (await call('/admin/projects', { auth: admin })).data.projects.find((p) => p.id === other.id)?.repoStatus?.state === 'ready');
   },
@@ -1131,17 +1165,17 @@ const groups = {
     await approve(admin, ticketId);
     const c = await claim(nodeId);
     check('the node claims it after approval, on an executor it runs', c.ticket?.id === ticketId && c.executor === 'claude' && c.site === null);
-    check('a second node cannot report on it', (await call(`/node/runs/${c.runId}/result`, { method: 'POST', auth: RUNNER_TOKEN, body: { nodeId: 'someone-else', ok: true, summary: 'x' } })).status === 409);
-    const rep = await call(`/node/runs/${c.runId}/result`, { method: 'POST', auth: RUNNER_TOKEN, body: { nodeId, ok: true, summary: 'Did it.', costUsd: 0.25 } });
+    check('a second node cannot report on it', (await call(`/node/runs/${c.runId}/result`, { method: 'POST', auth: nodeToken('someone-else'), body: { nodeId: 'someone-else', ok: true, summary: 'x' } })).status === 409);
+    const rep = await call(`/node/runs/${c.runId}/result`, { method: 'POST', auth: nodeToken(nodeId), body: { nodeId, ok: true, summary: 'Did it.', costUsd: 0.25 } });
     check('the claiming node reports; the ticket goes to review', rep.status === 200 && (await call(`/portal/tickets/${ticketId}`, { auth: a.session })).data.ticket.status === 'review');
-    check('a second report on the same run is refused', (await call(`/node/runs/${c.runId}/result`, { method: 'POST', auth: RUNNER_TOKEN, body: { nodeId, ok: true, summary: 'again', costUsd: 0.25 } })).status === 409);
+    check('a second report on the same run is refused', (await call(`/node/runs/${c.runId}/result`, { method: 'POST', auth: nodeToken(nodeId), body: { nodeId, ok: true, summary: 'again', costUsd: 0.25 } })).status === 409);
     const t = (await call(`/admin/tickets/${ticketId}`, { auth: admin })).data.ticket;
     check('the run was billed once', t.ai_micro_usd === 250000, String(t.ai_micro_usd));
     check('wrong runner token is refused', (await call('/node/claim', { method: 'POST', auth: 'nope', body: { nodeId } })).status === 401);
 
     // A node with a folder fills a blank repo so other nodes can clone; it never overwrites one.
-    const share = (repo) => call(`/node/projects/${project.slug}/repo`, { method: 'POST', auth: RUNNER_TOKEN, body: { repo } });
-    const repoOf = async () => (await call('/node/projects', { auth: RUNNER_TOKEN })).data.projects.find((x) => x.id === project.id)?.repo;
+    const share = (repo) => call(`/node/projects/${project.slug}/repo`, { method: 'POST', auth: opsToken(), body: { repo } });
+    const repoOf = async () => (await call('/node/projects', { auth: opsToken() })).data.projects.find((x) => x.id === project.id)?.repo;
     check('a repo with credentials in it is refused', (await share('https://user:secret@github.com/acme/queue-shop.git')).status === 400 && (await repoOf()) === undefined);
     check('a node fills a blank repo', (await share('git@github.com:acme/queue-shop.git')).data?.updated === true && (await repoOf()) === 'git@github.com:acme/queue-shop.git');
     check('…but never overwrites one', (await share('https://github.com/evil/other.git')).data?.updated === false && (await repoOf()) === 'git@github.com:acme/queue-shop.git');
@@ -1158,7 +1192,7 @@ const groups = {
     // A node restart hands the run back: straight to the queue, and no attempt spent.
     await call(`/admin/tickets/${ticketId}`, { method: 'PATCH', auth: admin, body: { status: 'approved' } });
     const r1 = await claim(nodeId);
-    const release = (runId, who) => call(`/node/runs/${runId}/release`, { method: 'POST', auth: RUNNER_TOKEN, body: { nodeId: who } });
+    const release = (runId, who) => call(`/node/runs/${runId}/release`, { method: 'POST', auth: nodeToken(who), body: { nodeId: who } });
     check('another node cannot hand back a run', (await release(r1.runId, 'someone-else')).status === 409);
     check('the holding node hands it back', (await release(r1.runId, nodeId)).status === 200);
     check('…and the item is back in the queue at once', (await call(`/admin/tickets/${ticketId}`, { auth: admin })).data.ticket.status === 'approved');
@@ -1169,7 +1203,7 @@ const groups = {
     // reports late it is recorded and billed but cannot pull the ticket away
     // from the run that took it next.
     const report = (runId, who, extra) =>
-      call(`/node/runs/${runId}/result`, { method: 'POST', auth: RUNNER_TOKEN, body: { nodeId: who, ok: true, summary: 'late', ...extra } });
+      call(`/node/runs/${runId}/result`, { method: 'POST', auth: nodeToken(who), body: { nodeId: who, ok: true, summary: 'late', ...extra } });
     const ticketNow = async () => (await call(`/admin/tickets/${ticketId}`, { auth: admin })).data;
     await approve(admin, ticketId);
     const hb = (await node(nodeId, [project.slug], { running: [r2.runId] })).data;
@@ -1288,10 +1322,10 @@ const groups = {
     const c = await claim(nodeId);
     const briefFiles = c.messages.flatMap((m) => m.files ?? []).map((f) => f.name);
     check('the claim lists every file, private ones included', ['shot.png', 'notes.txt', 'spec.md'].every((n) => briefFiles.includes(n)), briefFiles.join());
-    const nodeGet = (who) => fetch(`${W}/node/tickets/${id}/files/${file.id}?nodeId=${who}`, { headers: { authorization: `Bearer ${RUNNER_TOKEN}` } });
+    const nodeGet = (who) => fetch(`${W}/node/tickets/${id}/files/${file.id}?nodeId=${who}`, { headers: { authorization: `Bearer ${nodeToken(who)}` } });
     check('the node holding the run downloads them', (await nodeGet(nodeId)).status === 200);
     check('another node cannot', (await nodeGet('someone-else')).status === 403);
-    await call(`/node/runs/${c.runId}/result`, { method: 'POST', auth: RUNNER_TOKEN, body: { nodeId, ok: true, summary: 'x' } });
+    await call(`/node/runs/${c.runId}/result`, { method: 'POST', auth: nodeToken(nodeId), body: { nodeId, ok: true, summary: 'x' } });
     check('…and nor can the same node once the run is over', (await nodeGet(nodeId)).status === 403);
   },
 
@@ -1299,7 +1333,7 @@ const groups = {
     const a = account(`prev-${Date.now()}@example.com`);
     const { project, ticketId } = (await newProject(a.session, { kind: 'new', name: 'Preview Cafe', brief: NEW_BRIEF })).data;
     await call(`/portal/projects/${project.id}/site`, { method: 'POST', auth: a.session, body: {} });
-    await call('/node/sites/preview-cafe/repo', { method: 'POST', auth: RUNNER_TOKEN, body: { repo: 'https://github.com/malipetek/preview-cafe' } });
+    await call('/node/sites/preview-cafe/repo', { method: 'POST', auth: opsToken(), body: { repo: 'https://github.com/malipetek/preview-cafe' } });
     const nodeId = `e2e-p-${Date.now() % 100000}`;
     await node(nodeId, [project.slug]);
     await approve(admin, ticketId);
@@ -1308,14 +1342,14 @@ const groups = {
     // The node builds and deploys; finish must come from the node holding the run.
     const sha = (s) => createHash('sha256').update(s).digest('hex');
     const file = { path: 'index.html', sha256: sha('<h1>Order</h1>'), size: 14, type: 'text/html' };
-    const made = await call('/node/sites/preview-cafe/deploys', { method: 'POST', auth: RUNNER_TOKEN, body: { files: [file] } });
-    await fetch(`${W}/node/sites/preview-cafe/deploys/${made.data.deployId}/files/${file.sha256}`, { method: 'PUT', headers: { authorization: `Bearer ${RUNNER_TOKEN}`, 'content-length': String(file.size) }, body: new TextEncoder().encode('<h1>Order</h1>') });
-    check('finish from a node not holding the run is refused', (await call(`/node/sites/preview-cafe/deploys/${made.data.deployId}/finish`, { method: 'POST', auth: RUNNER_TOKEN, body: { ticketId, nodeId: 'someone-else' } })).status === 403);
-    const fin = await call(`/node/sites/preview-cafe/deploys/${made.data.deployId}/finish`, { method: 'POST', auth: RUNNER_TOKEN, body: { ticketId, nodeId } });
+    const made = await call('/node/sites/preview-cafe/deploys', { method: 'POST', auth: opsToken(), body: { files: [file] } });
+    await fetch(`${W}/node/sites/preview-cafe/deploys/${made.data.deployId}/files/${file.sha256}`, { method: 'PUT', headers: { authorization: `Bearer ${opsToken()}`, 'content-length': String(file.size) }, body: new TextEncoder().encode('<h1>Order</h1>') });
+    check('finish from a node not holding the run is refused', (await call(`/node/sites/preview-cafe/deploys/${made.data.deployId}/finish`, { method: 'POST', auth: nodeToken('someone-else'), body: { ticketId, nodeId: 'someone-else' } })).status === 403);
+    const fin = await call(`/node/sites/preview-cafe/deploys/${made.data.deployId}/finish`, { method: 'POST', auth: nodeToken(nodeId), body: { ticketId, nodeId } });
     check('finish from the holding node deploys the preview', fin.status === 200 && fin.data.previewUrl === 'https://preview-cafe--preview.ptechsolutions.dev', JSON.stringify(fin.data));
     check('the client is told where to look', /The preview has this change: https:\/\/preview-cafe--preview\.ptechsolutions\.dev/.test(JSON.stringify((await call(`/portal/tickets/${ticketId}`, { auth: a.session })).data)));
-    check('a missing blob stops the finish', (await call(`/node/sites/preview-cafe/deploys/${(await call('/node/sites/preview-cafe/deploys', { method: 'POST', auth: RUNNER_TOKEN, body: { files: [{ path: 'x.html', sha256: sha('x'), size: 1 }] } })).data.deployId}/finish`, { method: 'POST', auth: RUNNER_TOKEN, body: {} })).status === 409);
-    await call(`/node/runs/${c.runId}/result`, { method: 'POST', auth: RUNNER_TOKEN, body: { nodeId, ok: true, summary: 'Done.' } });
+    check('a missing blob stops the finish', (await call(`/node/sites/preview-cafe/deploys/${(await call('/node/sites/preview-cafe/deploys', { method: 'POST', auth: opsToken(), body: { files: [{ path: 'x.html', sha256: sha('x'), size: 1 }] } })).data.deployId}/finish`, { method: 'POST', auth: opsToken(), body: {} })).status === 409);
+    await call(`/node/runs/${c.runId}/result`, { method: 'POST', auth: nodeToken(nodeId), body: { nodeId, ok: true, summary: 'Done.' } });
 
     // The client's own agent: send a change, ask for a build, a node reports it.
     check('the client’s agent reads the context', (await call(`/portal/tickets/${ticketId}/context`, { auth: a.session })).data.ticket.id === ticketId);
@@ -1327,11 +1361,11 @@ const groups = {
     check('the request now says a client agent did it', ticketRow.ticket.worked_by === 'client_agent');
     const queued = await call(`/portal/tickets/${ticketId}/build`, { method: 'POST', auth: a.session, body: {} });
     check('a build of the pending change queues', queued.status === 200 && queued.data.state === 'queued');
-    const build = await call(`/node/builds/${ticketId}`, { auth: RUNNER_TOKEN });
+    const build = await call(`/node/builds/${ticketId}`, { auth: opsToken() });
     check('a node reads the pending build', build.status === 200 && build.data.files?.[0]?.path === 'src/pages/index.astro' && build.data.site === 'preview-cafe', JSON.stringify(build.data));
     check('…and the heartbeat hands it to the node', (await node(nodeId, ['preview-cafe'])).data.builds?.some((b) => b.ticketId === ticketId));
-    const failed = await call(`/node/builds/${ticketId}/result`, { method: 'POST', auth: RUNNER_TOKEN, body: { nodeId, ok: false, error: 'build broke' } });
-    check('a failed build is recorded and clears the flag', failed.status === 200 && (await call(`/node/builds/${ticketId}`, { auth: RUNNER_TOKEN })).status === 404);
+    const failed = await call(`/node/builds/${ticketId}/result`, { method: 'POST', auth: nodeToken(nodeId), body: { nodeId, ok: false, error: 'build broke' } });
+    check('a failed build is recorded and clears the flag', failed.status === 200 && (await call(`/node/builds/${ticketId}`, { auth: opsToken() })).status === 404);
 
     // The client's own assistant changes the site itself: its own request, no fleet run, review optional.
     const key = (await call('/portal/agent-tokens', { method: 'POST', auth: a.session, body: { label: 'ChatGPT' } })).data.token;
@@ -1348,7 +1382,7 @@ const groups = {
     check('the change records who made it and which files', /ChatGPT sent a change \(1 file\): src\/pages\/index\.astro/.test(JSON.stringify((await call(`/portal/tickets/${cid}`, { auth: a.session })).data.messages)));
     await call(`/portal/tickets/${cid}/build`, { method: 'POST', auth: key, body: {} });
     check('the client cannot decide while the preview builds', (await call(`/portal/changes/${cid}/finish`, { method: 'POST', auth: key, body: { review: false } })).data?.error === 'still_building');
-    await call(`/node/builds/${cid}/result`, { method: 'POST', auth: RUNNER_TOKEN, body: { nodeId, ok: true, previewUrl: 'https://preview-cafe--preview.ptechsolutions.dev' } });
+    await call(`/node/builds/${cid}/result`, { method: 'POST', auth: nodeToken(nodeId), body: { nodeId, ok: true, previewUrl: 'https://preview-cafe--preview.ptechsolutions.dev' } });
     check('a built preview waits for the client, not for Ali', (await call(`/portal/tickets/${cid}`, { auth: a.session })).data.ticket.status === 'in_progress');
     const kept = await call(`/portal/changes/${cid}/finish`, { method: 'POST', auth: key, body: { review: false } });
     check('kept without review: closed, nothing to bill', kept.data?.status === 'done' && (await call(`/portal/tickets/${cid}`, { auth: a.session })).data.ticket.status === 'done', JSON.stringify(kept.data));
@@ -1383,7 +1417,7 @@ const groups = {
     await approve(admin, ticketId);
     const c = await claim(nodeId);
     check('a run is capped at what is left of the budget', c.ticket?.id === ticketId && c.maxBudgetUsd === 0.01, String(c.maxBudgetUsd));
-    await call(`/node/runs/${c.runId}/result`, { method: 'POST', auth: RUNNER_TOKEN, body: { nodeId, ok: true, summary: 'x', costUsd: 0.2 } });
+    await call(`/node/runs/${c.runId}/result`, { method: 'POST', auth: nodeToken(nodeId), body: { nodeId, ok: true, summary: 'x', costUsd: 0.2 } });
     await approve(admin, ticketId);
     const q = (await call('/admin/queue', { auth: admin })).data;
     const item = (Array.isArray(q) ? q : q.queue ?? q.items ?? []).find((i) => i.id === ticketId);
@@ -1744,7 +1778,7 @@ const groups = {
     const a = account(`steps-${Date.now()}@example.com`);
     const { project, ticketId } = (await newProject(a.session, { kind: 'existing', name: 'Steps Shop', brief: OLD_BRIEF, repoKind: 'none' })).data;
     const nodeId = `e2e-st-${Date.now() % 100000}`;
-    const send = (runId, who, steps) => call(`/node/runs/${runId}/steps`, { method: 'POST', auth: RUNNER_TOKEN, body: { nodeId: who, steps } });
+    const send = (runId, who, steps) => call(`/node/runs/${runId}/steps`, { method: 'POST', auth: nodeToken(who), body: { nodeId: who, steps } });
     const read = (runId, after = 0, auth = admin) => call(`/admin/runs/${runId}/steps?after=${after}`, { auth });
     await node(nodeId, [project.slug]);
     await approve(admin, ticketId);
@@ -1770,7 +1804,7 @@ const groups = {
     for (let i = 0; i < 4; i += 1) await send(c.runId, nodeId, many);
     const full = (await read(c.runId)).data.steps;
     check('steps: capped at 400, with one note saying so', full.length === 400 && full[399].kind === 'node' && /full/.test(full[399].text), `${full.length} ${JSON.stringify(full.at(-1))}`);
-    await call(`/node/runs/${c.runId}/result`, { method: 'POST', auth: RUNNER_TOKEN, body: { nodeId, ok: true, summary: 'Done.' } });
+    await call(`/node/runs/${c.runId}/result`, { method: 'POST', auth: nodeToken(nodeId), body: { nodeId, ok: true, summary: 'Done.' } });
     check('steps: no steps once the run is over', (await send(c.runId, nodeId, [{ kind: 'tool', text: 'late' }])).status === 409);
     check('steps: …and the run reads as finished', (await read(c.runId)).data.live === false);
     check('steps: an unknown run is a 404', (await read(999999)).status === 404);
@@ -1788,10 +1822,10 @@ const groups = {
     const SESSION_DIR = '--Users-malipetek-.cache-malipetek-runner-worktrees-session-shop-ticket-1-run1--';
     const LOG = Uint8Array.from([0x28, 0xb5, 0x2f, 0xfd, 1, 2, 3, 4, 5, 6, 7, 8]); // zstd magic + bytes
     const put = (runId, who, bytes = LOG) =>
-      fetch(`${W}/node/runs/${runId}/session?nodeId=${who}`, { method: 'PUT', headers: { authorization: `Bearer ${RUNNER_TOKEN}`, 'content-type': 'application/zstd' }, body: bytes });
+      fetch(`${W}/node/runs/${runId}/session?nodeId=${who}`, { method: 'PUT', headers: { authorization: `Bearer ${nodeToken(who)}`, 'content-type': 'application/zstd' }, body: bytes });
     const download = (runId, auth = admin) => fetch(`${W}/admin/runs/${runId}/session`, { headers: { authorization: `Bearer ${auth}` } });
     const report = (runId, extra) =>
-      call(`/node/runs/${runId}/result`, { method: 'POST', auth: RUNNER_TOKEN, body: { nodeId, ok: true, summary: 'Did it.', ...extra } });
+      call(`/node/runs/${runId}/result`, { method: 'POST', auth: nodeToken(nodeId), body: { nodeId, ok: true, summary: 'Did it.', ...extra } });
     const runRow = async (runId) => (await call(`/admin/tickets/${ticketId}`, { auth: admin })).data.runs.find((r) => r.id === runId);
 
     await node(nodeId, [project.slug]);
@@ -1893,7 +1927,7 @@ const groups = {
         config,
         JSON.stringify({
           endpoint: W,
-          token: RUNNER_TOKEN,
+          token: nodeToken(nodeId),
           node: { id: nodeId, slots: 1, executors: ['claude'] },
           autoClone: false,
           createRepos: false, // never make real GitHub repos from a test
@@ -1941,7 +1975,7 @@ const groups = {
         writeFileSync(bin, ['#!/bin/sh', 'case "$1" in --version) echo 0.0.0-e2e; exit 0;; esac', `cat > ${join(dir, `prompt-${name}.txt`)}`, ...script, 'echo \'{"result":"Did the follow-up","total_cost_usd":0.01,"num_turns":1}\''].join('\n'));
         chmodSync(bin, 0o755);
         const cfg = join(dir, `config-${name}.json`);
-        writeFileSync(cfg, JSON.stringify({ endpoint: W, token: RUNNER_TOKEN, node: { id: `${nodeId}-${name}`, slots: 1, executors: ['claude'] }, autoClone: false, cloneRoot: join(dir, 'clones'), worktreeRoot: join(dir, `wt-${name}`), projects: { [project.slug]: clone }, claude: { bin } }), { mode: 0o600 });
+        writeFileSync(cfg, JSON.stringify({ endpoint: W, token: nodeToken(`${nodeId}-${name}`), node: { id: `${nodeId}-${name}`, slots: 1, executors: ['claude'] }, autoClone: false, cloneRoot: join(dir, 'clones'), worktreeRoot: join(dir, `wt-${name}`), projects: { [project.slug]: clone }, claude: { bin } }), { mode: 0o600 });
         await call(`/admin/tickets/${ticketId}/messages`, { method: 'POST', auth: admin, body: { body: `Follow-up for ${name}.`, internal: true } });
         await approve(admin, ticketId);
         const log = execFileSync('node', [join(REPO, 'fleet', 'node.mjs'), '--once'], { env: { ...process.env, MALIPETEK_NODE_CONFIG: cfg }, stdio: 'pipe', timeout: 120_000 }).toString();
@@ -2279,7 +2313,7 @@ async function main() {
   STATE = mkdtempSync(join(tmpdir(), 'malipetek-e2e-state-'));
   const port = await freePort();
   W = `http://localhost:${port}`;
-  RUNNER_TOKEN = devVar('RUNNER_TOKEN') || 'e2e-runner-token';
+  RUNNER_TOKEN = 'e2e-runner-token';
   if ((devVar('DEV_RETURN_LINK') ?? '1') !== '1') throw new Error('.dev.vars sets DEV_RETURN_LINK to something other than 1; the suite signs in through the returned link.');
   const turnstile = devVar('TURNSTILE_SECRET_KEY');
   if (turnstile && !turnstile.startsWith('1x0000')) throw new Error('.dev.vars has a real TURNSTILE_SECRET_KEY; leave it empty (or a test key) to run the suite.');
@@ -2310,6 +2344,9 @@ async function main() {
     MARKETING_TOKEN: 'e2e-marketing-token',
     DEEPSEEK_API_KEY: 'e2e-deepseek',
     DEEPSEEK_API_BASE: `http://127.0.0.1:${CF.port}/deepseek`,
+    REVIEW_API_KEY: 'e2e-review',
+    REVIEW_API_BASE: `http://127.0.0.1:${CF.port}/review`,
+    REVIEW_MODEL: 'openai/gpt-4o-mini',
   };
   const dev = spawn('npx', ['vite', 'dev', '--port', String(port), '--strictPort'], {
     cwd: WORKER,
