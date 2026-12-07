@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
-import { latestShotsByProject, verifyShotToken } from '../src/screenshots.ts';
+import { changeEmailHtml, changeShotsForEmail, EMAIL_SHOT_TTL_SECONDS, latestShotsByProject, verifyShotToken } from '../src/screenshots.ts';
 import { portal } from '../src/portal.ts';
 import { sha256 } from '../src/shared.ts';
 
@@ -128,4 +128,31 @@ test('portal and admin project lists carry identityShot, null for projects witho
   assert.equal(adminProjects.get('a').identityShot.pageUrl, 'https://a.test/new');
   assert.equal(adminProjects.get('b').identityShot, null);
   assert.equal(adminProjects.get('c').identityShot, null);
+});
+
+test('changeShotsForEmail takes the newest run with an after shot and signs for a month', async () => {
+  const { sql, env } = fixture();
+  sql.exec(`INSERT INTO run_screenshots(run_id,ticket_id,kind,r2_key,page_url,created_at) VALUES (3,2,'before','shots/new-a-before.png','https://a.test/new',190)`);
+  const shots = await changeShotsForEmail(env, 2, 'https://portal.test');
+  assert.ok(shots.after && shots.before);
+  const after = new URL(shots.after.url);
+  assert.equal(after.pathname, '/api/shot/3/after');
+  assert.match(shots.before.url, /\/api\/shot\/3\/before\?t=/);
+  const expiry = Number((after.searchParams.get('t') ?? '').split('.')[0]);
+  assert.ok(expiry - Date.now() / 1000 > EMAIL_SHOT_TTL_SECONDS - 60);
+  assert.equal(await verifyShotToken(env, 3, 'after', after.searchParams.get('t') ?? ''), true);
+});
+
+test('an email never shows only the before picture', async () => {
+  const { env } = fixture();
+  assert.deepEqual(await changeShotsForEmail(env, 3, 'https://portal.test'), { before: null, after: null });
+  const labels = { before: 'Before', after: 'After', alt: 'Your page for "Menu" <b>' };
+  assert.equal(changeEmailHtml('Hi', { before: { url: 'https://x/b', pageUrl: null }, after: null }, labels), undefined);
+  const html = changeEmailHtml('Done: https://portal.test/t', { before: { url: 'https://x/b', pageUrl: null }, after: { url: 'https://x/a?t=1&k=2', pageUrl: null } }, labels) ?? '';
+  assert.match(html, /max-width:600px/);
+  assert.match(html, /src="https:\/\/x\/a\?t=1&amp;k=2"/);
+  assert.match(html, /alt="Your page for &quot;Menu&quot; &lt;b&gt; \(After\)"/);
+  assert.match(html, /<a href="https:\/\/portal\.test\/t"/);
+  const single = changeEmailHtml('Done', { before: null, after: { url: 'https://x/a', pageUrl: null } }, labels) ?? '';
+  assert.doesNotMatch(single, /<table/);
 });

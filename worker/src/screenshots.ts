@@ -89,8 +89,8 @@ async function sign(env: Env, payload: string): Promise<string> {
 }
 
 /** A token for `<img src>`: valid for an hour, tied to one run and one side. */
-export async function shotToken(env: Env, runId: number, kind: string): Promise<string> {
-  const exp = now() + SHOT_TTL_SECONDS;
+export async function shotToken(env: Env, runId: number, kind: string, ttlSeconds = SHOT_TTL_SECONDS): Promise<string> {
+  const exp = now() + ttlSeconds;
   return `${exp}.${await sign(env, `${runId}|${kind}|${exp}`)}`;
 }
 
@@ -174,4 +174,75 @@ export async function screenshotResponse(env: Env, runId: number, kind: string):
       'x-content-type-options': 'nosniff',
     },
   });
+}
+
+/** An emailed picture stays readable for a month: mail is opened long after it is sent. */
+export const EMAIL_SHOT_TTL_SECONDS = 30 * 24 * 60 * 60;
+
+export interface EmailShot {
+  url: string;
+  pageUrl: string | null;
+}
+
+/**
+ * The newest run's before/after pictures of a ticket, with month-long signed
+ * URLs for an email. `after` is null when that run has none: an email never
+ * shows only the "before".
+ */
+export async function changeShotsForEmail(
+  env: Env,
+  ticketId: number,
+  siteUrl: string,
+): Promise<{ before: EmailShot | null; after: EmailShot | null }> {
+  if (!env.FILES) return { before: null, after: null };
+  const { results } = await env.DB.prepare(
+    `SELECT run_id, kind, page_url FROM run_screenshots
+      WHERE ticket_id = ? AND run_id = (SELECT MAX(run_id) FROM run_screenshots WHERE ticket_id = ? AND kind = 'after')`,
+  )
+    .bind(ticketId, ticketId)
+    .all<{ run_id: number; kind: 'before' | 'after'; page_url: string | null }>();
+  const pick = async (kind: 'before' | 'after'): Promise<EmailShot | null> => {
+    const row = (results ?? []).find((r) => r.kind === kind);
+    if (!row) return null;
+    const token = await shotToken(env, row.run_id, kind, EMAIL_SHOT_TTL_SECONDS);
+    return { url: `${siteUrl}/api/shot/${row.run_id}/${kind}?t=${token}`, pageUrl: row.page_url };
+  };
+  const after = await pick('after');
+  return { before: after ? await pick('before') : null, after };
+}
+
+const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const htmlText = (text: string) =>
+  esc(text)
+    .replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)]/g, (url) => `<a href="${url}" style="color:#16140f">${url}</a>`)
+    .replace(/\n/g, '<br>\n');
+
+/**
+ * A ticket email with what changed, as people recognize it: the page before
+ * and after (or after alone), at most 600 px wide, alt text saying the same in
+ * words. Plain text stays the source; this only adds the picture.
+ */
+export function changeEmailHtml(
+  text: string,
+  shots: { before: EmailShot | null; after: EmailShot | null },
+  labels: { before: string; after: string; alt: string },
+): string | undefined {
+  if (!shots.after) return undefined;
+  const img = (shot: EmailShot, alt: string, width: number) =>
+    `<img src="${esc(shot.url)}" width="${width}" alt="${esc(alt)}" style="display:block;width:100%;max-width:${width}px;height:auto;border:1px solid #d9d4c7;border-radius:6px">`;
+  const caption = (label: string) => `<div style="font-size:12px;color:#6b665d;margin:0 0 6px">${esc(label)}</div>`;
+  const picture = shots.before
+    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;border-collapse:collapse"><tr>` +
+      `<td width="50%" valign="top" style="padding:0 6px 0 0">${caption(labels.before)}${img(shots.before, `${labels.alt} (${labels.before})`, 294)}</td>` +
+      `<td width="50%" valign="top" style="padding:0 0 0 6px">${caption(labels.after)}${img(shots.after, `${labels.alt} (${labels.after})`, 294)}</td>` +
+      `</tr></table>`
+    : `${caption(labels.after)}${img(shots.after, labels.alt, 600)}`;
+  return [
+    '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head>',
+    '<body style="margin:0;padding:0">',
+    `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:15px;line-height:1.5;color:#16140f;max-width:600px">`,
+    `<div style="margin:0 0 16px">${htmlText(text)}</div>`,
+    `<div style="margin:0 0 16px">${picture}</div>`,
+    '</div></body></html>',
+  ].join('\n');
 }

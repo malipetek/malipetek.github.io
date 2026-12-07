@@ -60,7 +60,7 @@ import { latestReview, reviewLine, reviewRun } from './review.ts';
 import { maybeAutoApprove } from './approve.ts';
 import { completeFirstPreview, limitCentsFor } from './firstPreview.ts';
 import { apiBase, cloudflareAccess } from './cfaccess.ts';
-import { latestShotsByProject, screenshotResponse, screenshotsFor, verifyShotToken } from './screenshots.ts';
+import { changeEmailHtml, changeShotsForEmail, latestShotsByProject, screenshotResponse, screenshotsFor, verifyShotToken } from './screenshots.ts';
 import {
   CAPABILITY_CATALOG,
   CLIENT_EXECUTOR,
@@ -509,6 +509,7 @@ function ticketMail(body: string, footer: string): string {
 interface Mail {
   subject: string;
   text: string;
+  html?: string;
   replyTo?: string;
   headers?: Record<string, string>;
 }
@@ -652,12 +653,24 @@ export async function notifyClientOfReply(env: Env, t: TicketRef, text: string) 
 async function notifyClientOfStatus(env: Env, t: TicketRef, status: Status, bill?: string) {
   const tr = tFor(t.client_locale);
   const label = tr(`status.${status}`);
+  const text = ticketMail(
+    `${tr('mail.status.body', { title: t.title, status: label })}${bill ? `\n\n${tr('mail.status.total', { bill })}` : ''}`,
+    threadFooter(env, t),
+  );
+  // Ready for review or shipped: show what changed, as the real page before
+  // and after, so the client does not have to open the preview to know.
+  const html =
+    status === 'review' || status === 'done'
+      ? changeEmailHtml(text, await changeShotsForEmail(env, t.id, siteUrl(env)), {
+          before: tr('mail.change.before'),
+          after: tr('mail.change.after'),
+          alt: tr('mail.change.alt', { title: t.title }),
+        })
+      : undefined;
   await mailClient(env, t.client_email, {
     subject: `[#${t.id}] ${label}: ${t.title}`,
-    text: ticketMail(
-      `${tr('mail.status.body', { title: t.title, status: label })}${bill ? `\n\n${tr('mail.status.total', { bill })}` : ''}`,
-      threadFooter(env, t),
-    ),
+    text,
+    ...(html ? { html } : {}),
     replyTo: await replyAddress(env, t.id, 'c'),
   });
   // The bill is the author's: a project-mate never sees the money (sharedTicket).
