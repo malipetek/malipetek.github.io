@@ -22,6 +22,7 @@ import { DEFAULT_ATTENTION } from '../../src/lib/pricing.js';
 import { getSettings } from './queue.ts';
 import { limitCentsFor, mailAliFirstPreview, maybeFirstPreview } from './firstPreview.ts';
 import { productStatements } from './products.ts';
+import { ensureTenantForOwner } from './grants.ts';
 
 const MAX_ROUNDS = 6;
 const MAX_TOOLS = 20;
@@ -317,7 +318,7 @@ interface ToolContext {
 }
 
 export async function tool(ctx: ToolContext, name: string, args: Record<string, unknown>): Promise<{ result: unknown; note?: string }> {
-  const { env, userId } = ctx;
+  const { env, userId, userEmail } = ctx;
   const links = portalLinks(env);
 
   switch (name) {
@@ -335,15 +336,16 @@ export async function tool(ctx: ToolContext, name: string, args: Record<string, 
       const id = crypto.randomUUID();
       const slug = await uniqueSlug(env, projectName);
       const t = now();
+      const tenantId = (await ensureTenantForOwner(env, userId, userEmail)).id;
       await env.DB.batch([
         env.DB.prepare(
-          `INSERT INTO projects (id, slug, name, kind, brief, repo_kind, repo_wanted, created_by, owner_user_id, onboarded_at, created_at)
-           VALUES (?, ?, ?, ?, ?, 'none', 1, ?, ?, ?, ?)`,
-        ).bind(id, slug, projectName, kind, JSON.stringify(brief), userId, userId, t, t),
+          `INSERT INTO projects (id, slug, name, kind, brief, repo_kind, repo_wanted, created_by, owner_user_id, tenant_id, onboarded_at, created_at)
+           VALUES (?, ?, ?, ?, ?, 'none', 1, ?, ?, ?, ?, ?)`,
+        ).bind(id, slug, projectName, kind, JSON.stringify(brief), userId, userId, tenantId, t, t),
         env.DB.prepare('INSERT INTO user_projects (user_id, project_id) VALUES (?, ?)').bind(userId, id),
         // The client's own default product — the intake agent never files into
         // a named one.
-        ...(await productStatements(env, { projectId: id, projectSlug: slug, ownerUserId: userId, t })),
+        ...(await productStatements(env, { projectId: id, projectSlug: slug, ownerUserId: userId, ownerTenantId: tenantId, t })),
       ]);
       return {
         result: { ok: true, project: { id, slug, name: projectName, kind }, link: links.project(id) },

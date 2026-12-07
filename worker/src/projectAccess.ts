@@ -48,6 +48,23 @@ export const requireProjectWork = async (c: Context<AccessEnv>, next: () => Prom
   return next();
 };
 
+/**
+ * The caller owns the single project inside this default product. This is the
+ * only non-admin product permission; named products are admin-only.
+ */
+export async function ownsDefaultProductProject(env: Env, productId: string, userId: string): Promise<boolean> {
+  return !!(await env.DB.prepare(
+    `SELECT 1
+       FROM products pr
+       JOIN projects p ON p.product_id = pr.id
+      WHERE pr.id = ?
+        AND pr.is_default = 1
+        AND p.owner_user_id = ?
+        AND (SELECT COUNT(*) FROM projects counted WHERE counted.product_id = pr.id) = 1
+      LIMIT 1`,
+  ).bind(productId, userId).first());
+}
+
 /** Explicit allowlist. New/global routes fail closed, even with a project-shaped URL. */
 export async function authorizeWorkbenchRoute(env: Env, user: Identity, method: string, path: string) {
   if (isSuperAdmin(user)) return true;
@@ -73,12 +90,11 @@ export async function authorizeWorkbenchRoute(env: Env, user: Identity, method: 
   }
   match = path.match(/^\/admin\/products(?:\/([^/]+))?$/);
   if (match) {
-    // Products are super-admin, except a product's owner member may PATCH it —
-    // the handler still gates `factoryEnabled` on admin-or-advanced.
+    // Products are super-admin, except the owner of a default product's single
+    // project may PATCH it — the handler still gates `factoryEnabled` on
+    // users.advanced, and naming stays admin-only.
     if (method !== 'PATCH' || match[1] === undefined) return false;
-    return !!(await env.DB.prepare(
-      `SELECT 1 FROM product_members WHERE product_id = ? AND user_id = ? AND role = 'owner'`,
-    ).bind(match[1], user.id).first());
+    return ownsDefaultProductProject(env, match[1], user.id);
   }
   match = path.match(/^\/admin\/projects\/([^/]+)(.*)$/);
   if (!match) return false;

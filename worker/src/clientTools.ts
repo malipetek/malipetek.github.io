@@ -629,21 +629,30 @@ export const OWNER_TOOLS: ClientTool[] = [
   {
     name: 'owner_products',
     title: 'Products',
-    description: 'Every product: its name (null while it is a client’s invisible default), its factory mode, its projects and its members.',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    description: 'Named products: name, factory mode, governing tenant and project ids. Invisible default products are included only when include_default is true.',
+    inputSchema: {
+      type: 'object',
+      properties: { include_default: { type: 'boolean', description: 'True includes invisible default products.' } },
+      additionalProperties: false,
+    },
     readOnly: true,
   },
   {
     name: 'owner_product_create',
     title: 'Create a product',
-    description: 'Make a named product projects can be filed under.',
-    inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'], additionalProperties: false },
+    description: 'Make a named product projects can be filed under, optionally with its governing tenant.',
+    inputSchema: {
+      type: 'object',
+      properties: { name: { type: 'string' }, owner_tenant_id: { type: 'string' } },
+      required: ['name'],
+      additionalProperties: false,
+    },
     readOnly: false,
   },
   {
     name: 'owner_product_update',
     title: 'Update a product',
-    description: 'Rename a product — naming a client’s default product promotes it into view — or switch its factory mode.',
+    description: 'Rename a product — naming a client’s default product clears its default flag — or switch its factory mode.',
     inputSchema: {
       type: 'object',
       properties: { product_id: { type: 'string' }, name: { type: 'string' }, factory_enabled: { type: 'boolean' } },
@@ -655,7 +664,7 @@ export const OWNER_TOOLS: ClientTool[] = [
   {
     name: 'owner_product_move_project',
     title: 'Move a project to a product',
-    description: 'File a project under another product. A default product left empty by the move is deleted.',
+    description: 'File a project under another named product. A default product is never a target; a default product left empty by the move is deleted.',
     inputSchema: {
       type: 'object',
       properties: { product_id: { type: 'string' }, project_id: { type: 'string' } },
@@ -665,18 +674,13 @@ export const OWNER_TOOLS: ClientTool[] = [
     readOnly: false,
   },
   {
-    name: 'owner_product_member',
-    title: 'Set a product member',
-    description: 'Give a user a product membership or change their role (owner or member); remove one with remove true. The user may be an account id or an email.',
+    name: 'owner_product_delete',
+    title: 'Delete a product',
+    description: 'Delete an empty named product. A product that still holds projects, or a default product, is refused.',
     inputSchema: {
       type: 'object',
-      properties: {
-        product_id: { type: 'string' },
-        user_id: { type: 'string', description: 'Account id or email.' },
-        role: { type: 'string', enum: ['owner', 'member'] },
-        remove: { type: 'boolean', description: 'True removes the member instead of setting them.' },
-      },
-      required: ['product_id', 'user_id'],
+      properties: { product_id: { type: 'string' } },
+      required: ['product_id'],
       additionalProperties: false,
     },
     readOnly: false,
@@ -1031,9 +1035,9 @@ export async function callClientTool(env: Env, ctx: Ctx, token: string | null, n
     case 'owner_runs':
       return portalCall(env, ctx, token, 'GET', '/admin/runs');
     case 'owner_products':
-      return portalCall(env, ctx, token, 'GET', '/admin/products');
+      return portalCall(env, ctx, token, 'GET', args.include_default === true ? '/admin/products?includeDefault=1' : '/admin/products');
     case 'owner_product_create':
-      return portalCall(env, ctx, token, 'POST', '/admin/products', { name: args.name });
+      return portalCall(env, ctx, token, 'POST', '/admin/products', { name: args.name, ...(args.owner_tenant_id !== undefined ? { ownerTenantId: args.owner_tenant_id } : {}) });
     case 'owner_product_update': {
       const product = typeof args.product_id === 'string' ? args.product_id.trim() : '';
       if (!product) throw new Error('bad_request: pass the product id from owner_products.');
@@ -1048,14 +1052,10 @@ export async function callClientTool(env: Env, ctx: Ctx, token: string | null, n
       if (!product || !project) throw new Error('bad_request: pass the product id from owner_products and a project id.');
       return portalCall(env, ctx, token, 'POST', `/admin/products/${encodeURIComponent(product)}/projects`, { projectId: project });
     }
-    case 'owner_product_member': {
+    case 'owner_product_delete': {
       const product = typeof args.product_id === 'string' ? args.product_id.trim() : '';
-      const member = typeof args.user_id === 'string' ? args.user_id.trim() : '';
-      if (!product || !member) throw new Error('bad_request: pass the product id and a user id or email.');
-      if (args.remove === true) {
-        return portalCall(env, ctx, token, 'DELETE', `/admin/products/${encodeURIComponent(product)}/members`, { userId: member });
-      }
-      return portalCall(env, ctx, token, 'PUT', `/admin/products/${encodeURIComponent(product)}/members`, { userId: member, role: args.role });
+      if (!product) throw new Error('bad_request: pass the product id from owner_products.');
+      return portalCall(env, ctx, token, 'DELETE', `/admin/products/${encodeURIComponent(product)}`);
     }
     case 'owner_publish':
       return portalCall(env, ctx, token, 'POST', `/admin/projects/${String(args.project_id ?? '')}/site/publish`, {});

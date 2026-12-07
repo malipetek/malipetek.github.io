@@ -176,6 +176,7 @@ import {
 } from './frontline.ts';
 import { publishEvent, type EventSource, type EventTrustTier } from './eventBus.ts';
 import { attachableProduct, productStatements, products } from './products.ts';
+import { ensureTenantForOwner } from './grants.ts';
 
 // Kept exported from here for the modules that already import them from the
 // portal; the implementations live in shared.ts.
@@ -2042,15 +2043,16 @@ portal.post('/portal/projects', async (c) => {
   if (wantedProductId === false) return reply(c, { error: 'bad_product' }, 400);
   if (wantedProductId) {
     const attach = await attachableProduct(env, user, wantedProductId);
-    if (attach !== 'ok') return reply(c, { error: attach }, attach === 'forbidden' ? 403 : 400);
+    if (attach !== 'ok') return reply(c, { error: attach }, attach === 'forbidden' ? 403 : attach === 'product_is_default' ? 409 : 400);
   }
-  const product = await productStatements(env, { projectId: id, projectSlug: slug, productId: wantedProductId, ownerUserId: user.id, t });
+  const tenantId = (await ensureTenantForOwner(env, user.id, user.name?.trim() || user.email)).id;
+  const product = await productStatements(env, { projectId: id, projectSlug: slug, productId: wantedProductId, ownerUserId: user.id, ownerTenantId: tenantId, t });
   try {
     await env.DB.batch([
       env.DB.prepare(
-        `INSERT INTO projects (id, slug, name, kind, brief, repo, repo_kind, repo_wanted, created_by, owner_user_id, onboarded_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(id, slug, name, kind, JSON.stringify(brief), repo, repoKind, repoWanted, user.id, user.id, t, t),
+        `INSERT INTO projects (id, slug, name, kind, brief, repo, repo_kind, repo_wanted, created_by, owner_user_id, tenant_id, onboarded_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(id, slug, name, kind, JSON.stringify(brief), repo, repoKind, repoWanted, user.id, user.id, tenantId, t, t),
       env.DB.prepare('INSERT INTO user_projects (user_id, project_id) VALUES (?, ?)').bind(user.id, id),
       ...product,
       ...(creatorAccess.developerProjectIds.length ? [env.DB.prepare(
@@ -4674,7 +4676,7 @@ portal.post('/admin/projects/:id/site/rollback', async (c) => {
 
 /** An account id, or the address of one — the owner lookup create and PATCH share. */
 const userRef = (env: Env, identifier: string) =>
-  env.DB.prepare('SELECT id FROM users WHERE id = ? OR email = ?').bind(identifier, identifier).first<{ id: string }>();
+  env.DB.prepare('SELECT id, email, name FROM users WHERE id = ? OR email = ?').bind(identifier, identifier).first<{ id: string; email: string; name: string | null }>();
 
 /**
  * Where a project's code comes from, as the admin form asks it:
@@ -4699,28 +4701,32 @@ portal.post('/admin/projects', async (c) => {
   if (code === 'repo' && !repo) return reply(c, { error: 'bad_repo' }, 400);
   const kind = body?.kind === 'new' ? 'new' : 'existing';
   let ownerId: string | null = null;
+  let ownerDisplay: string | undefined;
   if (body?.ownerUserId !== undefined && body.ownerUserId !== null) {
     if (typeof body.ownerUserId !== 'string' || !body.ownerUserId.trim()) return reply(c, { error: 'bad_owner' }, 400);
     const owner = await userRef(c.env, body.ownerUserId.trim());
     if (!owner) return reply(c, { error: 'owner_not_found' }, 400);
     ownerId = owner.id;
+    ownerDisplay = owner.name?.trim() || owner.email;
   }
   // A product to file it under, or a fresh default product of its own.
   let productId: string | null = null;
   if (body?.productId !== undefined && body.productId !== null) {
     if (typeof body.productId !== 'string' || !body.productId.trim()) return reply(c, { error: 'bad_product' }, 400);
-    const product = await c.env.DB.prepare('SELECT id FROM products WHERE id = ?').bind(body.productId.trim()).first<{ id: string }>();
+    const product = await c.env.DB.prepare('SELECT id, is_default FROM products WHERE id = ?').bind(body.productId.trim()).first<{ id: string; is_default: number }>();
     if (!product) return reply(c, { error: 'product_not_found' }, 400);
+    if (product.is_default) return reply(c, { error: 'product_is_default' }, 409);
     productId = body.productId.trim();
   }
   const id = crypto.randomUUID();
-  const product = await productStatements(c.env, { projectId: id, projectSlug: slug, productId, ownerUserId: ownerId, t: now() });
+  const tenantId = ownerId ? (await ensureTenantForOwner(c.env, ownerId, ownerDisplay)).id : null;
+  const product = await productStatements(c.env, { projectId: id, projectSlug: slug, productId, ownerUserId: ownerId, ownerTenantId: tenantId, t: now() });
   try {
     await c.env.DB.batch([
       c.env.DB.prepare(
-        `INSERT INTO projects (id, slug, name, kind, repo, repo_kind, repo_wanted, owner_user_id, created_at, solutions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO projects (id, slug, name, kind, repo, repo_kind, repo_wanted, owner_user_id, tenant_id, created_at, solutions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-        .bind(id, slug, name, kind, repo, repo ? 'repo' : 'none', code === 'create' ? 1 : 0, ownerId, now(), JSON.stringify(solutions)),
+        .bind(id, slug, name, kind, repo, repo ? 'repo' : 'none', code === 'create' ? 1 : 0, ownerId, tenantId, now(), JSON.stringify(solutions)),
       ...(ownerId ? [c.env.DB.prepare('INSERT INTO user_projects (user_id, project_id) VALUES (?, ?)').bind(ownerId, id)] : []),
       ...product,
     ]);
@@ -5427,8 +5433,8 @@ portal.patch('/admin/clients/:userId', async (c) => {
   }
   // Re-grant the account's one first preview.
   if (body?.grantFirstPreview === true) sets.push(['first_preview_at', null]);
-  // The advanced flag: this user may switch factory mode on for a product
-  // they are an owner member of. It no longer gates anything by itself.
+  // The advanced flag: this user may switch factory mode on for a default
+  // product whose single project they own. It no longer gates anything by itself.
   if (body?.advanced !== undefined) {
     if (typeof body.advanced !== 'boolean') return reply(c, { error: 'bad_advanced' }, 400);
     sets.push(['advanced', body.advanced ? 1 : 0]);

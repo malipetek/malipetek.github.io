@@ -582,7 +582,7 @@ const KB_TOOLS = [
  * forget them: anything not named as a writer is treated as read-only.
  */
 const READ_ONLY_TOOLS = new Set(['search_knowledge', 'get_knowledge', 'list_knowledge']);
-const DESTRUCTIVE_TOOLS = new Set(['update_knowledge', 'portal_withdraw', 'submit_change', 'site_publish', 'site_rollback']);
+const DESTRUCTIVE_TOOLS = new Set(['update_knowledge', 'portal_withdraw', 'submit_change', 'site_publish', 'site_rollback', 'owner_product_delete']);
 
 const annotate = (tool: { name: string; title: string }, readOnly: boolean, destructive: boolean) => ({
   title: tool.title,

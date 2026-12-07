@@ -1,8 +1,7 @@
 /*
  * Products (docs/software-factory/products.md): the product owns factory mode,
- * never the viewer. These tests pin the portal payload (factoryEnabled and the
- * per-project product object), the backfill, the default product's hidden
- * fields, the move's emptied-default cleanup, and who may switch factory mode.
+ * never the viewer. These tests pin the backfill, governing tenant, hidden
+ * defaults, slug collisions, move/delete rules, and who may switch factory mode.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -35,7 +34,11 @@ async function fixture() {
       };
       return stmt;
     },
-    async batch(statements: any[]) { return Promise.all(statements.map((s) => s.run())); },
+    async batch(statements: any[]) {
+      const out = [];
+      for (const statement of statements) out.push(await statement.run());
+      return out;
+    },
   };
   const env = { DB, RATE_LIMIT: { async get() { return null; }, async put() {} }, SESSION_SECRET: 'test-project-secret-encryption-key' } as any;
   sql.exec(`INSERT INTO users(id,email,role,created_at,verified_at) VALUES
@@ -58,52 +61,47 @@ async function fixture() {
   return { sql, env, request, project };
 }
 
-test('the backfill gives each existing project its own default product, factory mode copied from the owner', () => {
+test('the backfill copies the project tenant and turns factory on only for an advanced non-admin owner', () => {
   const sql = new DatabaseSync(':memory:');
   applyMigrations(sql, '0061');
   sql.exec(`INSERT INTO users(id,email,role,advanced,created_at,verified_at) VALUES
     ('adv','adv@example.com','client',1,1,1),
-    ('plain','plain@example.com','client',0,1,1);
-    INSERT INTO projects(id,slug,name,kind,created_by,owner_user_id,created_at) VALUES
-    ('pa','proj-a','A','existing','adv','adv',1),
-    ('pb','proj-b','B','existing','plain','plain',1),
-    ('pc','proj-c','C','existing','adv',NULL,1);`);
+    ('plain','plain@example.com','client',0,1,1),
+    ('boss','boss@example.com','admin',1,1,1);
+    INSERT INTO tenants(id,slug,name,owner_user_id,created_at,updated_at) VALUES
+    ('ten_adv','ten-adv','Advanced','adv',1,1),
+    ('ten_plain','ten-plain','Plain','plain',1,1),
+    ('ten_boss','ten-boss','Boss','boss',1,1);
+    INSERT INTO projects(id,slug,name,kind,created_by,owner_user_id,tenant_id,created_at) VALUES
+    ('pa','proj-a','A','existing','adv','adv','ten_adv',1),
+    ('pb','proj-b','B','existing','plain','plain','ten_plain',1),
+    ('pc','proj-c','C','existing','boss','boss','ten_boss',1),
+    ('pd','proj-d','D','existing','adv',NULL,NULL,1);`);
   sql.exec(readFileSync(new URL('../migrations/0061_products.sql', import.meta.url), 'utf8'));
 
   const products = sql.prepare('SELECT * FROM products ORDER BY slug').all() as any[];
-  assert.equal(products.length, 3);
+  assert.equal(products.length, 4);
   for (const product of products) {
     assert.equal(product.is_default, 1);
     assert.equal(product.name, null);
   }
+  const byId = (id: string) => sql.prepare('SELECT factory_enabled, owner_tenant_id, slug FROM products WHERE id = ?').get(id) as any;
+  assert.deepEqual({ ...byId('prod_pa') }, { factory_enabled: 1, owner_tenant_id: 'ten_adv', slug: 'proj-a' });
+  assert.deepEqual({ ...byId('prod_pb') }, { factory_enabled: 0, owner_tenant_id: 'ten_plain', slug: 'proj-b' });
+  assert.deepEqual({ ...byId('prod_pc') }, { factory_enabled: 0, owner_tenant_id: 'ten_boss', slug: 'proj-c' }, 'an admin-owned project backfills with factory off');
+  assert.deepEqual({ ...byId('prod_pd') }, { factory_enabled: 0, owner_tenant_id: null, slug: 'proj-d' });
   const byProject = (id: string) => sql.prepare('SELECT product_id FROM projects WHERE id = ?').get(id) as any;
   assert.equal(byProject('pa').product_id, 'prod_pa');
-  assert.equal(byProject('pc').product_id, 'prod_pc');
-  // Factory mode came from the project owner's advanced flag, not a viewer's.
-  assert.equal((sql.prepare('SELECT factory_enabled FROM products WHERE id = ?').get('prod_pa') as any).factory_enabled, 1);
-  assert.equal((sql.prepare('SELECT factory_enabled FROM products WHERE id = ?').get('prod_pb') as any).factory_enabled, 0);
-  assert.equal((sql.prepare('SELECT factory_enabled FROM products WHERE id = ?').get('prod_pc') as any).factory_enabled, 0);
-  // The owner is the product's owner member; the ownerless project has none.
-  const members = (sql.prepare('SELECT product_id, user_id, role FROM product_members ORDER BY product_id').all() as any[])
-    .map((row) => ({ product_id: row.product_id, user_id: row.user_id, role: row.role }));
-  assert.deepEqual(members, [
-    { product_id: 'prod_pa', user_id: 'adv', role: 'owner' },
-    { product_id: 'prod_pb', user_id: 'plain', role: 'owner' },
-  ]);
+  assert.equal(byProject('pd').product_id, 'prod_pd');
+  assert.equal(sql.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'product_members'").get(), undefined);
 });
 
 test('GET /portal/me: factory mode is the product\'s, not the viewer\'s', async () => {
   const f = await fixture();
   f.project('p1', 'owner');
-  // The owner is a plain client, the viewer is advanced — the viewer used to
-  // see factoryEnabled true through their own flag.
-  f.sql.exec(`INSERT INTO user_projects(user_id,project_id,project_role) VALUES ('viewer','p1','approver');`);
-
-  // No product yet (pre-backfill state is impossible after the migration, so
-  // file the project by hand): a default product with factory off.
-  f.sql.exec(`INSERT INTO products(id,slug,name,is_default,factory_enabled,created_at,updated_at) VALUES ('prod_p1','prod-p1',NULL,1,0,1,1);
-    UPDATE projects SET product_id = 'prod_p1' WHERE id = 'p1';
-    INSERT INTO product_members(product_id,user_id,role,created_at) VALUES ('prod_p1','owner','owner',1);`);
+  f.sql.exec(`INSERT INTO user_projects(user_id,project_id,project_role) VALUES ('viewer','p1','approver');
+    INSERT INTO products(id,slug,name,is_default,factory_enabled,created_at,updated_at) VALUES ('prod_p1','p1',NULL,1,0,1,1);
+    UPDATE projects SET product_id = 'prod_p1' WHERE id = 'p1';`);
 
   const me = await (await (await f.request('viewer'))('GET', '/portal/me')).json() as any;
   const project = me.projects.find((p: any) => p.id === 'p1');
@@ -114,7 +112,7 @@ test('GET /portal/me: factory mode is the product\'s, not the viewer\'s', async 
 test('a reporter never gets factory mode, even on a factory product', async () => {
   const f = await fixture();
   f.project('p1', 'owner');
-  f.sql.exec(`INSERT INTO products(id,slug,name,is_default,factory_enabled,created_at,updated_at) VALUES ('prod_p1','prod-p1','Named',0,1,1,1);
+  f.sql.exec(`INSERT INTO products(id,slug,name,is_default,factory_enabled,created_at,updated_at) VALUES ('prod_p1','p1','Named',0,1,1,1);
     UPDATE projects SET product_id = 'prod_p1' WHERE id = 'p1';
     INSERT INTO user_projects(user_id,project_id,project_role) VALUES ('reporter','p1','reporter'),('viewer','p1','approver');`);
 
@@ -124,73 +122,81 @@ test('a reporter never gets factory mode, even on a factory product', async () =
   assert.equal(project.factoryEnabled, false);
   assert.equal(project.product.factoryEnabled, true, 'the product still reports its own flag');
 
-  // An approver on the same product sees it on.
   const other = await (await (await f.request('viewer'))('GET', '/portal/me')).json() as any;
   assert.equal(other.projects.find((p: any) => p.id === 'p1').factoryEnabled, true);
 });
 
-test('project creation files a default product: the portal and the admin route', async () => {
+test('project creation files a default product with factory off, the project tenant, and a collision-safe slug', async () => {
   const f = await fixture();
   const client = await f.request('owner');
   const res = await client('POST', '/portal/projects', { kind: 'existing', name: 'Client Site', brief: { what: 'A site', goal: 'Keep it', where: 'the page copy' } });
   assert.equal(res.status, 201, JSON.stringify(await res.json()));
-  const projectId = f.sql.prepare("SELECT id FROM projects WHERE slug = 'client-site'").get() as any;
-  const product = f.sql.prepare('SELECT * FROM products WHERE id = ?').get(`prod_${projectId.id}`) as any;
+  const projectRow = f.sql.prepare("SELECT id, tenant_id, product_id FROM projects WHERE slug = 'client-site'").get() as any;
+  assert.equal(projectRow.tenant_id, 'ten_owner');
+  const product = f.sql.prepare('SELECT * FROM products WHERE id = ?').get(projectRow.product_id) as any;
   assert.ok(product, 'a default product was made');
   assert.equal(product.is_default, 1);
   assert.equal(product.name, null, 'a default product stays invisible: no name');
-  assert.equal(product.factory_enabled, 0, 'the owner is not advanced');
-  assert.equal(f.sql.prepare('SELECT product_id FROM projects WHERE id = ?').get(projectId.id)!.product_id, product.id);
-  assert.ok(f.sql.prepare("SELECT 1 FROM product_members WHERE product_id = ? AND user_id = 'owner' AND role = 'owner'").get(product.id));
+  assert.equal(product.factory_enabled, 0, 'new default products always start with factory off');
+  assert.equal(product.owner_tenant_id, 'ten_owner');
+  assert.equal(product.slug, 'client-site');
 
   // An advanced client's new default product still starts with factory mode
   // off: users.advanced is only permission to switch it on, never the switch.
   const advanced = await f.request('advanced');
   const res2 = await advanced('POST', '/portal/projects', { kind: 'existing', name: 'Factory Site', brief: { what: 'A site', goal: 'Keep it', where: 'the page copy' } });
   assert.equal(res2.status, 201);
-  const factoryProduct = f.sql.prepare('SELECT factory_enabled FROM products WHERE id = (SELECT product_id FROM projects WHERE slug = ?)').get('factory-site') as any;
-  assert.equal(factoryProduct.factory_enabled, 0);
+  const factoryProduct = f.sql.prepare('SELECT factory_enabled, owner_tenant_id FROM products WHERE id = (SELECT product_id FROM projects WHERE slug = ?)').get('factory-site') as any;
+  assert.deepEqual({ ...factoryProduct }, { factory_enabled: 0, owner_tenant_id: 'ten_advanced' });
+
+  // A named product already holding the plain slug does not break the default:
+  // the same unique-slug helper moves it to `-2`.
+  const admin = await f.request('admin');
+  const named = await admin('POST', '/admin/products', { name: 'Collision Site' });
+  assert.equal(named.status, 201);
+  const res3 = await client('POST', '/portal/projects', { kind: 'existing', name: 'Collision Site', brief: { what: 'A site', goal: 'Keep it', where: 'the page copy' } });
+  assert.equal(res3.status, 201, JSON.stringify(await res3.json()));
+  const collision = f.sql.prepare('SELECT slug FROM products WHERE id = (SELECT product_id FROM projects WHERE slug = ?)').get('collision-site') as any;
+  assert.equal(collision.slug, 'collision-site-2');
 
   // The admin route takes a productId instead of making a default.
-  const admin = await f.request('admin');
   const created = await admin('POST', '/admin/products', { name: 'Suite' });
   assert.equal(created.status, 201);
   const suite = (await created.json()) as any;
-  assert.equal(suite.isDefault, false);
-  const res3 = await admin('POST', '/admin/projects', { name: 'Suite App', slug: 'suite-app', ownerUserId: 'owner', productId: suite.id });
-  assert.equal(res3.status, 201, JSON.stringify(await res3.json()));
+  const res4 = await admin('POST', '/admin/projects', { name: 'Suite App', slug: 'suite-app', ownerUserId: 'owner', productId: suite.id });
+  assert.equal(res4.status, 201, JSON.stringify(await res4.json()));
   assert.equal(f.sql.prepare('SELECT product_id FROM projects WHERE slug = ?').get('suite-app')!.product_id, suite.id);
-  // Without a productId the admin route also gets a default product.
-  const res4 = await admin('POST', '/admin/projects', { name: 'Bare', slug: 'bare' });
-  assert.equal(res4.status, 201);
-  const bare = f.sql.prepare('SELECT product_id FROM projects WHERE slug = ?').get('bare') as any;
-  assert.ok(f.sql.prepare('SELECT is_default FROM products WHERE id = ?').get(bare.product_id));
 
-  // The portal route files into a product the client belongs to, and refuses
-  // one they do not.
-  await admin('PUT', `/admin/products/${suite.id}/members`, { userId: 'owner@example.com', role: 'member' });
-  const res5 = await client('POST', '/portal/projects', { kind: 'existing', name: 'Joined Site', productId: suite.id, brief: { what: 'A site', goal: 'Keep it', where: 'the page copy' } });
-  assert.equal(res5.status, 201, JSON.stringify(await res5.json()));
-  assert.equal(f.sql.prepare('SELECT product_id FROM projects WHERE slug = ?').get('joined-site')!.product_id, suite.id);
+  // Without product memberships, product grouping is admin-only: even the
+  // owner of a project inside the product cannot file another one into it.
+  const joined = await client('POST', '/portal/projects', { kind: 'existing', name: 'Joined Site', productId: suite.id, brief: { what: 'A site', goal: 'Keep it', where: 'the page copy' } });
+  assert.equal(joined.status, 403);
   const stranger = await f.request('viewer');
   const refused = await stranger('POST', '/portal/projects', { kind: 'existing', name: 'Foreign Site', productId: suite.id, brief: { what: 'A site', goal: 'Keep it', where: 'the page copy' } });
   assert.equal(refused.status, 403);
 });
 
-test('moving a project out of its default product deletes the emptied product', async () => {
+test('moving a project: a default target is 409, and an emptied default is deleted', async () => {
   const f = await fixture();
   const admin = await f.request('admin');
   const res = await admin('POST', '/admin/projects', { name: 'Alone', slug: 'alone', ownerUserId: 'owner' });
   assert.equal(res.status, 201);
+  const alone = (await res.json()) as any;
   const defaultProduct = f.sql.prepare('SELECT id FROM products WHERE id = (SELECT product_id FROM projects WHERE slug = ?)').get('alone') as any;
-  const suite = (await (await admin('POST', '/admin/products', { name: 'Suite' })).json()) as any;
 
-  const move = await admin('POST', `/admin/products/${suite.id}/projects`, { projectId: (await res.json() as any).id });
+  const intoDefault = await admin('POST', `/admin/products/${defaultProduct.id}/projects`, { projectId: alone.id });
+  assert.equal(intoDefault.status, 409);
+  assert.equal(((await intoDefault.json()) as any).error, 'product_is_default');
+  const createIntoDefault = await admin('POST', '/admin/projects', { name: 'No Default Join', slug: 'no-default-join', ownerUserId: 'owner', productId: defaultProduct.id });
+  assert.equal(createIntoDefault.status, 409);
+  assert.equal(((await createIntoDefault.json()) as any).error, 'product_is_default');
+
+  const suite = (await (await admin('POST', '/admin/products', { name: 'Suite' })).json()) as any;
+  const move = await admin('POST', `/admin/products/${suite.id}/projects`, { projectId: alone.id });
   assert.equal(move.status, 200);
   const result = (await move.json()) as any;
   assert.equal(result.deletedProductId, defaultProduct.id);
   assert.equal(f.sql.prepare('SELECT COUNT(*) AS n FROM products WHERE id = ?').get(defaultProduct.id)!.n, 0, 'the emptied default product is gone');
-  assert.equal(f.sql.prepare('SELECT COUNT(*) AS n FROM product_members WHERE product_id = ?').get(defaultProduct.id)!.n, 0, 'its members went with it');
   assert.equal(f.sql.prepare('SELECT product_id FROM projects WHERE slug = ?').get('alone')!.product_id, suite.id);
 
   // Moving a project out of a non-default product leaves it standing.
@@ -203,76 +209,96 @@ test('moving a project out of its default product deletes the emptied product', 
   assert.equal(f.sql.prepare('SELECT COUNT(*) AS n FROM products WHERE id = ?').get(suite.id)!.n, 1);
 });
 
-test('factory mode switches for an admin and an advanced owner member, nobody else', async () => {
+test('factory mode switches for an admin and the advanced owner of a default product, never for named-product owners', async () => {
   const f = await fixture();
   const admin = await f.request('admin');
-  const res = await admin('POST', '/admin/projects', { name: 'Thing', slug: 'thing', ownerUserId: 'owner' });
+  const res = await admin('POST', '/admin/projects', { name: 'Thing', slug: 'thing', ownerUserId: 'advanced' });
   const projectId = ((await res.json()) as any).id;
   const productId = f.sql.prepare('SELECT product_id FROM projects WHERE id = ?').get(projectId)!.product_id as string;
 
-  // Admin may switch it.
   const byAdmin = await admin('PATCH', `/admin/products/${productId}`, { factoryEnabled: true });
   assert.equal(byAdmin.status, 200);
   assert.equal(f.sql.prepare('SELECT factory_enabled FROM products WHERE id = ?').get(productId)!.factory_enabled, 1);
   await admin('PATCH', `/admin/products/${productId}`, { factoryEnabled: false });
 
-  // A non-advanced owner member may rename but may not touch factory mode.
-  const owner = await f.request('owner');
-  const renamed = await owner('PATCH', `/admin/products/${productId}`, { name: 'Their Product' });
-  assert.equal(renamed.status, 200, JSON.stringify(await renamed.json()));
-  const denied = await owner('PATCH', `/admin/products/${productId}`, { factoryEnabled: true });
-  assert.equal(denied.status, 403, JSON.stringify(await denied.json()));
-  assert.equal(f.sql.prepare('SELECT factory_enabled FROM products WHERE id = ?').get(productId)!.factory_enabled, 0);
-
-  // An advanced owner member may. 'advanced' becomes a second owner member.
-  await admin('PUT', `/admin/products/${productId}/members`, { userId: 'advanced@example.com', role: 'owner' });
+  // The advanced owner of the default product's single project may switch it.
   const advanced = await f.request('advanced');
   const allowed = await advanced('PATCH', `/admin/products/${productId}`, { factoryEnabled: true });
   assert.equal(allowed.status, 200, JSON.stringify(await allowed.json()));
   assert.equal(f.sql.prepare('SELECT factory_enabled FROM products WHERE id = ?').get(productId)!.factory_enabled, 1);
 
-  // A plain member, even advanced, may not patch the product at all.
-  await admin('PUT', `/admin/products/${productId}/members`, { userId: 'advanced@example.com', role: 'member' });
-  const asMember = await advanced('PATCH', `/admin/products/${productId}`, { factoryEnabled: false });
-  assert.equal(asMember.status, 403);
-  // And an unrelated advanced client is not a member at all.
+  // Even that owner may not name it; naming is admin-only.
+  assert.equal((await advanced('PATCH', `/admin/products/${productId}`, { name: 'Theirs' })).status, 403);
+
+  // A non-advanced owner may not switch their own default product.
+  const res2 = await admin('POST', '/admin/projects', { name: 'Plain Thing', slug: 'plain-thing', ownerUserId: 'owner' });
+  const plainProduct = f.sql.prepare('SELECT product_id FROM projects WHERE id = ?').get(((await res2.json()) as any).id)!.product_id as string;
+  const owner = await f.request('owner');
+  assert.equal((await owner('PATCH', `/admin/products/${plainProduct}`, { factoryEnabled: true })).status, 403);
+
+  // An unrelated advanced client gets nothing.
   const stranger = await f.request('viewer');
   assert.equal((await stranger('PATCH', `/admin/products/${productId}`, { factoryEnabled: false })).status, 403);
+
+  // Once named, the product is admin-only even for its project owner.
+  const named = await admin('PATCH', `/admin/products/${productId}`, { name: 'Thing Product' });
+  assert.equal(named.status, 200);
+  assert.equal(((await named.json()) as any).isDefault, false);
+  assert.equal((await advanced('PATCH', `/admin/products/${productId}`, { factoryEnabled: false })).status, 403);
+  assert.equal((await admin('PATCH', `/admin/products/${productId}`, { factoryEnabled: false })).status, 200);
 });
 
-test('product routes: list, create, rename promotes a default, members by email', async () => {
+test('product routes: named-only list, includeDefault, exact fields, rename clears default, delete rules', async () => {
   const f = await fixture();
   const admin = await f.request('admin');
   await admin('POST', '/admin/projects', { name: 'One', slug: 'one', ownerUserId: 'owner' });
   const defaultProduct = f.sql.prepare('SELECT id FROM products WHERE is_default = 1').get() as any;
 
-  const list = await admin('GET', '/admin/products');
+  let list = await admin('GET', '/admin/products');
   assert.equal(list.status, 200);
-  const products = ((await list.json()) as any).products;
-  const def = products.find((p: any) => p.id === defaultProduct.id);
-  assert.equal(def.name, null);
-  assert.equal(def.isDefault, true);
-  assert.deepEqual(def.members, [{ userId: 'owner', role: 'owner', email: 'owner@example.com', name: null }]);
+  assert.deepEqual(((await list.json()) as any).products, [], 'defaults are hidden by default');
 
-  // Naming the default product promotes it into view.
+  const created = await admin('POST', '/admin/products', { name: 'Suite', ownerTenantId: 'ten_owner' });
+  assert.equal(created.status, 201);
+  const suite = (await created.json()) as any;
+  assert.equal(suite.ownerTenantId, 'ten_owner');
+
+  list = await admin('GET', '/admin/products');
+  const products = ((await list.json()) as any).products;
+  assert.equal(products.length, 1);
+  assert.equal(products[0].id, suite.id);
+  assert.deepEqual(Object.keys(products[0]).sort(), ['factoryEnabled', 'id', 'isDefault', 'name', 'ownerTenantId', 'projectIds', 'slug']);
+  assert.equal(products[0].members, undefined);
+
+  const all = await admin('GET', '/admin/products?includeDefault=1');
+  const listed = ((await all.json()) as any).products;
+  assert.equal(listed.length, 2);
+  assert.ok(listed.some((p: any) => p.id === defaultProduct.id && p.isDefault));
+
+  // Naming the default product clears is_default.
   const renamed = await admin('PATCH', `/admin/products/${defaultProduct.id}`, { name: 'One Product' });
   assert.equal(renamed.status, 200);
   assert.equal(((await renamed.json()) as any).isDefault, false);
   assert.equal(f.sql.prepare('SELECT is_default, name FROM products WHERE id = ?').get(defaultProduct.id)!.name, 'One Product');
 
-  // Members come and go by email too.
-  const member = await admin('PUT', `/admin/products/${defaultProduct.id}/members`, { userId: 'viewer@example.com', role: 'member' });
-  assert.equal(member.status, 200);
-  const removed = await admin('DELETE', `/admin/products/${defaultProduct.id}/members`, { userId: 'viewer@example.com' });
-  assert.equal(removed.status, 200);
-  assert.equal(f.sql.prepare("SELECT COUNT(*) AS n FROM product_members WHERE product_id = ? AND user_id = 'viewer'").get(defaultProduct.id)!.n, 0);
+  // A named product holding a project cannot be deleted; an empty named one can.
+  const nonEmpty = await admin('DELETE', `/admin/products/${defaultProduct.id}`);
+  assert.equal(nonEmpty.status, 409);
+  assert.equal(((await nonEmpty.json()) as any).error, 'product_not_empty');
+  const empty = (await (await admin('POST', '/admin/products', { name: 'Empty' })).json()) as any;
+  assert.equal((await admin('DELETE', `/admin/products/${empty.id}`)).status, 200);
+  assert.equal(f.sql.prepare('SELECT COUNT(*) AS n FROM products WHERE id = ?').get(empty.id)!.n, 0);
 
-  // Non-admins get nothing but the PATCH they are an owner member of.
+  // Even an empty default product is not DELETE-able by hand.
+  f.sql.exec(`INSERT INTO products(id,slug,name,is_default,factory_enabled,created_at,updated_at) VALUES ('empty-default','empty-default',NULL,1,0,1,1)`);
+  assert.equal((await admin('DELETE', '/admin/products/empty-default')).status, 409);
+
+  // Non-admins get nothing but the default-product PATCH the guard allows.
   const owner = await f.request('owner');
   assert.equal((await owner('GET', '/admin/products')).status, 403);
   assert.equal((await owner('POST', '/admin/products', { name: 'X' })).status, 403);
-  assert.equal((await owner('POST', `/admin/products/${defaultProduct.id}/projects`, { projectId: 'x' })).status, 403);
-  assert.equal((await owner('PUT', `/admin/products/${defaultProduct.id}/members`, { userId: 'viewer', role: 'member' })).status, 403);
+  assert.equal((await owner('POST', `/admin/products/${suite.id}/projects`, { projectId: 'x' })).status, 403);
+  assert.equal((await owner('DELETE', `/admin/products/${suite.id}`)).status, 403);
 });
 
 test('the owner product tools reach the same admin endpoints and their permission checks', async () => {
@@ -286,13 +312,25 @@ test('the owner product tools reach the same admin endpoints and their permissio
   const adminToken = await session('admin', 'products-admin-session');
   const created = (await callClientTool(f.env, ctx, adminToken, 'owner_product_create', { name: 'Suite' })) as any;
   assert.equal(created.name, 'Suite');
+  assert.deepEqual(Object.keys(created).sort(), ['factoryEnabled', 'id', 'isDefault', 'name', 'ownerTenantId', 'projectIds', 'slug']);
   const updated = (await callClientTool(f.env, ctx, adminToken, 'owner_product_update', { product_id: created.id, factory_enabled: true })) as any;
   assert.equal(updated.factoryEnabled, true);
   const listed = (await callClientTool(f.env, ctx, adminToken, 'owner_products', {})) as any;
   assert.ok(listed.products.some((product: any) => product.id === created.id && product.factoryEnabled));
-  await callClientTool(f.env, ctx, adminToken, 'owner_product_member', { product_id: created.id, user_id: 'viewer@example.com', role: 'member' });
-  const afterRemove = (await callClientTool(f.env, ctx, adminToken, 'owner_product_member', { product_id: created.id, user_id: 'viewer@example.com', remove: true })) as any;
-  assert.equal(afterRemove.members.length, 0);
+  const deleted = (await callClientTool(f.env, ctx, adminToken, 'owner_product_delete', { product_id: created.id })) as any;
+  assert.equal(deleted.ok, true);
+
+  const admin = await f.request('admin');
+  const project = (await (await admin('POST', '/admin/projects', { name: 'Tooled', slug: 'tooled', ownerUserId: 'owner' })).json()) as any;
+  const defaultProduct = f.sql.prepare('SELECT product_id FROM projects WHERE id = ?').get(project.id)!;
+  const target = (await callClientTool(f.env, ctx, adminToken, 'owner_product_create', { name: 'Target' })) as any;
+  await assert.rejects(
+    callClientTool(f.env, ctx, adminToken, 'owner_product_move_project', { product_id: defaultProduct.product_id, project_id: project.id }),
+    /product_is_default/,
+  );
+  const moved = (await callClientTool(f.env, ctx, adminToken, 'owner_product_move_project', { product_id: target.id, project_id: project.id })) as any;
+  assert.equal(moved.deletedProductId, defaultProduct.product_id);
+  await assert.rejects(callClientTool(f.env, ctx, adminToken, 'owner_product_delete', { product_id: target.id }), /product_not_empty/);
 
   const clientToken = await session('owner', 'products-client-session');
   await assert.rejects(callClientTool(f.env, ctx, clientToken, 'owner_products', {}), /forbidden/);
