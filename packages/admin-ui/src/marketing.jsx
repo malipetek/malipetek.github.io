@@ -183,15 +183,18 @@ function ReplyStatus({ kind }) {
   return <StateIndicator state={s.state} tone={s.tone} label={s.label} />;
 }
 
+/** The blocked line when no sender is bound, naming the exact reason. */
+function senderBlockedState(senderState) {
+  const reason = senderState?.reason;
+  const short =
+    reason === 'ses_unconfigured' ? 'SES has no keys' : reason === 'sender_unbound' ? 'no sender bound' : (REASONS[reason] ?? reason ?? 'no sender bound');
+  return { state: 'blocked', tone: 'bad', text: `Can't send: ${short}`, live: false };
+}
+
 /** The one-line state beside the Marketing title: running, paused, or blocked. */
 function deskState(overview) {
   const { settings, bound, senderState, autoResume } = overview;
-  if (!bound) {
-    const reason = senderState?.reason;
-    const short =
-      reason === 'ses_unconfigured' ? 'SES has no keys' : reason === 'sender_unbound' ? 'no sender bound' : (REASONS[reason] ?? reason ?? 'no sender bound');
-    return { state: 'blocked', tone: 'bad', text: `Can't send: ${short}`, live: false };
-  }
+  if (!bound) return senderBlockedState(senderState);
   if (!settings.postalAddress) return { state: 'blocked', tone: 'bad', text: "Can't send: no postal address", live: false };
   if (!settings.live) {
     if (autoResume?.autoPausedAt) {
@@ -299,6 +302,11 @@ function ResourceNote({ resource, label, empty, hint, action, variant = 'rows', 
   return empty ? <EmptyState title={empty} hint={hint} action={action} /> : null;
 }
 
+/** DataTable state from a useResource result: error, loading, or ready. */
+function tableState(resource) {
+  return resource.error ? 'error' : resource.loading && !resource.data ? 'loading' : 'ready';
+}
+
 /** Split master-detail layout with an overlay scrim behind the Inspector at ≤900px. */
 function SplitPane({ inspector, onClose, children }) {
   return (
@@ -316,6 +324,258 @@ function SplitPane({ inspector, onClose, children }) {
 
 const runMessage = (result) =>
   result?.reason ? (REASONS[result.reason] ?? `Nothing sent: ${result.reason}`) : `Sent ${result?.sent ?? 0}${result?.failed ? `, ${result.failed} failed` : ''}.`;
+
+/** The loaded contacts and their paging window, or empty placeholders while loading. */
+function contactsPage(people) {
+  const contacts = people.data?.contacts ?? [];
+  return {
+    contacts,
+    paging: { total: people.data?.total ?? contacts.length, page: people.data?.page ?? 200 },
+  };
+}
+
+/** The overflow item that flips the outreach switch, labelled for its current state. */
+function sendingOverflowItem(sending, settings) {
+  return {
+    label: settings.live ? 'Pause sending' : 'Go live',
+    disabled: sending.disabled,
+    disabledReason: sending.disabledReason,
+    danger: !settings.live,
+    run: sending.toggle,
+  };
+}
+
+/** Each tab's primary header action and overflow menu, from one table. */
+const TAB_HEADERS = {
+  overview(h) {
+    return {
+      action: !h.settings.live ? (
+        <Button kind={h.primaryKind} disabled={h.sendDisabled} disabledReason={h.sendDisabledReason} onClick={h.startSending}>
+          Go live
+        </Button>
+      ) : (
+        <Button
+          kind={h.primaryKind}
+          title="Read the next first emails one by one: let each go, rewrite it, or cancel it."
+          onClick={h.openReview}
+        >
+          Review next
+        </Button>
+      ),
+      overflow: [
+        h.settings.live ? h.sendingItem : { label: 'Review next', run: h.openReview },
+        { label: 'Run now', run: h.runNow },
+        { separator: true },
+        { label: 'Add contact', run: h.openContact },
+        { label: 'Import CSV', run: h.openImport },
+        { label: 'Compose', run: h.composeEmail },
+        { label: 'Draft posts', run: h.draftPosts },
+        { separator: true },
+        h.settingsItem,
+      ],
+    };
+  },
+  contacts(h) {
+    return {
+      action: (
+        <Button kind={h.primaryKind} onClick={h.openContact}>
+          Add contact
+        </Button>
+      ),
+      overflow: [
+        { label: 'Import CSV', run: h.openImport },
+        { label: `Queue selected (${h.selectedBulk.size})`, run: h.openBulkQueue },
+        { separator: true },
+        ...h.deskItems,
+      ],
+    };
+  },
+  email(h) {
+    return {
+      action: (
+        <Button
+          kind={h.primaryKind}
+          title="Read the next first emails one by one: let each go, rewrite it, or cancel it."
+          onClick={h.openReview}
+        >
+          Review next
+        </Button>
+      ),
+      overflow: [
+        { label: 'Compose email', run: h.composeEmail },
+        {
+          label: 'Re-render scheduled',
+          hint: 'Re-render unedited scheduled emails using current sequence wording',
+          run: h.rerenderScheduled,
+        },
+        { separator: true },
+        ...h.deskItems,
+      ],
+    };
+  },
+  posts(h) {
+    return {
+      action: (
+        <Button kind={h.primaryKind} onClick={h.draftPosts}>
+          Draft posts
+        </Button>
+      ),
+      overflow: [
+        { label: 'Compose post', run: h.composePost },
+        { separator: true },
+        ...h.deskItems,
+      ],
+    };
+  },
+  sequences(h) {
+    return {
+      action: !h.settings.live ? (
+        <Button kind={h.primaryKind} disabled={h.sendDisabled} disabledReason={h.sendDisabledReason} onClick={h.startSending}>
+          Go live
+        </Button>
+      ) : null,
+      overflow: [
+        { label: 'Re-render scheduled', run: h.rerenderScheduled },
+        { separator: true },
+        ...(h.settings.live ? h.deskItems : [{ label: 'Run now', run: h.runNow }, { separator: true }, h.settingsItem]),
+      ],
+    };
+  },
+};
+
+const noHeader = { action: null, overflow: [] };
+
+/** The tab pane: one component per tab, selected by the current tab value. */
+function DeskTabBody({ tab, desk }) {
+  const { settings, health } = desk.overview;
+  if (tab === 'overview') {
+    return (
+      <OverviewTab
+        api={desk.api}
+        tick={desk.tick}
+        health={health}
+        overview={desk.overview}
+        inspector={desk.inspector}
+        setInspector={desk.setInspector}
+        closeInspector={desk.closeInspector}
+        onTab={desk.goTab}
+        onToggleSending={desk.toggleSending}
+        onRunNow={desk.runNow}
+        onDraftPosts={desk.draftPosts}
+        onOptOut={desk.optOutContact}
+        onRefresh={desk.refresh}
+        notify={desk.notify}
+        sendDisabled={desk.sendDisabled}
+        sendDisabledReason={desk.sendDisabledReason}
+      />
+    );
+  }
+  if (tab === 'contacts') {
+    return (
+      <ContactsTab
+        api={desk.api}
+        tick={desk.tick}
+        overview={desk.overview}
+        people={desk.people}
+        contacts={desk.contacts}
+        paging={desk.paging}
+        filters={desk.filters}
+        filter={desk.filter}
+        selectedBulk={desk.selectedBulk}
+        setSelectedBulk={desk.setSelectedBulk}
+        bulk={desk.bulk}
+        inspector={desk.inspector}
+        setInspector={desk.setInspector}
+        closeInspector={desk.closeInspector}
+        onOptOut={desk.optOutContact}
+        onRefresh={desk.refresh}
+        notify={desk.notify}
+        onAddContact={desk.openContact}
+        onImport={desk.openImport}
+      />
+    );
+  }
+  if (tab === 'email') {
+    return (
+      <EmailTab
+        api={desk.api}
+        run={desk.run}
+        tick={desk.tick}
+        events={desk.overview.events}
+        sequences={desk.overview.sequences}
+        inspector={desk.inspector}
+        setInspector={desk.setInspector}
+        closeInspector={desk.closeInspector}
+        onOptOut={desk.optOutContact}
+        onRefresh={desk.refresh}
+        notify={desk.notify}
+      />
+    );
+  }
+  if (tab === 'posts') {
+    return (
+      <PostsTab
+        api={desk.api}
+        run={desk.run}
+        mutate={desk.mutate}
+        ask={desk.ask}
+        tick={desk.tick}
+        holdHours={settings.postHoldHours ?? 0}
+        inspector={desk.inspector}
+        setInspector={desk.setInspector}
+        closeInspector={desk.closeInspector}
+        onRefresh={desk.refresh}
+        notify={desk.notify}
+      />
+    );
+  }
+  if (tab === 'sequences') {
+    return (
+      <SequencesTab
+        api={desk.api}
+        sequences={desk.overview.sequences}
+        inspector={desk.inspector}
+        setInspector={desk.setInspector}
+        closeInspector={desk.closeInspector}
+      />
+    );
+  }
+  return null;
+}
+
+/** The create modals: CSV import, bulk queue, one contact, or a one-off compose. */
+function DeskModals({ modal, api, overview, contacts, selectedBulk, onClearBulk, onClose, onDone }) {
+  const kind = modal?.kind;
+  if (kind === 'import') {
+    return <ImportModal sequences={overview.sequences} onClose={onClose} onDone={onDone} api={api} />;
+  }
+  if (kind === 'bulkqueue') {
+    return (
+      <BulkQueueModal
+        api={api}
+        sequences={overview.sequences}
+        ids={[...selectedBulk]}
+        onClose={onClose}
+        onDone={(message) => { onClearBulk(); onDone(message); }}
+      />
+    );
+  }
+  if (kind === 'contact') {
+    return <ContactModal sequences={overview.sequences} api={api} onClose={onClose} onSaved={onDone} />;
+  }
+  if (kind === 'compose') {
+    return (
+      <ComposeModal
+        initialChannel={modal.channel}
+        contacts={contacts.filter((c) => !['opted_out', 'bounced'].includes(c.status))}
+        api={api}
+        onClose={onClose}
+        onSaved={onDone}
+      />
+    );
+  }
+  return null;
+}
 
 export function MarketingView() {
   const { api, act, ask, notify, open } = useAdmin();
@@ -341,8 +601,7 @@ export function MarketingView() {
     return api('GET', `/admin/marketing/contacts${search ? `?${search}` : ''}`);
   }, [api, filters, needContacts]);
   const overview = desk.data;
-  const contacts = people.data?.contacts ?? [];
-  const paging = { total: people.data?.total ?? contacts.length, page: people.data?.page ?? 200 };
+  const { contacts, paging } = contactsPage(people);
   const { reload: reloadDesk } = desk;
   const { reload: reloadPeople } = people;
   const load = useCallback(() => {
@@ -390,9 +649,15 @@ export function MarketingView() {
     );
   }
 
-  const { settings, health } = overview;
+  const { settings } = overview;
   const state = deskState(overview);
   const startSending = sending.start;
+  const openContact = () => setModal({ kind: 'contact' });
+  const openImport = () => setModal({ kind: 'import' });
+  const openBulkQueue = () => setModal({ kind: 'bulkqueue' });
+  const openReview = () => setInspector({ kind: 'review' });
+  const composeEmail = () => setModal({ kind: 'compose', channel: 'email' });
+  const composePost = () => setModal({ kind: 'compose', channel: 'x' });
   const bulk = (action) => {
     void mutate(
       () => api('POST', '/admin/marketing/contacts/bulk', { action, ids: [...selectedBulk] }),
@@ -417,103 +682,66 @@ export function MarketingView() {
   const quietHeader = Boolean(inspector) || Boolean(modal);
   const headerPrimaryKind = quietHeader ? 'default' : 'primary';
 
-  const sendingOverflowItem = {
-    label: settings.live ? 'Pause sending' : 'Go live',
-    disabled: sendDisabled,
-    disabledReason: sendDisabledReason,
-    danger: !settings.live,
-    run: toggleSending,
-  };
+  const sendingItem = sendingOverflowItem(sending, settings);
   const settingsItem = { label: 'Marketing settings…', run: openMarketingSettings };
-  const deskOverflowItems = [
+  const deskItems = [
     { label: 'Run now', run: runNow },
-    sendingOverflowItem,
+    sendingItem,
     { separator: true },
     settingsItem,
   ];
+  const header = {
+    settings,
+    primaryKind: headerPrimaryKind,
+    sendDisabled,
+    sendDisabledReason,
+    startSending,
+    openReview,
+    openContact,
+    openImport,
+    openBulkQueue,
+    composeEmail,
+    composePost,
+    runNow,
+    rerenderScheduled,
+    draftPosts,
+    selectedBulk,
+    sendingItem,
+    settingsItem,
+    deskItems,
+  };
+  const { action: headerAction, overflow: headerOverflow } = TAB_HEADERS[tab]?.(header) ?? noHeader;
 
-  let headerAction = null;
-  let headerOverflow = [];
-  if (tab === 'overview') {
-    headerAction = !settings.live ? (
-      <Button kind={headerPrimaryKind} disabled={sendDisabled} disabledReason={sendDisabledReason} onClick={startSending}>
-        Go live
-      </Button>
-    ) : (
-      <Button
-        kind={headerPrimaryKind}
-        title="Read the next first emails one by one: let each go, rewrite it, or cancel it."
-        onClick={() => setInspector({ kind: 'review' })}
-      >
-        Review next
-      </Button>
-    );
-    headerOverflow = [
-      settings.live ? sendingOverflowItem : { label: 'Review next', run: () => setInspector({ kind: 'review' }) },
-      { label: 'Run now', run: runNow },
-      { separator: true },
-      { label: 'Add contact', run: () => setModal({ kind: 'contact' }) },
-      { label: 'Import CSV', run: () => setModal({ kind: 'import' }) },
-      { label: 'Compose', run: () => setModal({ kind: 'compose', channel: 'email' }) },
-      { label: 'Draft posts', run: draftPosts },
-      { separator: true },
-      settingsItem,
-    ];
-  } else if (tab === 'contacts') {
-    headerAction = (
-      <Button kind={headerPrimaryKind} onClick={() => setModal({ kind: 'contact' })}>
-        Add contact
-      </Button>
-    );
-    headerOverflow = [
-      { label: 'Import CSV', run: () => setModal({ kind: 'import' }) },
-      { label: `Queue selected (${selectedBulk.size})`, run: () => setModal({ kind: 'bulkqueue' }) },
-      { separator: true },
-      ...deskOverflowItems,
-    ];
-  } else if (tab === 'email') {
-    headerAction = (
-      <Button
-        kind={headerPrimaryKind}
-        title="Read the next first emails one by one: let each go, rewrite it, or cancel it."
-        onClick={() => setInspector({ kind: 'review' })}
-      >
-        Review next
-      </Button>
-    );
-    headerOverflow = [
-      { label: 'Compose email', run: () => setModal({ kind: 'compose', channel: 'email' }) },
-      {
-        label: 'Re-render scheduled',
-        hint: 'Re-render unedited scheduled emails using current sequence wording',
-        run: rerenderScheduled,
-      },
-      { separator: true },
-      ...deskOverflowItems,
-    ];
-  } else if (tab === 'posts') {
-    headerAction = (
-      <Button kind={headerPrimaryKind} onClick={draftPosts}>
-        Draft posts
-      </Button>
-    );
-    headerOverflow = [
-      { label: 'Compose post', run: () => setModal({ kind: 'compose', channel: 'x' }) },
-      { separator: true },
-      ...deskOverflowItems,
-    ];
-  } else if (tab === 'sequences') {
-    headerAction = !settings.live ? (
-      <Button kind={headerPrimaryKind} disabled={sendDisabled} disabledReason={sendDisabledReason} onClick={startSending}>
-        Go live
-      </Button>
-    ) : null;
-    headerOverflow = [
-      { label: 'Re-render scheduled', run: rerenderScheduled },
-      { separator: true },
-      ...(settings.live ? deskOverflowItems : [{ label: 'Run now', run: runNow }, { separator: true }, settingsItem]),
-    ];
-  }
+  const deskProps = {
+    api,
+    tick,
+    overview,
+    contacts,
+    people,
+    paging,
+    filters,
+    filter,
+    selectedBulk,
+    setSelectedBulk,
+    bulk,
+    inspector,
+    setInspector,
+    closeInspector,
+    optOutContact,
+    refresh,
+    notify,
+    run,
+    mutate,
+    ask,
+    goTab,
+    toggleSending,
+    runNow,
+    draftPosts,
+    sendDisabled,
+    sendDisabledReason,
+    openContact,
+    openImport,
+  };
 
   return (
     <div className="ui-workspace aw-mk" onKeyDown={closeOnEscape(Boolean(inspector), closeInspector)}>
@@ -540,112 +768,18 @@ export function MarketingView() {
         ]}
       />
 
-      {tab === 'overview' ? (
-        <OverviewTab
-          api={api}
-          tick={tick}
-          health={health}
-          overview={overview}
-          inspector={inspector}
-          setInspector={setInspector}
-          closeInspector={closeInspector}
-          onTab={goTab}
-          onToggleSending={toggleSending}
-          onRunNow={runNow}
-          onDraftPosts={draftPosts}
-          onOptOut={optOutContact}
-          onRefresh={refresh}
-          notify={notify}
-          sendDisabled={sendDisabled}
-          sendDisabledReason={sendDisabledReason}
-        />
-      ) : null}
+      <DeskTabBody tab={tab} desk={deskProps} />
 
-      {tab === 'contacts' ? (
-        <ContactsTab
-          api={api}
-          tick={tick}
-          overview={overview}
-          people={people}
-          contacts={contacts}
-          paging={paging}
-          filters={filters}
-          filter={filter}
-          selectedBulk={selectedBulk}
-          setSelectedBulk={setSelectedBulk}
-          bulk={bulk}
-          inspector={inspector}
-          setInspector={setInspector}
-          closeInspector={closeInspector}
-          onOptOut={optOutContact}
-          onRefresh={refresh}
-          notify={notify}
-          onAddContact={() => setModal({ kind: 'contact' })}
-          onImport={() => setModal({ kind: 'import' })}
-        />
-      ) : null}
-
-      {tab === 'email' ? (
-        <EmailTab
-          api={api}
-          run={run}
-          tick={tick}
-          events={overview.events}
-          sequences={overview.sequences}
-          inspector={inspector}
-          setInspector={setInspector}
-          closeInspector={closeInspector}
-          onOptOut={optOutContact}
-          onRefresh={refresh}
-          notify={notify}
-        />
-      ) : null}
-
-      {tab === 'posts' ? (
-        <PostsTab
-          api={api}
-          run={run}
-          mutate={mutate}
-          ask={ask}
-          tick={tick}
-          holdHours={settings.postHoldHours ?? 0}
-          inspector={inspector}
-          setInspector={setInspector}
-          closeInspector={closeInspector}
-          onRefresh={refresh}
-          notify={notify}
-        />
-      ) : null}
-
-      {tab === 'sequences' ? (
-        <SequencesTab
-          api={api}
-          sequences={overview.sequences}
-          inspector={inspector}
-          setInspector={setInspector}
-          closeInspector={closeInspector}
-        />
-      ) : null}
-
-      {modal?.kind === 'import' ? <ImportModal sequences={overview.sequences} onClose={() => setModal(null)} onDone={done} api={api} /> : null}
-
-      {modal?.kind === 'bulkqueue' ? (
-        <BulkQueueModal api={api} sequences={overview.sequences} ids={[...selectedBulk]} onClose={() => setModal(null)} onDone={(message) => { setSelectedBulk(new Set()); done(message); }} />
-      ) : null}
-
-      {modal?.kind === 'contact' ? (
-        <ContactModal sequences={overview.sequences} api={api} onClose={() => setModal(null)} onSaved={done} />
-      ) : null}
-
-      {modal?.kind === 'compose' ? (
-        <ComposeModal
-          initialChannel={modal.channel}
-          contacts={contacts.filter((c) => !['opted_out', 'bounced'].includes(c.status))}
-          api={api}
-          onClose={() => setModal(null)}
-          onSaved={done}
-        />
-      ) : null}
+      <DeskModals
+        modal={modal}
+        api={api}
+        overview={overview}
+        contacts={contacts}
+        selectedBulk={selectedBulk}
+        onClearBulk={() => setSelectedBulk(new Set())}
+        onClose={() => setModal(null)}
+        onDone={done}
+      />
     </div>
   );
 }
@@ -683,87 +817,156 @@ function RateMeter({ label, rate, limit }) {
   );
 }
 
-/** Build the four autopilot loop rows once so both the table/compact list and Inspector share one source of truth. */
-function buildLoops(overview) {
-  const { settings, window: win, health, observe, domains, due, today, pulse = {} } = overview;
-  const cap = Math.min(settings.dailyCap, overview.autoResume?.cap ?? settings.dailyCap);
-  const ramping = (overview.autoResume?.cap ?? settings.dailyCap) < settings.dailyCap;
-  const events = overview.events ?? [];
-  const newest = (kind) => events.filter((e) => e.kind === kind).map((e) => e.createdAt).sort((a, b) => b - a)[0] ?? null;
-  const lastSentAt = pulse.lastSentAt ?? newest('sent');
-  const lastPublishedAt = pulse.lastPublishedAt ?? newest('published');
-  const lastPublishedChannel = pulse.lastPublishedChannel ?? null;
+/** The most recent event of one kind, from the desk's event feed. */
+function newestEvent(events, kind) {
+  return events.filter((e) => e.kind === kind).map((e) => e.createdAt).sort((a, b) => b - a)[0] ?? null;
+}
 
-  const emailIndicator = !settings.live
-    ? { state: 'paused', tone: 'warn', label: 'Paused', live: false }
-    : win?.open
-      ? { state: 'running', tone: 'ok', label: 'Sending', live: true }
-      : { state: 'waiting', tone: 'neutral', label: `Waiting (${WINDOW_REASON[win?.reason] ?? win?.reason ?? 'outside window'})`, live: false };
-  const nextOpen = win && !win.open ? nextWindowOpen(settings, Math.floor(Date.now() / 1000)) : null;
-  const emailNext = [
+/** The cap the desk may send today: the saved one, less any active ramp. */
+function todayCap(settings, autoResume) {
+  const saved = settings.dailyCap;
+  return {
+    cap: Math.min(saved, autoResume?.cap ?? saved),
+    ramping: (autoResume?.cap ?? saved) < saved,
+  };
+}
+
+/** The email loop's state chip: paused, sending, or waiting for the window. */
+function emailIndicator({ settings, window: win }) {
+  if (!settings.live) return { state: 'paused', tone: 'warn', label: 'Paused', live: false };
+  if (win?.open) return { state: 'running', tone: 'ok', label: 'Sending', live: true };
+  const reason = WINDOW_REASON[win?.reason] ?? win?.reason ?? 'outside window';
+  return { state: 'waiting', tone: 'neutral', label: `Waiting (${reason})`, live: false };
+}
+
+/** "3 due · opens 14:00": what the email loop is waiting on, on one line. */
+function emailNextLine({ due, win, nextOpen, pulse }) {
+  return [
     due?.email ? `${due.email} due` : 'queue clear',
     !win?.open && nextOpen ? `opens ${when(nextOpen)}` : pulse.nextEmailAt ? `next ${when(pulse.nextEmailAt)}` : '',
   ].filter(Boolean).join(' · ');
+}
 
+/** The daily-cap line for the email loop, including any active ramp. */
+function emailLastLine({ lastSentAt, today, cap, ramping }) {
+  const sent = lastSentAt ? when(lastSentAt) : 'No sends yet';
+  return `${sent} · ${today ?? 0}/${cap} today${ramping ? ' · ramping' : ''}`;
+}
+
+/** Bounce and complaint rates against their limits, as the loop's health line. */
+function emailHealth(health) {
+  const bounceRate = health?.bounceRate ?? 0;
+  const complaintRate = health?.complaintRate ?? 0;
+  return {
+    bounceRate,
+    complaintRate,
+    maxBounceRate: health?.maxBounceRate ?? 0.04,
+    maxComplaintRate: health?.maxComplaintRate ?? 0.002,
+    healthText: `${pct(bounceRate)} bounces · ${pct(complaintRate)} complaints`,
+  };
+}
+
+/** The email loop: cap, health rates, and when the next window opens. */
+function emailLoop(overview) {
+  const { settings, window: win, due, pulse = {} } = overview;
+  const lastSentAt = pulse.lastSentAt ?? newestEvent(overview.events ?? [], 'sent');
+  const { cap, ramping } = todayCap(settings, overview.autoResume);
+  const nextOpen = win && !win.open ? nextWindowOpen(settings, Math.floor(Date.now() / 1000)) : null;
+  return {
+    id: 'email',
+    name: 'Email',
+    indicator: emailIndicator(overview),
+    last: emailLastLine({ lastSentAt, today: overview.today, cap, ramping }),
+    next: emailNextLine({ due, win, nextOpen, pulse }) || '—',
+    ...emailHealth(overview.health),
+  };
+}
+
+/** The label for how posts reach the queue: held, approved by hand, or scheduled. */
+function postStateLabel(settings) {
   const holdHours = settings.postHoldHours ?? 0;
-  const postStateLabel = holdHours > 0 ? `Hold ${holdHours}h` : settings.postApproval ? 'Approve by hand' : 'On schedule';
-  const postTone = pulse.postsFailed ? 'bad' : overview.postsAwaiting ? 'warn' : 'ok';
-  const postNext = [
+  return holdHours > 0 ? `Hold ${holdHours}h` : settings.postApproval ? 'Approve by hand' : 'On schedule';
+}
+
+/** The posts loop's tone: red for failures, amber while drafts wait for approval. */
+function postsTone(pulse, postsAwaiting) {
+  return pulse.postsFailed ? 'bad' : postsAwaiting ? 'warn' : 'ok';
+}
+
+/** The last publish, with its channel, from the pulse or the event feed. */
+function postsLastLine(overview) {
+  const { pulse = {} } = overview;
+  const lastPublishedAt = pulse.lastPublishedAt ?? newestEvent(overview.events ?? [], 'published');
+  const channel = pulse.lastPublishedChannel;
+  return lastPublishedAt
+    ? `${when(lastPublishedAt)}${channel ? ` · ${postChannelLabel[channel] ?? channel}` : ''}`
+    : 'None yet';
+}
+
+/** The next post's slot and how many are behind it. */
+function postsNextLine(pulse) {
+  return [
     pulse.nextPostAt ? `${when(pulse.nextPostAt)}${pulse.nextPostChannel ? ` · ${postChannelLabel[pulse.nextPostChannel] ?? pulse.nextPostChannel}` : ''}` : '',
     pulse.postsQueued ? `${pulse.postsQueued} queued` : '',
   ].filter(Boolean).join(' · ');
+}
 
-  const pending = observe?.pending ?? 0;
-  const observed = observe?.observed ?? 0;
-  const withGap = observe?.withGap ?? 0;
-  const bounceRate = health?.bounceRate ?? 0;
-  const complaintRate = health?.complaintRate ?? 0;
+const postHealthText = (failed) => (failed == null ? '—' : `${failed} failed`);
 
-  return [
-    {
-      id: 'email',
-      name: 'Email',
-      indicator: emailIndicator,
-      last: `${lastSentAt ? when(lastSentAt) : 'No sends yet'} · ${today ?? 0}/${cap} today${ramping ? ' · ramping' : ''}`,
-      next: emailNext || '—',
-      bounceRate,
-      complaintRate,
-      maxBounceRate: health?.maxBounceRate ?? 0.04,
-      maxComplaintRate: health?.maxComplaintRate ?? 0.002,
-      healthText: `${pct(bounceRate)} bounces · ${pct(complaintRate)} complaints`,
-    },
-    {
-      id: 'posts',
-      name: 'Posts',
-      indicator: { state: 'posts', tone: postTone, label: postStateLabel, live: false },
-      last: lastPublishedAt
-        ? `${when(lastPublishedAt)}${lastPublishedChannel ? ` · ${postChannelLabel[lastPublishedChannel] ?? lastPublishedChannel}` : ''}`
-        : 'None yet',
-      next: postNext || '—',
-      failed: pulse.postsFailed,
-      healthText: pulse.postsFailed == null ? '—' : `${pulse.postsFailed} failed`,
-      badHealth: Boolean(pulse.postsFailed),
-    },
-    {
-      id: 'observe',
-      name: 'Site reading',
-      indicator: pending > 0
-        ? { state: 'running', tone: 'info', label: 'Reading', live: true }
-        : { state: 'idle', tone: 'neutral', label: 'Idle', live: false },
-      last: `${observed} read${pulse.lastObservedAt ? ` · last ${when(pulse.lastObservedAt)}` : ''}`,
-      next: pending > 0 ? `${pending} waiting · ${fmtEta(obsEtaMinutes(pending))}` : 'All read',
-      healthText: observed > 0 ? `${pct(withGap / observed)} found something` : '—',
-    },
-    {
-      id: 'domains',
-      name: 'Domain checks',
-      indicator: { state: 'checking', tone: domains?.undeliverable ? 'warn' : 'ok', label: 'Checking', live: false },
-      last: `${domains?.checked ?? 0} domains`,
-      next: '—',
-      healthText: `${domains?.undeliverable ?? 0} undeliverable`,
-      badHealth: Boolean(domains?.undeliverable),
-    },
-  ];
+/** The posts loop: the next slot, and any posts that failed to publish. */
+function postsLoop(overview) {
+  const { settings, pulse = {} } = overview;
+  return {
+    id: 'posts',
+    name: 'Posts',
+    indicator: { state: 'posts', tone: postsTone(pulse, overview.postsAwaiting), label: postStateLabel(settings), live: false },
+    last: postsLastLine(overview),
+    next: postsNextLine(pulse) || '—',
+    failed: pulse.postsFailed,
+    healthText: postHealthText(pulse.postsFailed),
+    badHealth: Boolean(pulse.postsFailed),
+  };
+}
+
+/** What the site reader found, as a share of the sites it read. */
+function observeHealthText(observe, observed) {
+  return observed > 0 ? `${pct((observe.withGap ?? 0) / observed)} found something` : '—';
+}
+
+/** The site-reading loop: how many sites are waiting and what it found. */
+function observeLoop(overview) {
+  const { observe = {}, pulse = {} } = overview;
+  const pending = observe.pending ?? 0;
+  const observed = observe.observed ?? 0;
+  const reading = pending > 0;
+  return {
+    id: 'observe',
+    name: 'Site reading',
+    indicator: reading ? { state: 'running', tone: 'info', label: 'Reading', live: true } : { state: 'idle', tone: 'neutral', label: 'Idle', live: false },
+    last: `${observed} read${pulse.lastObservedAt ? ` · last ${when(pulse.lastObservedAt)}` : ''}`,
+    next: reading ? `${pending} waiting · ${fmtEta(obsEtaMinutes(pending))}` : 'All read',
+    healthText: observeHealthText(observe, observed),
+  };
+}
+
+/** The domain-check loop: MX checks behind the queue. */
+function domainsLoop(overview) {
+  const { domains } = overview;
+  const undeliverable = domains?.undeliverable ?? 0;
+  return {
+    id: 'domains',
+    name: 'Domain checks',
+    indicator: { state: 'checking', tone: undeliverable ? 'warn' : 'ok', label: 'Checking', live: false },
+    last: `${domains?.checked ?? 0} domains`,
+    next: '—',
+    healthText: `${undeliverable} undeliverable`,
+    badHealth: Boolean(undeliverable),
+  };
+}
+
+/** Build the four autopilot loop rows once so both the table/compact list and Inspector share one source of truth. */
+function buildLoops(overview) {
+  return [emailLoop(overview), postsLoop(overview), observeLoop(overview), domainsLoop(overview)];
 }
 
 /**
@@ -887,6 +1090,69 @@ function AutopilotSection({ overview, selectedLoopId, onSelectLoop }) {
   );
 }
 
+/** The sender and postal-address blockers, each linking to Settings. */
+function setupNeeds({ bound, senderState, postalAddress, onTab }) {
+  if (!bound) {
+    return [{
+      key: 'sender',
+      text:
+        senderState?.reason === 'ses_unconfigured'
+          ? 'The sender is Amazon SES but the Worker has no SES keys.'
+          : 'No outreach sender is bound on the Worker.',
+      action: { label: 'Open Settings', run: () => onTab('settings') },
+    }];
+  }
+  if (!postalAddress) {
+    return [
+      {
+        key: 'postal',
+        text: 'Cold email cannot go out without a postal address.',
+        action: { label: 'Open Settings', run: () => onTab('settings') },
+      },
+    ];
+  }
+  return [];
+}
+
+/** Replies from the last 14 days, each linking to its contact. */
+function recentReplyItems(replies, onContact) {
+  const cutoff = Math.floor(Date.now() / 1000) - 14 * 86400;
+  const recent = (replies ?? []).filter((x) => x.kind === 'reply' && x.at >= cutoff && x.contact?.id);
+  return recent.map((r) => ({
+    key: `reply-${r.id}`,
+    text: `${r.contact.business ?? r.contact.email} replied ${ago(r.at)} ago`,
+    action: { label: 'Open contact', run: () => onContact(r.contact.id) },
+  }));
+}
+
+/** Posts and review-queue counts, each linking to where they are handled. */
+function queueNeeds({ postsAwaiting, postsFailed, reviewFirst, queue }, onTab, onReview) {
+  const items = [];
+  if (postsAwaiting > 0) {
+    items.push({
+      key: 'posts-awaiting',
+      text: `${plural(postsAwaiting, 'post awaits', 'posts await')} approval.`,
+      action: { label: 'Review posts', run: () => onTab('posts') },
+    });
+  }
+  if (postsFailed > 0) {
+    items.push({
+      key: 'posts-failed',
+      text: `${plural(postsFailed, 'post', 'posts')} failed to publish.`,
+      action: { label: 'Open Posts', run: () => onTab('posts') },
+    });
+  }
+  if (reviewFirst && queue?.messages?.length) {
+    const n = queue.messages.length;
+    items.push({
+      key: 'review',
+      text: `${plural(n >= 100 ? '100+' : n, 'first email waits', 'first emails wait')} for review.`,
+      action: { label: 'Review next', run: onReview },
+    });
+  }
+  return items;
+}
+
 /** The handful of things only a person can do, each with a quiet button. */
 function NeedsYou({ api, tick, overview, replies, onTab, onReview, onContact }) {
   const { settings, bound, senderState, postsAwaiting, pulse = {} } = overview;
@@ -895,53 +1161,11 @@ function NeedsYou({ api, tick, overview, replies, onTab, onReview, onContact }) 
     [api, settings.reviewFirst, tick],
   );
   const queue = review.data;
-  const items = [];
-  if (!bound) {
-    items.push({
-      key: 'sender',
-      text:
-        senderState?.reason === 'ses_unconfigured'
-          ? 'The sender is Amazon SES but the Worker has no SES keys.'
-          : 'No outreach sender is bound on the Worker.',
-      action: { label: 'Open Settings', run: () => onTab('settings') },
-    });
-  } else if (!settings.postalAddress) {
-    items.push({
-      key: 'postal',
-      text: 'Cold email cannot go out without a postal address.',
-      action: { label: 'Open Settings', run: () => onTab('settings') },
-    });
-  }
-  const cutoff = Math.floor(Date.now() / 1000) - 14 * 86400;
-  for (const r of (replies ?? []).filter((x) => x.kind === 'reply' && x.at >= cutoff && x.contact?.id)) {
-    items.push({
-      key: `reply-${r.id}`,
-      text: `${r.contact.business ?? r.contact.email} replied ${ago(r.at)} ago`,
-      action: { label: 'Open contact', run: () => onContact(r.contact.id) },
-    });
-  }
-  if (postsAwaiting > 0) {
-    items.push({
-      key: 'posts-awaiting',
-      text: `${plural(postsAwaiting, 'post awaits', 'posts await')} approval.`,
-      action: { label: 'Review posts', run: () => onTab('posts') },
-    });
-  }
-  if (pulse.postsFailed > 0) {
-    items.push({
-      key: 'posts-failed',
-      text: `${plural(pulse.postsFailed, 'post', 'posts')} failed to publish.`,
-      action: { label: 'Open Posts', run: () => onTab('posts') },
-    });
-  }
-  if (settings.reviewFirst && queue?.messages?.length) {
-    const n = queue.messages.length;
-    items.push({
-      key: 'review',
-      text: `${plural(n >= 100 ? '100+' : n, 'first email waits', 'first emails wait')} for review.`,
-      action: { label: 'Review next', run: onReview },
-    });
-  }
+  const items = [
+    ...setupNeeds({ bound, senderState, postalAddress: settings.postalAddress, onTab }),
+    ...recentReplyItems(replies, onContact),
+    ...queueNeeds({ postsAwaiting, postsFailed: pulse.postsFailed, reviewFirst: settings.reviewFirst, queue }, onTab, onReview),
+  ];
   return (
     <Panel title="Needs you">
       {settings.reviewFirst && !queue ? <ResourceNote resource={review} label="Loading review queue…" /> : null}
@@ -1143,6 +1367,134 @@ function ExperimentPanel({ overview, selectedKey, onSelectSequence, onTab }) {
   );
 }
 
+/** The overview tab's right-hand Inspector, by inspector kind. */
+function overviewInspector(inspector, props) {
+  const kind = inspector?.kind;
+  if (kind === 'loop') {
+    return (
+      <LoopInspector
+        id={inspector.id}
+        overview={props.overview}
+        onClose={props.closeInspector}
+        onTab={props.onTab}
+        onToggleSending={props.onToggleSending}
+        onRunNow={props.onRunNow}
+        onDraftPosts={props.onDraftPosts}
+        sendDisabled={props.sendDisabled}
+        sendDisabledReason={props.sendDisabledReason}
+      />
+    );
+  }
+  if (kind === 'contact') {
+    return (
+      <ContactInspector
+        id={inspector.id}
+        initialMode={inspector.mode}
+        back={inspector.back}
+        api={props.api}
+        sequences={props.overview.sequences}
+        onClose={props.closeInspector}
+        onBack={backHandler(inspector, props.setInspector)}
+        onOptOut={props.onOptOut}
+        onOpenMessage={(id) => props.setInspector({ kind: 'message', id, back: { kind: 'contact', id: inspector.id } })}
+        onSaved={(msg) => { props.notify(msg); props.onRefresh(); }}
+      />
+    );
+  }
+  if (kind === 'message') {
+    return (
+      <MessageInspector
+        id={inspector.id}
+        back={inspector.back}
+        api={props.api}
+        onClose={props.closeInspector}
+        onBack={backHandler(inspector, props.setInspector)}
+        onOpenContact={(id) => props.setInspector({ kind: 'contact', id, back: { kind: 'message', id: inspector.id } })}
+        onDone={(msg) => { if (msg) props.notify(msg); props.onRefresh(); }}
+      />
+    );
+  }
+  if (kind === 'review') {
+    return (
+      <ReviewInspector
+        api={props.api}
+        onClose={(didAct) => {
+          props.closeInspector();
+          if (didAct) props.notify('Review saved.');
+          props.onRefresh();
+        }}
+      />
+    );
+  }
+  if (kind === 'sequence') {
+    return (
+      <SequenceInspector
+        api={props.api}
+        sequences={props.overview.sequences}
+        sequenceKey={inspector.key}
+        onClose={props.closeInspector}
+      />
+    );
+  }
+  return null;
+}
+
+/** The 14-day activity chart, or its loading and empty states. */
+function StatsPanel({ stats }) {
+  return (
+    <Panel title="Last 14 days">
+      <ResourceNote resource={stats} label="Loading outreach stats…" variant="text" lines={4} />
+      {stats.data ? (
+        stats.data.days?.length ? (
+          <StatsChart stats={stats.data} />
+        ) : (
+          <EmptyState title="No outreach stats yet" hint="Daily send, reply, bounce and post activity appears here once sending begins." />
+        )
+      ) : null}
+    </Panel>
+  );
+}
+
+/** What came back: replies, opt-outs and complaints in one table. */
+function RepliesPanel({ replies, ordered, selectedContactId, setInspector }) {
+  const replyColumns = [
+    {
+      key: 'contact',
+      header: 'Contact',
+      render: (r) => (
+        <>
+          <strong>{r.contact.business ?? r.contact.email}</strong>
+          {r.text ? <span className="aw-mk-cell-sub">{snippet(r.text, 140)}</span> : null}
+        </>
+      ),
+    },
+    { key: 'kind', header: 'Outcome', fit: true, render: (r) => <ReplyStatus kind={r.kind} /> },
+    { key: 'age', header: 'When', fit: true, numeric: true, render: (r) => `${ago(r.at)} ago` },
+  ];
+
+  return (
+    <Panel title="What came back" subtitle="Replies are forwarded to your inbox. Opt-outs and complaints are already closed.">
+      <DataTable
+        label="Replies and opt-outs"
+        columns={replyColumns}
+        rows={ordered}
+        rowKey={(r) => r.id}
+        state={tableState(replies)}
+        error={replies.error}
+        onRetry={replies.reload}
+        selected={selectedContactId ? ordered.find((r) => r.contact.id === selectedContactId)?.id ?? null : null}
+        onSelect={(r) => setInspector({ kind: 'contact', id: r.contact.id })}
+        onOpen={(r) => setInspector({ kind: 'contact', id: r.contact.id })}
+        menu={(r) => [{ label: 'Inspect contact', run: () => setInspector({ kind: 'contact', id: r.contact.id }) }]}
+        empty={{
+          title: 'No replies or opt-outs yet',
+          hint: 'Incoming replies and unsubscribe notices appear here.',
+        }}
+      />
+    </Panel>
+  );
+}
+
 function OverviewTab({
   api,
   tick,
@@ -1167,84 +1519,21 @@ function OverviewTab({
     [replies.data],
   );
 
-  const replyColumns = [
-    {
-      key: 'contact',
-      header: 'Contact',
-      render: (r) => (
-        <>
-          <strong>{r.contact.business ?? r.contact.email}</strong>
-          {r.text ? <span className="aw-mk-cell-sub">{snippet(r.text, 140)}</span> : null}
-        </>
-      ),
-    },
-    { key: 'kind', header: 'Outcome', fit: true, render: (r) => <ReplyStatus kind={r.kind} /> },
-    { key: 'age', header: 'When', fit: true, numeric: true, render: (r) => `${ago(r.at)} ago` },
-  ];
-
-  let inspectorPane = null;
-  if (inspector?.kind === 'loop') {
-    inspectorPane = (
-      <LoopInspector
-        id={inspector.id}
-        overview={overview}
-        onClose={closeInspector}
-        onTab={onTab}
-        onToggleSending={onToggleSending}
-        onRunNow={onRunNow}
-        onDraftPosts={onDraftPosts}
-        sendDisabled={sendDisabled}
-        sendDisabledReason={sendDisabledReason}
-      />
-    );
-  } else if (inspector?.kind === 'contact') {
-    inspectorPane = (
-      <ContactInspector
-        id={inspector.id}
-        initialMode={inspector.mode}
-        back={inspector.back}
-        api={api}
-        sequences={overview.sequences}
-        onClose={closeInspector}
-        onBack={inspector.back ? () => setInspector(inspector.back) : undefined}
-        onOptOut={onOptOut}
-        onOpenMessage={(id) => setInspector({ kind: 'message', id, back: { kind: 'contact', id: inspector.id } })}
-        onSaved={(msg) => { notify(msg); onRefresh(); }}
-      />
-    );
-  } else if (inspector?.kind === 'message') {
-    inspectorPane = (
-      <MessageInspector
-        id={inspector.id}
-        back={inspector.back}
-        api={api}
-        onClose={closeInspector}
-        onBack={inspector.back ? () => setInspector(inspector.back) : undefined}
-        onOpenContact={(id) => setInspector({ kind: 'contact', id, back: { kind: 'message', id: inspector.id } })}
-        onDone={(msg) => { if (msg) notify(msg); onRefresh(); }}
-      />
-    );
-  } else if (inspector?.kind === 'review') {
-    inspectorPane = (
-      <ReviewInspector
-        api={api}
-        onClose={(didAct) => {
-          closeInspector();
-          if (didAct) notify('Review saved.');
-          onRefresh();
-        }}
-      />
-    );
-  } else if (inspector?.kind === 'sequence') {
-    inspectorPane = (
-      <SequenceInspector
-        api={api}
-        sequences={overview.sequences}
-        sequenceKey={inspector.key}
-        onClose={closeInspector}
-      />
-    );
-  }
+  const inspectorPane = overviewInspector(inspector, {
+    api,
+    overview,
+    setInspector,
+    closeInspector,
+    onTab,
+    onToggleSending,
+    onRunNow,
+    onDraftPosts,
+    onOptOut,
+    onRefresh,
+    notify,
+    sendDisabled,
+    sendDisabledReason,
+  });
 
   return (
     <SplitPane inspector={inspectorPane} onClose={closeInspector}>
@@ -1274,36 +1563,14 @@ function OverviewTab({
           onTab={onTab}
         />
 
-        <Panel title="Last 14 days">
-          <ResourceNote resource={stats} label="Loading outreach stats…" variant="text" lines={4} />
-          {stats.data ? (
-            stats.data.days?.length ? (
-              <StatsChart stats={stats.data} />
-            ) : (
-              <EmptyState title="No outreach stats yet" hint="Daily send, reply, bounce and post activity appears here once sending begins." />
-            )
-          ) : null}
-        </Panel>
+        <StatsPanel stats={stats} />
 
-        <Panel title="What came back" subtitle="Replies are forwarded to your inbox. Opt-outs and complaints are already closed.">
-          <DataTable
-            label="Replies and opt-outs"
-            columns={replyColumns}
-            rows={ordered}
-            rowKey={(r) => r.id}
-            state={replies.error ? 'error' : replies.loading && !replies.data ? 'loading' : 'ready'}
-            error={replies.error}
-            onRetry={replies.reload}
-            selected={inspector?.kind === 'contact' ? ordered.find((r) => r.contact.id === inspector.id)?.id ?? null : null}
-            onSelect={(r) => setInspector({ kind: 'contact', id: r.contact.id })}
-            onOpen={(r) => setInspector({ kind: 'contact', id: r.contact.id })}
-            menu={(r) => [{ label: 'Inspect contact', run: () => setInspector({ kind: 'contact', id: r.contact.id }) }]}
-            empty={{
-              title: 'No replies or opt-outs yet',
-              hint: 'Incoming replies and unsubscribe notices appear here.',
-            }}
-          />
-        </Panel>
+        <RepliesPanel
+          replies={replies}
+          ordered={ordered}
+          selectedContactId={inspector?.kind === 'contact' ? inspector.id : null}
+          setInspector={setInspector}
+        />
       </div>
     </SplitPane>
   );
@@ -1311,32 +1578,8 @@ function OverviewTab({
 
 /* —— contacts (with folded sources filter & breakdown) —— */
 
-function ContactsTab({
-  api,
-  tick,
-  overview,
-  people,
-  contacts,
-  paging,
-  filters,
-  filter,
-  selectedBulk,
-  setSelectedBulk,
-  bulk,
-  inspector,
-  setInspector,
-  closeInspector,
-  onOptOut,
-  onRefresh,
-  notify,
-  onAddContact,
-  onImport,
-}) {
-  const { platform } = useAdmin();
-  const searchRef = useRef(null);
-  const sourcesRes = useResource(() => api('GET', '/admin/marketing/sources').then((out) => out.sources ?? []), [api, tick]);
-  const sources = sourcesRes.data ?? [];
-
+/** "/" focuses the contact search on web, unless a field already has focus. */
+function useSlashToFocus(platform, searchRef) {
   useEffect(() => {
     if (platform !== 'web') return undefined;
     const onKey = (e) => {
@@ -1348,23 +1591,126 @@ function ContactsTab({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [platform]);
+}
 
-  const activeContactId = inspector?.kind === 'contact' ? inspector.id : null;
-  const onSurvive = useCallback(
-    (fallback) => setInspector(fallback ? { kind: 'contact', id: fallback.id } : null),
-    [setInspector],
+/** The right-hand Inspector for the contacts tab: a contact or its email. */
+function contactsInspectorPane(inspector, resolvedContact, props) {
+  const kind = inspector?.kind;
+  if (kind === 'contact' && resolvedContact) {
+    return (
+      <ContactInspector
+        id={resolvedContact.id}
+        initialMode={inspector.id === resolvedContact.id ? inspector.mode : undefined}
+        api={props.api}
+        sequences={props.overview.sequences}
+        onClose={props.closeInspector}
+        onOptOut={props.onOptOut}
+        onOpenMessage={(id) => props.setInspector({ kind: 'message', id, back: { kind: 'contact', id: resolvedContact.id } })}
+        onSaved={(msg) => { props.notify(msg); props.onRefresh(); }}
+      />
+    );
+  }
+  if (kind === 'message') {
+    return (
+      <MessageInspector
+        id={inspector.id}
+        back={inspector.back}
+        api={props.api}
+        onClose={props.closeInspector}
+        onBack={backHandler(inspector, props.setInspector)}
+        onOpenContact={(id) => props.setInspector({ kind: 'contact', id })}
+        onDone={(msg) => { if (msg) props.notify(msg); props.onRefresh(); }}
+      />
+    );
+  }
+  return null;
+}
+
+/** Search, status and source filters above the contacts table. */
+function ContactsFilterBar({ platform, searchRef, filters, filter, sourceOptions, hasFilters }) {
+  const clear = () => filter({ q: '', status: '', source: '' });
+  return (
+    <div className="aw-mk-bar" role="region" aria-label="Contact filters">
+      <input
+        ref={searchRef}
+        className="aw-search"
+        type="search"
+        value={filters.q}
+        aria-label="Search contacts"
+        aria-keyshortcuts={platform === 'web' ? '/' : undefined}
+        placeholder="Search email, name, business…"
+        onChange={(e) => filter({ q: e.target.value })}
+      />
+      <select value={filters.status} aria-label="Filter by status" onChange={(e) => filter({ status: e.target.value })}>
+        <option value="">Every status</option>
+        {CONTACT_STATUSES.map((s) => (
+          <option key={s} value={s}>
+            {CONTACT_STATE[s]?.label ?? humanize(s)}
+          </option>
+        ))}
+      </select>
+      <select value={filters.source} aria-label="Filter by source" onChange={(e) => filter({ source: e.target.value })}>
+        <option value="">Every source</option>
+        {sourceOptions.map((s) => (
+          <option key={s.value} value={s.value}>
+            {s.label}
+          </option>
+        ))}
+      </select>
+      {hasFilters ? (
+        <Button size="sm" kind="ghost" onClick={clear}>
+          Clear filters
+        </Button>
+      ) : null}
+    </div>
   );
-  const resolvedContact = useSurvivedSelection(activeContactId, contacts, (c) => c.id, people.loading, onSurvive);
+}
 
-  const hasFilters = Boolean(filters.q || filters.status || filters.source);
-  const sourceRate = (n, d) => (d ? pct(n / d) : '—');
-  const sourceOptions = useMemo(() => {
-    const names = new Set(sources.map((s) => s.source));
-    const list = sources.map((s) => ({ value: s.source, label: `${s.source} (${s.contacts.toLocaleString('en-US')})` }));
-    if (filters.source && !names.has(filters.source)) list.unshift({ value: filters.source, label: filters.source });
-    return list;
-  }, [sources, filters.source]);
+/** The paging window and the bulk actions for the selected contacts. */
+function ContactsListBar({ paging, filters, filter, selectedBulk, setSelectedBulk, bulk }) {
+  return (
+    <div className="aw-mk-bar">
+      <span className="aw-muted">
+        {paging.total
+          ? `${(filters.offset + 1).toLocaleString('en-US')}–${Math.min(filters.offset + paging.page, paging.total).toLocaleString('en-US')} of ${paging.total.toLocaleString('en-US')}`
+          : 'None'}
+      </span>
+      <Button size="sm" disabled={!filters.offset} onClick={() => filter({ offset: Math.max(0, filters.offset - paging.page) })}>
+        Previous
+      </Button>
+      <Button size="sm" disabled={filters.offset + paging.page >= paging.total} onClick={() => filter({ offset: filters.offset + paging.page })}>
+        Next
+      </Button>
+      <span className="aw-mk-spacer" />
+      {selectedBulk.size ? (
+        <>
+          <span>{plural(selectedBulk.size, 'contact selected', 'contacts selected')}</span>
+          <Button size="sm" kind="primary" disabled={selectedBulk.size > 100} onClick={() => setModal({ kind: 'bulkqueue' })}>
+            Queue selected
+          </Button>
+          <Button size="sm" onClick={() => bulk('pause')}>Pause</Button>
+          <Button size="sm" onClick={() => bulk('opt_out')}>Opt out</Button>
+          <Button size="sm" kind="ghost" onClick={() => setSelectedBulk(new Set())}>Clear</Button>
+        </>
+      ) : null}
+    </div>
+  );
+}
 
+/** The contacts table, one row per person, with its row menu and empty state. */
+function ContactsTable({
+  contacts,
+  people,
+  selectedBulk,
+  setSelectedBulk,
+  resolvedContact,
+  setInspector,
+  onOptOut,
+  hasFilters,
+  clearFilters,
+  onImport,
+  onAddContact,
+}) {
   const contactColumns = [
     {
       key: 'contact',
@@ -1436,6 +1782,46 @@ function ContactsTab({
     { key: 'next', header: 'Next', fit: true, render: (c) => <span className="aw-muted">{c.nextAt ? when(c.nextAt) : '—'}</span> },
   ];
 
+  return (
+    <DataTable
+      label="Contacts"
+      columns={contactColumns}
+      rows={contacts}
+      rowKey={(c) => c.id}
+      state={tableState(people)}
+      error={people.error}
+      onRetry={people.reload}
+      selected={resolvedContact?.id ?? null}
+      onSelect={(c) => setInspector({ kind: 'contact', id: c.id })}
+      onOpen={(c) => setInspector({ kind: 'contact', id: c.id })}
+      menu={(c) => [
+        { label: 'Inspect contact', run: () => setInspector({ kind: 'contact', id: c.id }) },
+        ['new', 'paused', 'contacted'].includes(c.status) && !c.nextAt
+          ? { label: 'Queue sequence', run: () => setInspector({ kind: 'contact', id: c.id, mode: 'queue' }) }
+          : null,
+        { label: 'Edit contact', run: () => setInspector({ kind: 'contact', id: c.id, mode: 'edit' }) },
+        c.status !== 'opted_out' ? { separator: true } : null,
+        c.status !== 'opted_out' ? { label: 'Opt out', danger: true, run: () => void onOptOut(c).catch(() => undefined) } : null,
+      ]}
+      empty={{
+        title: hasFilters ? 'No contacts match these filters.' : 'No contacts yet.',
+        hint: hasFilters ? 'Clear the filters or pick another source.' : 'Import a CSV or add a contact by hand.',
+        action: hasFilters ? (
+          <Button onClick={clearFilters}>Clear filters</Button>
+        ) : (
+          <div className="aw-inline">
+            <Button onClick={onImport}>Import CSV</Button>
+            <Button onClick={onAddContact}>Add contact</Button>
+          </div>
+        ),
+      }}
+    />
+  );
+}
+
+/** Source health: reply, bounce and complaint rates per import label. */
+function SourceBreakdown({ sources, sourcesRes, filters, filter }) {
+  const sourceRate = (n, d) => (d ? pct(n / d) : '—');
   const sourceColumns = [
     { key: 'source', header: 'Source', mono: true, render: (s) => s.source },
     { key: 'contacts', header: 'Contacts', numeric: true, render: (s) => s.contacts },
@@ -1487,162 +1873,261 @@ function ContactsTab({
     },
   ];
 
-  let inspectorPane = null;
-  if (inspector?.kind === 'contact' && resolvedContact) {
-    inspectorPane = (
-      <ContactInspector
-        id={resolvedContact.id}
-        initialMode={inspector.id === resolvedContact.id ? inspector.mode : undefined}
-        api={api}
-        sequences={overview.sequences}
-        onClose={closeInspector}
-        onOptOut={onOptOut}
-        onOpenMessage={(id) => setInspector({ kind: 'message', id, back: { kind: 'contact', id: resolvedContact.id } })}
-        onSaved={(msg) => { notify(msg); onRefresh(); }}
-      />
-    );
-  } else if (inspector?.kind === 'message') {
-    inspectorPane = (
-      <MessageInspector
-        id={inspector.id}
-        back={inspector.back}
-        api={api}
-        onClose={closeInspector}
-        onBack={inspector.back ? () => setInspector(inspector.back) : undefined}
-        onOpenContact={(id) => setInspector({ kind: 'contact', id })}
-        onDone={(msg) => { if (msg) notify(msg); onRefresh(); }}
-      />
-    );
-  }
+  return (
+    <details className="ui-disclosure">
+      <summary>
+        Source health breakdown
+        <span className="ui-disclosure__hint">
+          {sources.length ? plural(sources.length, 'source', 'sources') : sourcesRes.loading ? 'Loading…' : 'None'}
+        </span>
+      </summary>
+      <div className="ui-disclosure__body">
+        <p className="aw-muted aw-mk-no-top">
+          A source is the label given at import (the file name by default). Rates are per contact reached. A source whose bounces pass 4%
+          will pause the whole desk, so drop or verify it first. Click any source to filter Contacts.
+        </p>
+        <DataTable
+          label="Contact sources"
+          columns={sourceColumns}
+          rows={sources}
+          rowKey={(s) => s.source}
+          state={tableState(sourcesRes)}
+          error={sourcesRes.error}
+          onRetry={sourcesRes.reload}
+          selected={filters.source || null}
+          onSelect={(s) => filter({ source: filters.source === s.source ? '' : s.source })}
+          onOpen={(s) => filter({ source: s.source })}
+          empty={{ title: 'No contact sources yet' }}
+        />
+      </div>
+    </details>
+  );
+}
+
+function ContactsTab({
+  api,
+  tick,
+  overview,
+  people,
+  contacts,
+  paging,
+  filters,
+  filter,
+  selectedBulk,
+  setSelectedBulk,
+  bulk,
+  inspector,
+  setInspector,
+  closeInspector,
+  onOptOut,
+  onRefresh,
+  notify,
+  onAddContact,
+  onImport,
+}) {
+  const { platform } = useAdmin();
+  const searchRef = useRef(null);
+  const sourcesRes = useResource(() => api('GET', '/admin/marketing/sources').then((out) => out.sources ?? []), [api, tick]);
+  const sources = sourcesRes.data ?? [];
+  useSlashToFocus(platform, searchRef);
+
+  const activeContactId = inspector?.kind === 'contact' ? inspector.id : null;
+  const onSurvive = useCallback(
+    (fallback) => setInspector(fallback ? { kind: 'contact', id: fallback.id } : null),
+    [setInspector],
+  );
+  const resolvedContact = useSurvivedSelection(activeContactId, contacts, (c) => c.id, people.loading, onSurvive);
+
+  const hasFilters = Boolean(filters.q || filters.status || filters.source);
+  const clearFilters = () => filter({ q: '', status: '', source: '' });
+  const sourceOptions = useMemo(() => {
+    const names = new Set(sources.map((s) => s.source));
+    const list = sources.map((s) => ({ value: s.source, label: `${s.source} (${s.contacts.toLocaleString('en-US')})` }));
+    if (filters.source && !names.has(filters.source)) list.unshift({ value: filters.source, label: filters.source });
+    return list;
+  }, [sources, filters.source]);
+
+  const inspectorPane = contactsInspectorPane(inspector, resolvedContact, {
+    api,
+    overview,
+    closeInspector,
+    setInspector,
+    onOptOut,
+    onRefresh,
+    notify,
+  });
 
   return (
     <SplitPane inspector={inspectorPane} onClose={closeInspector}>
-      <div className="aw-mk-bar" role="region" aria-label="Contact filters">
-        <input
-          ref={searchRef}
-          className="aw-search"
-          type="search"
-          value={filters.q}
-          aria-label="Search contacts"
-          aria-keyshortcuts={platform === 'web' ? '/' : undefined}
-          placeholder="Search email, name, business…"
-          onChange={(e) => filter({ q: e.target.value })}
-        />
-        <select value={filters.status} aria-label="Filter by status" onChange={(e) => filter({ status: e.target.value })}>
-          <option value="">Every status</option>
-          {CONTACT_STATUSES.map((s) => (
-            <option key={s} value={s}>
-              {CONTACT_STATE[s]?.label ?? humanize(s)}
-            </option>
-          ))}
-        </select>
-        <select value={filters.source} aria-label="Filter by source" onChange={(e) => filter({ source: e.target.value })}>
-          <option value="">Every source</option>
-          {sourceOptions.map((s) => (
-            <option key={s.value} value={s.value}>
-              {s.label}
-            </option>
-          ))}
-        </select>
-        {hasFilters ? (
-          <Button size="sm" kind="ghost" onClick={() => filter({ q: '', status: '', source: '' })}>
-            Clear filters
-          </Button>
-        ) : null}
-      </div>
-
-      <div className="aw-mk-bar">
-        <span className="aw-muted">
-          {paging.total
-            ? `${(filters.offset + 1).toLocaleString('en-US')}–${Math.min(filters.offset + paging.page, paging.total).toLocaleString('en-US')} of ${paging.total.toLocaleString('en-US')}`
-            : 'None'}
-        </span>
-        <Button size="sm" disabled={!filters.offset} onClick={() => filter({ offset: Math.max(0, filters.offset - paging.page) })}>
-          Previous
-        </Button>
-        <Button size="sm" disabled={filters.offset + paging.page >= paging.total} onClick={() => filter({ offset: filters.offset + paging.page })}>
-          Next
-        </Button>
-        <span className="aw-mk-spacer" />
-        {selectedBulk.size ? (
-          <>
-            <span>{plural(selectedBulk.size, 'contact selected', 'contacts selected')}</span>
-            <Button size="sm" kind="primary" disabled={selectedBulk.size > 100} onClick={() => setModal({ kind: 'bulkqueue' })}>
-              Queue selected
-            </Button>
-            <Button size="sm" onClick={() => bulk('pause')}>Pause</Button>
-            <Button size="sm" onClick={() => bulk('opt_out')}>Opt out</Button>
-            <Button size="sm" kind="ghost" onClick={() => setSelectedBulk(new Set())}>Clear</Button>
-          </>
-        ) : null}
-      </div>
-
-      <DataTable
-        label="Contacts"
-        columns={contactColumns}
-        rows={contacts}
-        rowKey={(c) => c.id}
-        state={people.error ? 'error' : people.loading && !people.data ? 'loading' : 'ready'}
-        error={people.error}
-        onRetry={people.reload}
-        selected={resolvedContact?.id ?? null}
-        onSelect={(c) => setInspector({ kind: 'contact', id: c.id })}
-        onOpen={(c) => setInspector({ kind: 'contact', id: c.id })}
-        menu={(c) => [
-          { label: 'Inspect contact', run: () => setInspector({ kind: 'contact', id: c.id }) },
-          ['new', 'paused', 'contacted'].includes(c.status) && !c.nextAt
-            ? { label: 'Queue sequence', run: () => setInspector({ kind: 'contact', id: c.id, mode: 'queue' }) }
-            : null,
-          { label: 'Edit contact', run: () => setInspector({ kind: 'contact', id: c.id, mode: 'edit' }) },
-          c.status !== 'opted_out' ? { separator: true } : null,
-          c.status !== 'opted_out' ? { label: 'Opt out', danger: true, run: () => void onOptOut(c).catch(() => undefined) } : null,
-        ]}
-        empty={{
-          title: hasFilters ? 'No contacts match these filters.' : 'No contacts yet.',
-          hint: hasFilters ? 'Clear the filters or pick another source.' : 'Import a CSV or add a contact by hand.',
-          action: hasFilters ? (
-            <Button onClick={() => filter({ q: '', status: '', source: '' })}>Clear filters</Button>
-          ) : (
-            <div className="aw-inline">
-              <Button onClick={onImport}>Import CSV</Button>
-              <Button onClick={onAddContact}>Add contact</Button>
-            </div>
-          ),
-        }}
+      <ContactsFilterBar
+        platform={platform}
+        searchRef={searchRef}
+        filters={filters}
+        filter={filter}
+        sourceOptions={sourceOptions}
+        hasFilters={hasFilters}
       />
 
-      <details className="ui-disclosure">
-        <summary>
-          Source health breakdown
-          <span className="ui-disclosure__hint">
-            {sources.length ? plural(sources.length, 'source', 'sources') : sourcesRes.loading ? 'Loading…' : 'None'}
-          </span>
-        </summary>
-        <div className="ui-disclosure__body">
-          <p className="aw-muted aw-mk-no-top">
-            A source is the label given at import (the file name by default). Rates are per contact reached. A source whose bounces pass 4%
-            will pause the whole desk, so drop or verify it first. Click any source to filter Contacts.
-          </p>
-          <DataTable
-            label="Contact sources"
-            columns={sourceColumns}
-            rows={sources}
-            rowKey={(s) => s.source}
-            state={sourcesRes.error ? 'error' : sourcesRes.loading && !sourcesRes.data ? 'loading' : 'ready'}
-            error={sourcesRes.error}
-            onRetry={sourcesRes.reload}
-            selected={filters.source || null}
-            onSelect={(s) => filter({ source: filters.source === s.source ? '' : s.source })}
-            onOpen={(s) => filter({ source: s.source })}
-            empty={{ title: 'No contact sources yet' }}
-          />
-        </div>
-      </details>
+      <ContactsListBar
+        paging={paging}
+        filters={filters}
+        filter={filter}
+        selectedBulk={selectedBulk}
+        setSelectedBulk={setSelectedBulk}
+        bulk={bulk}
+      />
+
+      <ContactsTable
+        contacts={contacts}
+        people={people}
+        selectedBulk={selectedBulk}
+        setSelectedBulk={setSelectedBulk}
+        resolvedContact={resolvedContact}
+        setInspector={setInspector}
+        onOptOut={onOptOut}
+        hasFilters={hasFilters}
+        clearFilters={clearFilters}
+        onImport={onImport}
+        onAddContact={onAddContact}
+      />
+
+      <SourceBreakdown sources={sources} sourcesRes={sourcesRes} filters={filters} filter={filter} />
     </SplitPane>
   );
 }
 
 /* —— email: the send queue, in send order —— */
+
+/** Email filters: send order and status. */
+function EmailFilterBar({ order, setOrder, status, setStatus }) {
+  return (
+    <div className="aw-mk-bar" role="region" aria-label="Email filters">
+      <Segmented
+        label="Email order"
+        value={order}
+        options={[
+          { value: 'next', label: 'Next to send' },
+          { value: 'recent', label: 'Latest first' },
+        ]}
+        onChange={setOrder}
+      />
+      <select value={status} aria-label="Filter email by status" onChange={(e) => setStatus(e.target.value)}>
+        <option value="">Every status</option>
+        {MESSAGE_STATUSES.map((s) => (
+          <option key={s} value={s}>
+            {messageState(s).label}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+/** The email tab's right-hand Inspector: review, a contact, or the message itself. */
+function emailInspectorPane(inspector, resolvedMessage, props) {
+  const kind = inspector?.kind;
+  if (kind === 'review') {
+    return (
+      <ReviewInspector
+        api={props.api}
+        onClose={(didAct) => {
+          props.closeInspector();
+          if (didAct) props.notify('Review saved.');
+          props.onRefresh();
+        }}
+      />
+    );
+  }
+  if (kind === 'contact') {
+    return (
+      <ContactInspector
+        id={inspector.id}
+        back={inspector.back}
+        api={props.api}
+        sequences={props.sequences}
+        onClose={props.closeInspector}
+        onBack={backHandler(inspector, props.setInspector)}
+        onOptOut={props.onOptOut}
+        onOpenMessage={(id) => props.setInspector({ kind: 'message', id, back: { kind: 'contact', id: inspector.id } })}
+        onSaved={(msg) => { props.notify(msg); props.onRefresh(); }}
+      />
+    );
+  }
+  if (kind !== 'message') return null;
+  const id = inspector.back ? inspector.id : resolvedMessage?.id;
+  if (id == null) return null;
+  return (
+    <MessageInspector
+      id={id}
+      initialMode={inspector.id === id ? inspector.mode : undefined}
+      back={inspector.back}
+      api={props.api}
+      onClose={props.closeInspector}
+      onBack={backHandler(inspector, props.setInspector)}
+      onOpenContact={(contactId) => props.setInspector({ kind: 'contact', id: contactId, back: { kind: 'message', id } })}
+      onDone={(msg) => { if (msg) props.notify(msg); props.onRefresh(); }}
+    />
+  );
+}
+
+/** One email's row menu: inspect, rewrite, test, send now, or cancel. */
+function emailRowMenu(m, { setInspector, run, api }) {
+  const editable = ['draft', 'scheduled', 'failed'].includes(m.status);
+  return [
+    { label: 'Inspect email', run: () => setInspector({ kind: 'message', id: m.id }) },
+    editable ? { label: 'Rewrite', run: () => setInspector({ kind: 'message', id: m.id, mode: 'edit' }) } : null,
+    {
+      label: 'Send me a test',
+      run: () => run(() => api('POST', `/admin/marketing/messages/${m.id}/test`), (out) => `Test sent to ${out.to} via ${out.provider}.`),
+    },
+    editable ? { label: 'Send now', run: () => run(() => api('POST', `/admin/marketing/messages/${m.id}/send`), 'Sent.') } : null,
+    editable ? { separator: true } : null,
+    editable ? { label: 'Cancel email', danger: true, run: () => run(() => api('POST', `/admin/marketing/messages/${m.id}/cancel`), 'Cancelled.') } : null,
+  ];
+}
+
+/** The recent-events log: DMARC reports hidden by default, the rest listed. */
+function EmailEvents({ events }) {
+  const [showDmarc, setShowDmarc] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+  const visibleEvents = useMemo(() => events.filter((e) => showDmarc || e.kind !== 'dmarc_report'), [events, showDmarc]);
+  return (
+    <details className="ui-disclosure">
+      <summary>
+        Recent events
+        <span className="ui-disclosure__hint">{plural(visibleEvents.length, 'event', 'events')}</span>
+      </summary>
+      <div className="ui-disclosure__body">
+        <div className="aw-mk-bar">
+          {visibleEvents.length > 10 ? (
+            <Button size="sm" onClick={() => setShowAll((v) => !v)}>
+              {showAll ? 'Show less' : `Show all (${visibleEvents.length})`}
+            </Button>
+          ) : null}
+          <Button size="sm" kind="ghost" onClick={() => setShowDmarc((v) => !v)}>
+            {showDmarc ? 'Hide DMARC reports' : 'Show DMARC reports'}
+          </Button>
+        </div>
+        {visibleEvents.length ? (
+          <ul className="aw-mk-inspector-list">
+            {visibleEvents.slice(0, showAll ? undefined : 10).map((e) => (
+              <li key={e.id} className="aw-mk-inspector-item">
+                <div className="aw-mk-inspector-row">
+                  <EventStatus kind={e.kind} />
+                  <span className="aw-mono aw-mk-cell-title">{e.email ?? '—'}</span>
+                  <span className="aw-muted">{ago(e.createdAt)} ago</span>
+                </div>
+                {e.detail ? <span className="aw-muted">{snippet(e.detail, 140)}</span> : null}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <EmptyState title="No recent events" inline />
+        )}
+      </div>
+    </details>
+  );
+}
 
 function EmailTab({
   api,
@@ -1659,9 +2144,6 @@ function EmailTab({
 }) {
   const [order, setOrder] = useState('next');
   const [status, setStatus] = useState('scheduled');
-  const [showDmarc, setShowDmarc] = useState(false);
-  const [showAll, setShowAll] = useState(false);
-  const visibleEvents = useMemo(() => events.filter((e) => showDmarc || e.kind !== 'dmarc_report'), [events, showDmarc]);
   const resource = useResource(() => {
     const search = new URLSearchParams({ channel: 'email', ...(status ? { status } : {}), ...(order === 'next' ? { order: 'next' } : {}) });
     return api('GET', `/admin/marketing/messages?${search}`).then((out) => out.messages ?? []);
@@ -1701,97 +2183,32 @@ function EmailTab({
     },
   ];
 
-  let inspectorPane = null;
-  if (inspector?.kind === 'review') {
-    inspectorPane = (
-      <ReviewInspector
-        api={api}
-        onClose={(didAct) => {
-          closeInspector();
-          if (didAct) notify('Review saved.');
-          onRefresh();
-        }}
-      />
-    );
-  } else if (inspector?.kind === 'contact') {
-    inspectorPane = (
-      <ContactInspector
-        id={inspector.id}
-        back={inspector.back}
-        api={api}
-        sequences={sequences}
-        onClose={closeInspector}
-        onBack={inspector.back ? () => setInspector(inspector.back) : undefined}
-        onOptOut={onOptOut}
-        onOpenMessage={(id) => setInspector({ kind: 'message', id, back: { kind: 'contact', id: inspector.id } })}
-        onSaved={(msg) => { notify(msg); onRefresh(); }}
-      />
-    );
-  } else if (inspector?.kind === 'message') {
-    const id = inspector.back ? inspector.id : resolvedMessage?.id;
-    if (id != null) {
-      inspectorPane = (
-        <MessageInspector
-          id={id}
-          initialMode={inspector.id === id ? inspector.mode : undefined}
-          back={inspector.back}
-          api={api}
-          onClose={closeInspector}
-          onBack={inspector.back ? () => setInspector(inspector.back) : undefined}
-          onOpenContact={(contactId) => setInspector({ kind: 'contact', id: contactId, back: { kind: 'message', id } })}
-          onDone={(msg) => { if (msg) notify(msg); onRefresh(); }}
-        />
-      );
-    }
-  }
+  const inspectorPane = emailInspectorPane(inspector, resolvedMessage, {
+    api,
+    sequences,
+    closeInspector,
+    setInspector,
+    onOptOut,
+    onRefresh,
+    notify,
+  });
 
   return (
     <SplitPane inspector={inspectorPane} onClose={closeInspector}>
-      <div className="aw-mk-bar" role="region" aria-label="Email filters">
-        <Segmented
-          label="Email order"
-          value={order}
-          options={[
-            { value: 'next', label: 'Next to send' },
-            { value: 'recent', label: 'Latest first' },
-          ]}
-          onChange={setOrder}
-        />
-        <select value={status} aria-label="Filter email by status" onChange={(e) => setStatus(e.target.value)}>
-          <option value="">Every status</option>
-          {MESSAGE_STATUSES.map((s) => (
-            <option key={s} value={s}>
-              {messageState(s).label}
-            </option>
-          ))}
-        </select>
-      </div>
+      <EmailFilterBar order={order} setOrder={setOrder} status={status} setStatus={setStatus} />
 
       <DataTable
         label="Email queue"
         columns={columns}
         rows={messages}
         rowKey={(m) => m.id}
-        state={resource.error ? 'error' : resource.loading && !resource.data ? 'loading' : 'ready'}
+        state={tableState(resource)}
         error={resource.error}
         onRetry={resource.reload}
         selected={resolvedMessage?.id ?? null}
         onSelect={(m) => setInspector({ kind: 'message', id: m.id })}
         onOpen={(m) => setInspector({ kind: 'message', id: m.id })}
-        menu={(m) => {
-          const editable = ['draft', 'scheduled', 'failed'].includes(m.status);
-          return [
-            { label: 'Inspect email', run: () => setInspector({ kind: 'message', id: m.id }) },
-            editable ? { label: 'Rewrite', run: () => setInspector({ kind: 'message', id: m.id, mode: 'edit' }) } : null,
-            {
-              label: 'Send me a test',
-              run: () => run(() => api('POST', `/admin/marketing/messages/${m.id}/test`), (out) => `Test sent to ${out.to} via ${out.provider}.`),
-            },
-            editable ? { label: 'Send now', run: () => run(() => api('POST', `/admin/marketing/messages/${m.id}/send`), 'Sent.') } : null,
-            editable ? { separator: true } : null,
-            editable ? { label: 'Cancel email', danger: true, run: () => run(() => api('POST', `/admin/marketing/messages/${m.id}/cancel`), 'Cancelled.') } : null,
-          ];
-        }}
+        menu={(m) => emailRowMenu(m, { setInspector, run, api })}
         empty={{
           title: 'No email matches these filters',
           hint: status ? 'Switch status to Every status to see sent and cancelled emails.' : undefined,
@@ -1800,40 +2217,7 @@ function EmailTab({
       />
       {messages.length === 200 ? <p className="aw-muted">The first 200 are shown.</p> : null}
 
-      <details className="ui-disclosure">
-        <summary>
-          Recent events
-          <span className="ui-disclosure__hint">{plural(visibleEvents.length, 'event', 'events')}</span>
-        </summary>
-        <div className="ui-disclosure__body">
-          <div className="aw-mk-bar">
-            {visibleEvents.length > 10 ? (
-              <Button size="sm" onClick={() => setShowAll((v) => !v)}>
-                {showAll ? 'Show less' : `Show all (${visibleEvents.length})`}
-              </Button>
-            ) : null}
-            <Button size="sm" kind="ghost" onClick={() => setShowDmarc((v) => !v)}>
-              {showDmarc ? 'Hide DMARC reports' : 'Show DMARC reports'}
-            </Button>
-          </div>
-          {visibleEvents.length ? (
-            <ul className="aw-mk-inspector-list">
-              {visibleEvents.slice(0, showAll ? undefined : 10).map((e) => (
-                <li key={e.id} className="aw-mk-inspector-item">
-                  <div className="aw-mk-inspector-row">
-                    <EventStatus kind={e.kind} />
-                    <span className="aw-mono aw-mk-cell-title">{e.email ?? '—'}</span>
-                    <span className="aw-muted">{ago(e.createdAt)} ago</span>
-                  </div>
-                  {e.detail ? <span className="aw-muted">{snippet(e.detail, 140)}</span> : null}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <EmptyState title="No recent events" inline />
-          )}
-        </div>
-      </details>
+      <EmailEvents events={events} />
     </SplitPane>
   );
 }
@@ -1841,6 +2225,69 @@ function EmailTab({
 /* —— posts: the audit, before and after they go out —— */
 
 const POST_ORDER = { draft: 0, failed: 1, sending: 2, scheduled: 3, sent: 4, cancelled: 5 };
+
+/** The channel's display name, or the raw value when it is unknown. */
+const channelLabelOf = (channel) => postChannelLabel[channel] ?? channel;
+
+/** Sort posts by status first, then by when they go or went out. */
+function comparePosts(a, b) {
+  const rank = (POST_ORDER[a.status] ?? 9) - (POST_ORDER[b.status] ?? 9);
+  if (rank !== 0) return rank;
+  const at = (m) => m.scheduledAt ?? m.createdAt ?? 0;
+  if (a.status === 'sent') return (b.sentAt ?? 0) - (a.sentAt ?? 0);
+  return at(a) - at(b);
+}
+
+/** Does this post pass the channel and status filters? */
+function postMatchesFilters(m, { statusFilter, channelFilter }) {
+  if (channelFilter && m.channel !== channelFilter) return false;
+  if (statusFilter === 'all') return true;
+  if (statusFilter === 'scheduled') return m.status === 'scheduled' || m.status === 'sending';
+  return m.status === statusFilter;
+}
+
+/** One post's row menu, by what can still be done to it. */
+function postRowMenu(m, actions) {
+  const open = ['draft', 'scheduled', 'failed'].includes(m.status);
+  return [
+    { label: 'Inspect post', run: () => actions.setInspector({ kind: 'post', id: m.id }) },
+    m.status === 'draft' ? { label: 'Approve', run: () => actions.approve(m) } : null,
+    m.status === 'failed' ? { label: 'Retry', run: () => actions.retry(m) } : null,
+    open ? { label: 'Edit post', run: () => actions.setInspector({ kind: 'post', id: m.id, mode: 'edit' }) } : null,
+    open ? { label: 'Post now', run: () => actions.postNow(m) } : null,
+    open ? { separator: true } : null,
+    open ? { label: m.status === 'draft' ? 'Reject draft' : 'Cancel post', danger: true, run: () => actions.cancel(m) } : null,
+    m.url ? { label: 'Open published post', run: () => window.open(m.url, '_blank', 'noopener,noreferrer') } : null,
+  ];
+}
+
+/** The right-hand post Inspector, once the selection has settled on a row. */
+function postsInspectorPane(inspector, resolvedPost, props) {
+  if (inspector?.kind !== 'post' || !resolvedPost) return null;
+  return (
+    <PostInspector
+      key={resolvedPost.id}
+      post={resolvedPost}
+      initialMode={inspector.id === resolvedPost.id ? inspector.mode : undefined}
+      api={props.api}
+      holdHours={props.holdHours}
+      onClose={props.onClose}
+      onApprove={props.onApprove}
+      onRetry={props.onRetry}
+      onPostNow={props.onPostNow}
+      onCancel={props.onCancel}
+      onSaved={props.onSaved}
+    />
+  );
+}
+
+/** What the posts table shows when no row matches the filters. */
+function postsEmptyState({ allPosts, statusFilter, channelFilter, clear }) {
+  return {
+    title: allPosts.length ? 'No posts match these filters' : 'No posts to review, schedule or track',
+    action: statusFilter !== 'all' || channelFilter ? <Button onClick={clear}>Clear filters</Button> : undefined,
+  };
+}
 
 function PostsTab({
   api,
@@ -1864,25 +2311,10 @@ function PostsTab({
     [api, tick],
   );
 
-  const allPosts = useMemo(() => {
-    const raw = resource.data ?? [];
-    const at = (m) => m.scheduledAt ?? m.createdAt ?? 0;
-    return [...raw].sort((a, b) => {
-      const rank = (POST_ORDER[a.status] ?? 9) - (POST_ORDER[b.status] ?? 9);
-      if (rank !== 0) return rank;
-      if (a.status === 'sent') return (b.sentAt ?? 0) - (a.sentAt ?? 0);
-      return at(a) - at(b);
-    });
-  }, [resource.data]);
+  const allPosts = useMemo(() => [...(resource.data ?? [])].sort(comparePosts), [resource.data]);
 
   const rows = useMemo(
-    () =>
-      allPosts.filter((m) => {
-        if (channelFilter && m.channel !== channelFilter) return false;
-        if (statusFilter === 'all') return true;
-        if (statusFilter === 'scheduled') return m.status === 'scheduled' || m.status === 'sending';
-        return m.status === statusFilter;
-      }),
+    () => allPosts.filter((m) => postMatchesFilters(m, { statusFilter, channelFilter })),
     [allPosts, statusFilter, channelFilter],
   );
 
@@ -1897,7 +2329,7 @@ function PostsTab({
   const retryPost = (m) => run(() => api('POST', `/admin/marketing/messages/${m.id}/retry`), 'Queued again.');
   const postNow = (m) =>
     ask({
-      title: `Post publicly on ${postChannelLabel[m.channel] ?? m.channel} now?`,
+      title: `Post publicly on ${channelLabelOf(m.channel)} now?`,
       text: 'The publisher can post this as soon as it next checks the queue.',
       confirm: 'Post now',
       danger: true,
@@ -1930,7 +2362,7 @@ function PostsTab({
       key: 'channel',
       header: 'Channel',
       fit: true,
-      render: (m) => <MetaChip>{postChannelLabel[m.channel] ?? m.channel}</MetaChip>,
+      render: (m) => <MetaChip>{channelLabelOf(m.channel)}</MetaChip>,
     },
     { key: 'status', header: 'Status', fit: true, render: (m) => <MessageStatus status={m.status} isPost /> },
     {
@@ -1951,22 +2383,18 @@ function PostsTab({
     },
   ];
 
-  const inspectorPane =
-    inspector?.kind === 'post' && resolvedPost ? (
-      <PostInspector
-        key={resolvedPost.id}
-        post={resolvedPost}
-        initialMode={inspector.id === resolvedPost.id ? inspector.mode : undefined}
-        api={api}
-        holdHours={holdHours}
-        onClose={closeInspector}
-        onApprove={() => approvePost(resolvedPost)}
-        onRetry={() => retryPost(resolvedPost)}
-        onPostNow={() => postNow(resolvedPost)}
-        onCancel={() => cancelPost(resolvedPost)}
-        onSaved={() => { notify('Post saved.'); onRefresh(); }}
-      />
-    ) : null;
+  const inspectorPane = postsInspectorPane(inspector, resolvedPost, {
+    api,
+    holdHours,
+    onClose: closeInspector,
+    onApprove: () => approvePost(resolvedPost),
+    onRetry: () => retryPost(resolvedPost),
+    onPostNow: () => postNow(resolvedPost),
+    onCancel: () => cancelPost(resolvedPost),
+    onSaved: () => { notify('Post saved.'); onRefresh(); },
+  });
+
+  const clearFilters = () => { setStatusFilter('all'); setChannelFilter(''); };
 
   return (
     <SplitPane inspector={inspectorPane} onClose={closeInspector}>
@@ -2000,32 +2428,14 @@ function PostsTab({
         columns={columns}
         rows={rows}
         rowKey={(m) => m.id}
-        state={resource.error ? 'error' : resource.loading && !resource.data ? 'loading' : 'ready'}
+        state={tableState(resource)}
         error={resource.error}
         onRetry={resource.reload}
         selected={resolvedPost?.id ?? null}
         onSelect={(m) => setInspector({ kind: 'post', id: m.id })}
         onOpen={(m) => setInspector({ kind: 'post', id: m.id })}
-        menu={(m) => {
-          const open = ['draft', 'scheduled', 'failed'].includes(m.status);
-          return [
-            { label: 'Inspect post', run: () => setInspector({ kind: 'post', id: m.id }) },
-            m.status === 'draft' ? { label: 'Approve', run: () => approvePost(m) } : null,
-            m.status === 'failed' ? { label: 'Retry', run: () => retryPost(m) } : null,
-            open ? { label: 'Edit post', run: () => setInspector({ kind: 'post', id: m.id, mode: 'edit' }) } : null,
-            open ? { label: 'Post now', run: () => postNow(m) } : null,
-            open ? { separator: true } : null,
-            open ? { label: m.status === 'draft' ? 'Reject draft' : 'Cancel post', danger: true, run: () => cancelPost(m) } : null,
-            m.url ? { label: 'Open published post', run: () => window.open(m.url, '_blank', 'noopener,noreferrer') } : null,
-          ];
-        }}
-        empty={{
-          title: allPosts.length ? 'No posts match these filters' : 'No posts to review, schedule or track',
-          action:
-            statusFilter !== 'all' || channelFilter ? (
-              <Button onClick={() => { setStatusFilter('all'); setChannelFilter(''); }}>Clear filters</Button>
-            ) : undefined,
-        }}
+        menu={(m) => postRowMenu(m, { setInspector, approve: approvePost, retry: retryPost, postNow, cancel: cancelPost })}
+        empty={postsEmptyState({ allPosts, statusFilter, channelFilter, clear: clearFilters })}
       />
     </SplitPane>
   );
@@ -2104,6 +2514,66 @@ function SequencesTab({ api, sequences, inspector, setInspector, closeInspector 
 
 /* —— right Inspectors (replacing PersonModal, QueueModal, MessageModal, ReviewModal, EditPostModal) —— */
 
+/** The loop's own buttons: the email loop drives the switch, posts link to the Posts tab. */
+function LoopActions({ loop, settings, sendDisabled, sendDisabledReason, onToggleSending, onRunNow, onTab, onDraftPosts }) {
+  if (loop.id === 'email') {
+    return (
+      <>
+        <Button
+          kind="primary"
+          disabled={sendDisabled}
+          disabledReason={sendDisabledReason}
+          onClick={onToggleSending}
+        >
+          {settings.live ? 'Pause sending' : 'Go live'}
+        </Button>
+        <Button onClick={onRunNow}>Run now</Button>
+        <Button kind="ghost" onClick={() => onTab('settings')}>Marketing settings</Button>
+      </>
+    );
+  }
+  if (loop.id === 'posts') {
+    return (
+      <>
+        <Button kind="primary" onClick={() => onTab('posts')}>Open Posts</Button>
+        <Button onClick={onDraftPosts}>Draft posts</Button>
+      </>
+    );
+  }
+  return <Button kind="primary" onClick={() => onTab('contacts')}>Open Contacts</Button>;
+}
+
+/** The email loop's deliverability limits, as two rate meters. */
+function LoopHealth({ health }) {
+  return (
+    <div className="ui-section">
+      <h3 className="ui-section__title">Deliverability limits (14 days)</h3>
+      <div className="aw-mk-health">
+        <RateMeter label="bounces" rate={health?.bounceRate ?? 0} limit={health?.maxBounceRate ?? 0.04} />
+        <RateMeter label="complaints" rate={health?.complaintRate ?? 0} limit={health?.maxComplaintRate ?? 0.002} />
+      </div>
+    </div>
+  );
+}
+
+/** Reader findings for the observe loop, as dt/dd pairs. */
+function LoopFindings({ loopId, kindEntries }) {
+  if (loopId !== 'observe' || !kindEntries.length) return null;
+  return (
+    <div className="ui-section">
+      <h3 className="ui-section__title">Reader findings</h3>
+      <dl className="ui-props">
+        {kindEntries.map(([kind, value]) => (
+          <Fragment key={kind}>
+            <dt>{OBSERVE_KIND[kind] ?? humanize(kind)}</dt>
+            <dd className="aw-mono">{value}</dd>
+          </Fragment>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
 function LoopInspector({ id, overview, onClose, onTab, onToggleSending, onRunNow, onDraftPosts, sendDisabled, sendDisabledReason }) {
   const loops = useMemo(() => buildLoops(overview), [overview]);
   const loop = loops.find((l) => l.id === id) ?? loops[0];
@@ -2115,27 +2585,16 @@ function LoopInspector({ id, overview, onClose, onTab, onToggleSending, onRunNow
       <StateIndicator state={loop.indicator.state} tone={loop.indicator.tone} label={loop.indicator.label} live={loop.indicator.live} />
 
       <div className="ui-actions">
-        {loop.id === 'email' ? (
-          <>
-            <Button
-              kind="primary"
-              disabled={sendDisabled}
-              disabledReason={sendDisabledReason}
-              onClick={onToggleSending}
-            >
-              {settings.live ? 'Pause sending' : 'Go live'}
-            </Button>
-            <Button onClick={onRunNow}>Run now</Button>
-            <Button kind="ghost" onClick={() => onTab('settings')}>Marketing settings</Button>
-          </>
-        ) : loop.id === 'posts' ? (
-          <>
-            <Button kind="primary" onClick={() => onTab('posts')}>Open Posts</Button>
-            <Button onClick={onDraftPosts}>Draft posts</Button>
-          </>
-        ) : (
-          <Button kind="primary" onClick={() => onTab('contacts')}>Open Contacts</Button>
-        )}
+        <LoopActions
+          loop={loop}
+          settings={settings}
+          sendDisabled={sendDisabled}
+          sendDisabledReason={sendDisabledReason}
+          onToggleSending={onToggleSending}
+          onRunNow={onRunNow}
+          onTab={onTab}
+          onDraftPosts={onDraftPosts}
+        />
       </div>
 
       <dl className="ui-props">
@@ -2147,30 +2606,407 @@ function LoopInspector({ id, overview, onClose, onTab, onToggleSending, onRunNow
         <dd className={loop.badHealth ? 'aw-mk-bad' : undefined}>{loop.healthText}</dd>
       </dl>
 
-      {loop.id === 'email' ? (
-        <div className="ui-section">
-          <h3 className="ui-section__title">Deliverability limits (14 days)</h3>
-          <div className="aw-mk-health">
-            <RateMeter label="bounces" rate={health?.bounceRate ?? 0} limit={health?.maxBounceRate ?? 0.04} />
-            <RateMeter label="complaints" rate={health?.complaintRate ?? 0} limit={health?.maxComplaintRate ?? 0.002} />
-          </div>
-        </div>
-      ) : null}
+      {loop.id === 'email' ? <LoopHealth health={health} /> : null}
 
-      {loop.id === 'observe' && kindEntries.length ? (
-        <div className="ui-section">
-          <h3 className="ui-section__title">Reader findings</h3>
-          <dl className="ui-props">
-            {kindEntries.map(([kind, value]) => (
-              <Fragment key={kind}>
-                <dt>{OBSERVE_KIND[kind] ?? humanize(kind)}</dt>
-                <dd className="aw-mono">{value}</dd>
-              </Fragment>
-            ))}
-          </dl>
-        </div>
-      ) : null}
+      <LoopFindings loopId={loop.id} kindEntries={kindEntries} />
     </Inspector>
+  );
+}
+
+/** The sequence at the top of the picker when nothing else is chosen. */
+const defaultSequenceKey = (sequences) => sequences[0]?.key ?? 'cold_a';
+
+/** Does this sequence require a site observation before it will queue? */
+const sequenceNeedsGap = (seq) => Boolean(seq?.needsGap);
+
+/** The Worker insists on a written reason before it mails a role inbox that is not one. */
+function needsRoleOverride(c) {
+  return Boolean(c?.qualityHold === 'role_account' && !isRoleInbox(c?.email));
+}
+
+/** A contact can queue a sequence while it is new, paused or already talking to us. */
+function canQueueContact(c) {
+  return Boolean(c && ['new', 'paused', 'contacted'].includes(c.status) && !c.nextAt);
+}
+
+/** True while the settled id still differs from the requested one, or nothing is loaded yet. */
+function stillSettling(settledId, id, resource, loaded) {
+  return settledId !== id || (resource.loading && !loaded);
+}
+
+/** The Back button shown when an Inspector was opened over another one. */
+function inspectorBackButton(back, onBack) {
+  return back && onBack ? <Button size="sm" kind="ghost" onClick={onBack}>Back</Button> : null;
+}
+
+/** Reopen the Inspector this one was opened over, when there is one. */
+function backHandler(inspector, setInspector) {
+  return inspector.back ? () => setInspector(inspector.back) : undefined;
+}
+
+/** The Inspector heading for a contact, loaded or not. */
+function contactHeading(c) {
+  return { title: c?.email ?? 'Contact', label: c ? `Contact ${c.email}` : 'Contact' };
+}
+
+/** The edit form seeded from the loaded contact, with the verified day as a date input. */
+function contactEditForm(c) {
+  return {
+    name: c.name ?? '',
+    business: c.business ?? '',
+    site: c.site ?? '',
+    gap: c.gap ?? '',
+    notes: c.notes ?? '',
+    trigger: c.trigger ?? '',
+    triggerUrl: c.triggerUrl ?? '',
+    verifiedAt: c.verifiedAt ? new Date(c.verifiedAt * 1000).toISOString().slice(0, 10) : '',
+  };
+}
+
+/** A cold sequence refuses without the observation and the trigger. */
+function triggerBlockers(c) {
+  return [!c.gap ? 'no observation of the site' : null, !c.trigger ? 'no trigger — what changed on their side' : null].filter(Boolean);
+}
+
+/** A closed, bounced or opted-out contact cannot queue a sequence. */
+function statusBlockers(c) {
+  if (c.status === 'bounced') return ['the address bounced'];
+  if (c.status === 'opted_out') return ['they opted out'];
+  if (c.status === 'replied') return ['they replied, so the sequence is closed'];
+  return [];
+}
+
+/**
+ * The Worker's own gate, in plain words, so a refused queue is never a
+ * surprise: the same reasons it would return are shown before the click.
+ */
+function queueBlockers(c, needsTrigger, needsOverride) {
+  if (!c) return [];
+  return [
+    ...(needsTrigger ? triggerBlockers(c) : []),
+    !c.verifiedAt ? 'the address is not verified' : null,
+    ...statusBlockers(c),
+    c.qualityHold && !needsOverride ? `quality hold: ${String(c.qualityHold).replaceAll('_', ' ')}` : null,
+  ].filter(Boolean);
+}
+
+/** The contact Inspector's three write actions, sharing one busy flag and error slot. */
+function useContactActions({ api, c, editForm, queueSeq, genericGap, overrideReason, needsOverride, reload, onOptOut, onSaved, setMode, setEditForm }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const run = async (fn) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const optOut = async () => {
+    if (!c) return;
+    await run(async () => {
+      await onOptOut(c);
+      reload();
+    });
+  };
+  const saveEdit = async () => {
+    if (!c || !editForm) return;
+    await run(async () => {
+      const patch = Object.fromEntries(Object.entries(editForm).filter(([key, value]) => value !== (c[key] ?? '')));
+      await api('PATCH', `/admin/marketing/contacts/${c.id}`, patch);
+      setMode('view');
+      setEditForm(null);
+      reload();
+      onSaved(`${c.email} saved.`);
+    });
+  };
+  const submitQueue = async () => {
+    if (!c) return;
+    await run(async () => {
+      const out = await api('POST', `/admin/marketing/contacts/${c.id}/queue`, {
+        sequence: queueSeq,
+        genericGap,
+        ...(needsOverride && overrideReason.trim() ? { force: true, reason: overrideReason.trim() } : {}),
+      });
+      setMode('view');
+      reload();
+      onSaved(`${out.queued} emails queued for ${c.email}.`);
+    });
+  };
+  return { busy, error, setError, optOut, saveEdit, submitQueue };
+}
+
+/** Edit mode: the contact's own fields, one form. */
+function ContactEditForm({ editForm, setEditForm, busy, onFormKey, onSave, onCancel }) {
+  const field = (key) => (e) => setEditForm((f) => ({ ...f, [key]: e.target.value }));
+  return (
+    <div className="aw-mk-field-stack" onKeyDown={onFormKey}>
+      <p className="ui-note">The gap is what the cold email opens with; leave it blank and the sequence will not queue.</p>
+      <Field label="Name">
+        <input value={editForm.name} onChange={field('name')} />
+      </Field>
+      <Field label="Business">
+        <input value={editForm.business} onChange={field('business')} />
+      </Field>
+      <Field label="Site">
+        <input value={editForm.site} onChange={field('site')} />
+      </Field>
+      <Field label="The gap" hint="One specific, true observation. If it is not true, the whole email is spam.">
+        <textarea rows={3} value={editForm.gap} onChange={field('gap')} />
+      </Field>
+      <Field label="The trigger" hint="What changed on their side, in their words. A cold email is refused without one.">
+        <input value={editForm.trigger} onChange={field('trigger')} />
+      </Field>
+      <Field label="Trigger source">
+        <input value={editForm.triggerUrl} placeholder="https://" onChange={field('triggerUrl')} />
+      </Field>
+      <Field label="Verified on" hint="The day you checked the trigger and the address yourself.">
+        <input type="date" value={editForm.verifiedAt} onChange={field('verifiedAt')} />
+      </Field>
+      <Field label="Notes">
+        <textarea rows={2} value={editForm.notes} onChange={field('notes')} />
+      </Field>
+      <div className="ui-actions">
+        <Button kind="primary" busy={busy} onClick={onSave}>Save contact</Button>
+        <Button disabled={busy} onClick={onCancel}>Cancel</Button>
+      </div>
+    </div>
+  );
+}
+
+/** Queue mode: pick a sequence and see the Worker's own gate before the click. */
+function ContactQueueForm({
+  c,
+  sequences,
+  queueSeq,
+  setQueueSeq,
+  genericGap,
+  setGenericGap,
+  overrideReason,
+  setOverrideReason,
+  needsTrigger,
+  needsOverride,
+  blockers,
+  busy,
+  onFormKey,
+  onSubmit,
+  onFix,
+  onCancel,
+}) {
+  return (
+    <div className="aw-mk-field-stack" onKeyDown={onFormKey}>
+      <p className="ui-note">Three emails, days 0, 4 and 10. A reply or “no” cancels the rest.</p>
+      <Field label="Sequence">
+        <select value={queueSeq} onChange={(e) => setQueueSeq(e.target.value)}>
+          {sequences.map((s) => (
+            <option key={s.key} value={s.key}>
+              {s.label}
+            </option>
+          ))}
+        </select>
+      </Field>
+      {blockers.length ? (
+        <div className="aw-banner aw-banner--warn">
+          The desk refuses this queue until these are fixed:
+          <ul className="aw-mk-reasons">
+            {blockers.map((line) => (<li key={line}>{line}</li>))}
+          </ul>
+          <Button size="sm" onClick={onFix}>Fix on the contact</Button>
+        </div>
+      ) : (
+        <p className="ui-note">Observation, trigger and verification are all recorded, so this one queues.</p>
+      )}
+      {needsTrigger && !c.gap ? (
+        <Field label="No observation on this contact" hint="A cold email without one is usually spam.">
+          <label className="aw-inline">
+            <input type="checkbox" checked={genericGap} onChange={(e) => setGenericGap(e.target.checked)} />
+            Queue with a general opener
+          </label>
+        </Field>
+      ) : null}
+      {needsOverride ? (
+        <Field label="Why this address is the right one" hint="A role inbox (info@, sales@) needs a written reason before the desk will mail it.">
+          <textarea rows={2} value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} />
+        </Field>
+      ) : null}
+      <div className="ui-actions">
+        <Button kind="primary" busy={busy} disabled={Boolean(blockers.length) || (needsOverride && !overrideReason.trim())} onClick={onSubmit}>Queue</Button>
+        <Button disabled={busy} onClick={onCancel}>Cancel</Button>
+      </div>
+    </div>
+  );
+}
+
+/** The trigger and where it was seen, or why it is missing. */
+function ContactTrigger({ c }) {
+  if (!c.trigger) return <span className="aw-muted">None — a cold sequence is refused without one.</span>;
+  return (
+    <>
+      {c.trigger}
+      {c.triggerUrl ? <> · <a href={c.triggerUrl} target="_blank" rel="noreferrer">source</a></> : null}
+    </>
+  );
+}
+
+/** The day the address was checked by hand, or why it matters that it was not. */
+function ContactVerified({ c }) {
+  return c.verifiedAt ? (
+    new Date(c.verifiedAt * 1000).toISOString().slice(0, 10)
+  ) : (
+    <span className="aw-muted">Not recorded — the address has not been checked by hand.</span>
+  );
+}
+
+/** The site as a definition-list row, linked. */
+function SiteRow({ site }) {
+  if (!site) return null;
+  return (
+    <>
+      <dt>Site</dt>
+      <dd>
+        <a href={siteHref(site)} target="_blank" rel="noreferrer">{site}</a>
+      </dd>
+    </>
+  );
+}
+
+/** The source kind and country, when either is recorded. */
+function SourceRow({ contact }) {
+  if (!contact?.sourceKind && !contact?.country) return null;
+  return (
+    <>
+      <dt>Source</dt>
+      <dd>{[contact.sourceKind, contact.country].filter(Boolean).join(' · ')}</dd>
+    </>
+  );
+}
+
+/** The contact's own record, as definition list rows. */
+function ContactFacts({ c }) {
+  return (
+    <dl className="ui-props">
+      {c.name ? (<><dt>Name</dt><dd>{c.name}</dd></>) : null}
+      {c.business ? (<><dt>Business</dt><dd>{c.business}</dd></>) : null}
+      <SiteRow site={c.site} />
+      {c.sourceUrl ? (
+        <>
+          <dt>Found on</dt>
+          <dd>
+            <a href={c.sourceUrl} target="_blank" rel="noreferrer">{c.sourceUrl}</a>
+          </dd>
+        </>
+      ) : null}
+      <dt>Observation</dt>
+      <dd>{c.gap || <span className="aw-muted">None — plain version used.</span>}</dd>
+      <dt>Trigger</dt>
+      <dd><ContactTrigger c={c} /></dd>
+      <dt>Verified</dt>
+      <dd><ContactVerified c={c} /></dd>
+      {c.qualityHold ? (<><dt>Quality hold</dt><dd>{String(c.qualityHold).replaceAll('_', ' ')}</dd></>) : null}
+      {c.notes ? (<><dt>Notes</dt><dd>{c.notes}</dd></>) : null}
+      <dt>Sent</dt>
+      <dd className="aw-mono">{c.sentCount ?? 0}</dd>
+      {c.nextAt ? (<><dt>Next email</dt><dd>{when(c.nextAt)}</dd></>) : null}
+    </dl>
+  );
+}
+
+/** The contact's messages, each opening in the email Inspector. */
+function ContactMessages({ messages, onOpenMessage }) {
+  return (
+    <div className="ui-section">
+      <h3 className="ui-section__title">Messages ({messages.length})</h3>
+      {messages.length ? (
+        <ul className="aw-mk-inspector-list">
+          {messages.map((m) => (
+            <li key={m.id}>
+              <button type="button" className="aw-mk-inspector-item aw-mk-inspector-item--btn" onClick={() => onOpenMessage(m.id)}>
+                <span className="aw-mk-inspector-row">
+                  <span className="aw-mk-cell-title">{m.subject ?? '(no subject)'}</span>
+                  <MessageStatus status={m.status} />
+                </span>
+                <span className="ui-meta">
+                  <span>{m.sentAt ? `${ago(m.sentAt)} ago` : m.scheduledAt ? when(m.scheduledAt) : 'Draft'}</span>
+                  {m.editedAt ? <MetaChip>Edited</MetaChip> : m.reviewedAt ? <MetaChip>Reviewed</MetaChip> : null}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="ui-note">Nothing queued or sent.</p>
+      )}
+    </div>
+  );
+}
+
+/** The contact's events, DMARC reports behind a filter. */
+function ContactEvents({ events, showDmarc, setShowDmarc }) {
+  const visibleEvents = events.filter((e) => showDmarc || e.kind !== 'dmarc_report');
+  return (
+    <div className="ui-section">
+      <div className="aw-mk-bar">
+        <h3 className="ui-section__title">Events ({visibleEvents.length})</h3>
+        <span className="aw-mk-spacer" />
+        <Chips
+          label="Event filters"
+          value={showDmarc ? ['dmarc'] : []}
+          options={[{ value: 'dmarc', label: 'Show DMARC' }]}
+          onChange={(values) => setShowDmarc(values.includes('dmarc'))}
+        />
+      </div>
+      {visibleEvents.length ? (
+        <ul className="aw-mk-inspector-list">
+          {visibleEvents.map((e) => (
+            <li key={e.id} className="aw-mk-inspector-item">
+              <span className="aw-mk-inspector-row">
+                <EventStatus kind={e.kind} />
+                <span className="aw-mk-spacer" />
+                <span className="ui-meta">{ago(e.createdAt)} ago</span>
+              </span>
+              {e.detail ? <span className="aw-muted aw-mk-copy">{snippet(e.detail, 260)}</span> : null}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="ui-note">No events.</p>
+      )}
+    </div>
+  );
+}
+
+/** View mode: the contact's facts, their messages, and their events. */
+function ContactView({ c, data, canQueue, busy, showDmarc, setShowDmarc, onQueue, onEdit, onOptOut, onOpenMessage }) {
+  return (
+    <>
+      <div className="aw-mk-chips">
+        <ContactStatus status={c.status} />
+        {c.sourceKind ? <MetaChip>{c.sourceKind}</MetaChip> : null}
+        {c.country ? <MetaChip>{c.country}</MetaChip> : null}
+        <MetaChip>Added {ago(c.createdAt)} ago</MetaChip>
+      </div>
+
+      <div className="ui-actions">
+        {canQueue ? (
+          <Button kind="primary" disabled={busy} onClick={onQueue}>Queue</Button>
+        ) : null}
+        <Button kind={canQueue ? 'default' : 'primary'} disabled={busy} onClick={onEdit}>
+          Edit contact
+        </Button>
+        {c.status !== 'opted_out' ? (
+          <Button kind="ghost" disabled={busy} onClick={onOptOut}>Opt out</Button>
+        ) : null}
+      </div>
+
+      <ContactFacts c={c} />
+
+      <ContactMessages messages={data.messages} onOpenMessage={onOpenMessage} />
+
+      <ContactEvents events={data.events ?? []} showDmarc={showDmarc} setShowDmarc={setShowDmarc} />
+    </>
   );
 }
 
@@ -2186,109 +3022,57 @@ function ContactInspector({ id, initialMode, back, api, sequences, onClose, onBa
 
   const [mode, setMode] = useState(initialMode ?? 'view');
   const [showDmarc, setShowDmarc] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(null);
 
   // Edit form state
   const [editForm, setEditForm] = useState(null);
   // Queue form state
-  const [queueSeq, setQueueSeq] = useState(sequences[0]?.key ?? 'cold_a');
+  const [queueSeq, setQueueSeq] = useState(defaultSequenceKey(sequences));
   const [genericGap, setGenericGap] = useState(false);
   const [overrideReason, setOverrideReason] = useState('');
 
+  const chosenSeq = sequences.find((s) => s.key === queueSeq);
+  const needsTrigger = sequenceNeedsGap(chosenSeq);
+  const needsOverride = needsRoleOverride(c);
+  const blockers = queueBlockers(c, needsTrigger, needsOverride);
+  const canQueue = canQueueContact(c);
+  const actions = useContactActions({
+    api,
+    c,
+    editForm,
+    queueSeq,
+    genericGap,
+    overrideReason,
+    needsOverride,
+    reload: resource.reload,
+    onOptOut,
+    onSaved,
+    setMode,
+    setEditForm,
+  });
+
   useEffect(() => {
     setMode(initialMode ?? 'view');
-    setError(null);
+    actions.setError(null);
     setEditForm(null);
   }, [id, initialMode]);
 
   useEffect(() => {
     if (mode === 'edit' && c && !editForm) {
-      setEditForm({
-        name: c.name ?? '',
-        business: c.business ?? '',
-        site: c.site ?? '',
-        gap: c.gap ?? '',
-        notes: c.notes ?? '',
-        trigger: c.trigger ?? '',
-        triggerUrl: c.triggerUrl ?? '',
-        verifiedAt: c.verifiedAt ? new Date(c.verifiedAt * 1000).toISOString().slice(0, 10) : '',
-      });
+      setEditForm(contactEditForm(c));
     }
   }, [mode, c, editForm]);
 
   const startEdit = () => {
     if (!c) return;
-    setEditForm({
-      name: c.name ?? '',
-      business: c.business ?? '',
-      site: c.site ?? '',
-      gap: c.gap ?? '',
-      notes: c.notes ?? '',
-      trigger: c.trigger ?? '',
-      triggerUrl: c.triggerUrl ?? '',
-      verifiedAt: c.verifiedAt ? new Date(c.verifiedAt * 1000).toISOString().slice(0, 10) : '',
-    });
-    setError(null);
+    setEditForm(contactEditForm(c));
+    actions.setError(null);
     setMode('edit');
   };
   const startQueue = () => {
-    setQueueSeq(sequences[0]?.key ?? 'cold_a');
+    setQueueSeq(defaultSequenceKey(sequences));
     setGenericGap(false);
-    setError(null);
+    actions.setError(null);
     setMode('queue');
-  };
-
-  const optOut = async () => {
-    if (!c) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await onOptOut(c);
-      resource.reload();
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const saveEdit = async () => {
-    if (!c || !editForm) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const patch = Object.fromEntries(Object.entries(editForm).filter(([key, value]) => value !== (c[key] ?? '')));
-      await api('PATCH', `/admin/marketing/contacts/${c.id}`, patch);
-      setMode('view');
-      setEditForm(null);
-      resource.reload();
-      onSaved(`${c.email} saved.`);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const submitQueue = async () => {
-    if (!c) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const out = await api('POST', `/admin/marketing/contacts/${c.id}/queue`, {
-        sequence: queueSeq,
-        genericGap,
-        ...(needsOverride && overrideReason.trim() ? { force: true, reason: overrideReason.trim() } : {}),
-      });
-      setMode('view');
-      resource.reload();
-      onSaved(`${out.queued} emails queued for ${c.email}.`);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-    }
   };
 
   const onFormKey = (e) => {
@@ -2296,238 +3080,234 @@ function ContactInspector({ id, initialMode, back, api, sequences, onClose, onBa
       e.preventDefault();
       e.stopPropagation();
       setMode('view');
-      setError(null);
+      actions.setError(null);
     }
   };
 
-  const canQueue = Boolean(c && ['new', 'paused', 'contacted'].includes(c.status) && !c.nextAt);
-  const chosenSeq = sequences.find((s) => s.key === queueSeq);
-  // The Worker's own gate, in plain words, so a refused queue is never a
-  // surprise: the same reasons it would return are shown before the click.
-  const needsTrigger = Boolean(chosenSeq?.needsGap);
-  const needsOverride = Boolean(c?.qualityHold === 'role_account' && !isRoleInbox(c?.email));
-  const blockers = !c
-    ? []
-    : [
-        needsTrigger && !c.gap ? 'no observation of the site' : null,
-        needsTrigger && !c.trigger ? 'no trigger — what changed on their side' : null,
-        !c.verifiedAt ? 'the address is not verified' : null,
-        c.status === 'bounced' ? 'the address bounced' : null,
-        c.status === 'opted_out' ? 'they opted out' : null,
-        c.status === 'replied' ? 'they replied, so the sequence is closed' : null,
-        c.qualityHold && !needsOverride ? `quality hold: ${String(c.qualityHold).replaceAll('_', ' ')}` : null,
-      ].filter(Boolean);
-  const visibleEvents = (data?.events ?? []).filter((e) => showDmarc || e.kind !== 'dmarc_report');
+  const heading = contactHeading(c);
 
   return (
     <Inspector
-      title={c?.email ?? 'Contact'}
-      label={c ? `Contact ${c.email}` : 'Contact'}
+      title={heading.title}
+      label={heading.label}
       storageKey="ptech.marketing.inspector.w"
-      actions={back && onBack ? <Button size="sm" kind="ghost" onClick={onBack}>Back</Button> : null}
+      actions={inspectorBackButton(back, onBack)}
       onClose={onClose}
     >
-      {error ? <ErrorNote error={error} /> : null}
-      {settledId !== id || (resource.loading && !c) ? (
+      {actions.error ? <ErrorNote error={actions.error} /> : null}
+      {stillSettling(settledId, id, resource, c) ? (
         <Skeleton label="Loading contact…" variant="text" lines={5} />
       ) : !c ? (
         <ResourceNote resource={resource} label="Loading contact…" empty="No contact found" />
       ) : mode === 'edit' && editForm ? (
-        <div className="aw-mk-field-stack" onKeyDown={onFormKey}>
-          <p className="ui-note">The gap is what the cold email opens with; leave it blank and the sequence will not queue.</p>
-          <Field label="Name">
-            <input value={editForm.name} onChange={(e) => setEditForm((f) => ({ ...f, name: e.target.value }))} />
-          </Field>
-          <Field label="Business">
-            <input value={editForm.business} onChange={(e) => setEditForm((f) => ({ ...f, business: e.target.value }))} />
-          </Field>
-          <Field label="Site">
-            <input value={editForm.site} onChange={(e) => setEditForm((f) => ({ ...f, site: e.target.value }))} />
-          </Field>
-          <Field label="The gap" hint="One specific, true observation. If it is not true, the whole email is spam.">
-            <textarea rows={3} value={editForm.gap} onChange={(e) => setEditForm((f) => ({ ...f, gap: e.target.value }))} />
-          </Field>
-          <Field label="The trigger" hint="What changed on their side, in their words. A cold email is refused without one.">
-            <input value={editForm.trigger} onChange={(e) => setEditForm((f) => ({ ...f, trigger: e.target.value }))} />
-          </Field>
-          <Field label="Trigger source">
-            <input value={editForm.triggerUrl} placeholder="https://" onChange={(e) => setEditForm((f) => ({ ...f, triggerUrl: e.target.value }))} />
-          </Field>
-          <Field label="Verified on" hint="The day you checked the trigger and the address yourself.">
-            <input type="date" value={editForm.verifiedAt} onChange={(e) => setEditForm((f) => ({ ...f, verifiedAt: e.target.value }))} />
-          </Field>
-          <Field label="Notes">
-            <textarea rows={2} value={editForm.notes} onChange={(e) => setEditForm((f) => ({ ...f, notes: e.target.value }))} />
-          </Field>
-          <div className="ui-actions">
-            <Button kind="primary" busy={busy} onClick={saveEdit}>Save contact</Button>
-            <Button disabled={busy} onClick={() => setMode('view')}>Cancel</Button>
-          </div>
-        </div>
+        <ContactEditForm
+          editForm={editForm}
+          setEditForm={setEditForm}
+          busy={actions.busy}
+          onFormKey={onFormKey}
+          onSave={actions.saveEdit}
+          onCancel={() => setMode('view')}
+        />
       ) : mode === 'queue' ? (
-        <div className="aw-mk-field-stack" onKeyDown={onFormKey}>
-          <p className="ui-note">Three emails, days 0, 4 and 10. A reply or “no” cancels the rest.</p>
-          <Field label="Sequence">
-            <select value={queueSeq} onChange={(e) => setQueueSeq(e.target.value)}>
-              {sequences.map((s) => (
-                <option key={s.key} value={s.key}>
-                  {s.label}
-                </option>
-              ))}
-            </select>
-          </Field>
-          {blockers.length ? (
-            <div className="aw-banner aw-banner--warn">
-              The desk refuses this queue until these are fixed:
-              <ul className="aw-mk-reasons">
-                {blockers.map((line) => (<li key={line}>{line}</li>))}
-              </ul>
-              <Button size="sm" onClick={() => { setMode('view'); startEdit(); }}>Fix on the contact</Button>
-            </div>
-          ) : (
-            <p className="ui-note">Observation, trigger and verification are all recorded, so this one queues.</p>
-          )}
-          {chosenSeq?.needsGap && !c.gap ? (
-            <Field label="No observation on this contact" hint="A cold email without one is usually spam.">
-              <label className="aw-inline">
-                <input type="checkbox" checked={genericGap} onChange={(e) => setGenericGap(e.target.checked)} />
-                Queue with a general opener
-              </label>
-            </Field>
-          ) : null}
-          {needsOverride ? (
-            <Field label="Why this address is the right one" hint="A role inbox (info@, sales@) needs a written reason before the desk will mail it.">
-              <textarea rows={2} value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} />
-            </Field>
-          ) : null}
-          <div className="ui-actions">
-            <Button kind="primary" busy={busy} disabled={Boolean(blockers.length) || (needsOverride && !overrideReason.trim())} onClick={submitQueue}>Queue</Button>
-            <Button disabled={busy} onClick={() => setMode('view')}>Cancel</Button>
-          </div>
-        </div>
+        <ContactQueueForm
+          c={c}
+          sequences={sequences}
+          queueSeq={queueSeq}
+          setQueueSeq={setQueueSeq}
+          genericGap={genericGap}
+          setGenericGap={setGenericGap}
+          overrideReason={overrideReason}
+          setOverrideReason={setOverrideReason}
+          needsTrigger={needsTrigger}
+          needsOverride={needsOverride}
+          blockers={blockers}
+          busy={actions.busy}
+          onFormKey={onFormKey}
+          onSubmit={actions.submitQueue}
+          onFix={() => { setMode('view'); startEdit(); }}
+          onCancel={() => setMode('view')}
+        />
       ) : (
-        <>
-          <div className="aw-mk-chips">
-            <ContactStatus status={c.status} />
-            {c.sourceKind ? <MetaChip>{c.sourceKind}</MetaChip> : null}
-            {c.country ? <MetaChip>{c.country}</MetaChip> : null}
-            <MetaChip>Added {ago(c.createdAt)} ago</MetaChip>
-          </div>
-
-          <div className="ui-actions">
-            {canQueue ? (
-              <Button kind="primary" disabled={busy} onClick={startQueue}>Queue</Button>
-            ) : null}
-            <Button kind={canQueue ? 'default' : 'primary'} disabled={busy} onClick={startEdit}>
-              Edit contact
-            </Button>
-            {c.status !== 'opted_out' ? (
-              <Button kind="ghost" disabled={busy} onClick={optOut}>Opt out</Button>
-            ) : null}
-          </div>
-
-          <dl className="ui-props">
-            {c.name ? (<><dt>Name</dt><dd>{c.name}</dd></>) : null}
-            {c.business ? (<><dt>Business</dt><dd>{c.business}</dd></>) : null}
-            {c.site ? (
-              <>
-                <dt>Site</dt>
-                <dd>
-                  <a href={siteHref(c.site)} target="_blank" rel="noreferrer">{c.site}</a>
-                </dd>
-              </>
-            ) : null}
-            {c.sourceUrl ? (
-              <>
-                <dt>Found on</dt>
-                <dd>
-                  <a href={c.sourceUrl} target="_blank" rel="noreferrer">{c.sourceUrl}</a>
-                </dd>
-              </>
-            ) : null}
-            <dt>Observation</dt>
-            <dd>{c.gap || <span className="aw-muted">None — plain version used.</span>}</dd>
-            <dt>Trigger</dt>
-            <dd>
-              {c.trigger ? (
-                <>
-                  {c.trigger}
-                  {c.triggerUrl ? <> · <a href={c.triggerUrl} target="_blank" rel="noreferrer">source</a></> : null}
-                </>
-              ) : (
-                <span className="aw-muted">None — a cold sequence is refused without one.</span>
-              )}
-            </dd>
-            <dt>Verified</dt>
-            <dd>
-              {c.verifiedAt ? (
-                new Date(c.verifiedAt * 1000).toISOString().slice(0, 10)
-              ) : (
-                <span className="aw-muted">Not recorded — the address has not been checked by hand.</span>
-              )}
-            </dd>
-            {c.qualityHold ? (<><dt>Quality hold</dt><dd>{String(c.qualityHold).replaceAll('_', ' ')}</dd></>) : null}
-            {c.notes ? (<><dt>Notes</dt><dd>{c.notes}</dd></>) : null}
-            <dt>Sent</dt>
-            <dd className="aw-mono">{c.sentCount ?? 0}</dd>
-            {c.nextAt ? (<><dt>Next email</dt><dd>{when(c.nextAt)}</dd></>) : null}
-          </dl>
-
-          <div className="ui-section">
-            <h3 className="ui-section__title">Messages ({data.messages.length})</h3>
-            {data.messages.length ? (
-              <ul className="aw-mk-inspector-list">
-                {data.messages.map((m) => (
-                  <li key={m.id}>
-                    <button type="button" className="aw-mk-inspector-item aw-mk-inspector-item--btn" onClick={() => onOpenMessage(m.id)}>
-                      <span className="aw-mk-inspector-row">
-                        <span className="aw-mk-cell-title">{m.subject ?? '(no subject)'}</span>
-                        <MessageStatus status={m.status} />
-                      </span>
-                      <span className="ui-meta">
-                        <span>{m.sentAt ? `${ago(m.sentAt)} ago` : m.scheduledAt ? when(m.scheduledAt) : 'Draft'}</span>
-                        {m.editedAt ? <MetaChip>Edited</MetaChip> : m.reviewedAt ? <MetaChip>Reviewed</MetaChip> : null}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="ui-note">Nothing queued or sent.</p>
-            )}
-          </div>
-
-          <div className="ui-section">
-            <div className="aw-mk-bar">
-              <h3 className="ui-section__title">Events ({visibleEvents.length})</h3>
-              <span className="aw-mk-spacer" />
-              <Chips
-                label="Event filters"
-                value={showDmarc ? ['dmarc'] : []}
-                options={[{ value: 'dmarc', label: 'Show DMARC' }]}
-                onChange={(values) => setShowDmarc(values.includes('dmarc'))}
-              />
-            </div>
-            {visibleEvents.length ? (
-              <ul className="aw-mk-inspector-list">
-                {visibleEvents.map((e) => (
-                  <li key={e.id} className="aw-mk-inspector-item">
-                    <span className="aw-mk-inspector-row">
-                      <EventStatus kind={e.kind} />
-                      <span className="aw-mk-spacer" />
-                      <span className="ui-meta">{ago(e.createdAt)} ago</span>
-                    </span>
-                    {e.detail ? <span className="aw-muted aw-mk-copy">{snippet(e.detail, 260)}</span> : null}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="ui-note">No events.</p>
-            )}
-          </div>
-        </>
+        <ContactView
+          c={c}
+          data={data}
+          canQueue={canQueue}
+          busy={actions.busy}
+          showDmarc={showDmarc}
+          setShowDmarc={setShowDmarc}
+          onQueue={startQueue}
+          onEdit={startEdit}
+          onOptOut={actions.optOut}
+          onOpenMessage={onOpenMessage}
+        />
       )}
     </Inspector>
+  );
+}
+
+/** The Inspector heading for an email, loaded or not. */
+function messageHeading(m) {
+  return { title: m?.subject ?? 'Email', label: m ? `Email: ${m.subject ?? m.contactEmail}` : 'Email' };
+}
+
+/** Rewrite mode: the wording as an editable draft. */
+function MessageEditForm({ draft, setDraft, busy, onFormKey, onSave, onDiscard }) {
+  return (
+    <div className="aw-mk-field-stack" onKeyDown={onFormKey}>
+      <Field label="Subject">
+        <input value={draft.subject} maxLength={200} onChange={(e) => setDraft((d) => ({ ...d, subject: e.target.value }))} />
+      </Field>
+      <Field label="Body" hint="The footer (your name, postal address and the opt-out line) is added when it sends. Re-render will not overwrite a hand edit.">
+        <textarea rows={14} value={draft.body} onChange={(e) => setDraft((d) => ({ ...d, body: e.target.value }))} />
+      </Field>
+      <div className="ui-actions">
+        <Button kind="primary" busy={busy} disabled={!draft.subject.trim() || !draft.body.trim()} onClick={onSave}>
+          Save wording
+        </Button>
+        <Button disabled={busy} onClick={onDiscard}>Discard</Button>
+      </div>
+    </div>
+  );
+}
+
+/** Send, rewrite, test, open the contact, or cancel — by what the status allows. */
+function MessageActions({ editable, busy, contact, onOpenContact, onSendNow, onSendTest, onRewrite, onCancel }) {
+  return (
+    <div className="ui-actions">
+      {editable ? (
+        <>
+          <Button kind="primary" busy={busy} onClick={onSendNow}>
+            Send now
+          </Button>
+          <Button disabled={busy} onClick={onRewrite}>
+            Rewrite
+          </Button>
+        </>
+      ) : null}
+      <Button kind={editable ? 'default' : 'primary'} disabled={busy} onClick={onSendTest}>
+        Send test
+      </Button>
+      {contact?.id && onOpenContact ? (
+        <Button kind="ghost" onClick={() => onOpenContact(contact.id)}>Open contact</Button>
+      ) : null}
+      {editable ? (
+        <Button kind="ghost" disabled={busy} onClick={onCancel}>
+          Cancel email
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+/** The read-only email facts: from, to, headers, subject. */
+function MessageFacts({ m, preview, contact }) {
+  return (
+    <dl className="ui-props">
+      <dt>From</dt>
+      <dd className="aw-mono">{preview.from}</dd>
+      <dt>To</dt>
+      <dd className="aw-mono">
+        {preview.to}
+        {contact?.business ? ` (${contact.business})` : ''}
+      </dd>
+      <dt>Reply-To</dt>
+      <dd className="aw-mono">{preview.replyTo}</dd>
+      {m.sentAt ? (
+        <>
+          <dt>Sent</dt>
+          <dd>{ago(m.sentAt)} ago</dd>
+        </>
+      ) : m.scheduledAt ? (
+        <>
+          <dt>Scheduled</dt>
+          <dd>{when(m.scheduledAt)}</dd>
+        </>
+      ) : null}
+      {Object.entries(preview.headers ?? {}).map(([name, value]) => (
+        <Fragment key={name}>
+          <dt>{name}</dt>
+          <dd className="aw-mono">{value}</dd>
+        </Fragment>
+      ))}
+      <dt>Subject</dt>
+      <dd>{preview.subject}</dd>
+    </dl>
+  );
+}
+
+/** The contact note under the preview: site, source, and the observation. */
+function MessageContactNote({ contact }) {
+  if (!contact) return null;
+  return (
+    <p className="ui-note ui-section">
+      {contact.site ? `Site ${contact.site}. ` : ''}
+      {contact.sourceKind ? `Source ${contact.sourceKind}. ` : ''}
+      {contact.gap ? `Observation: ${contact.gap}` : 'No observation on this contact, so the plain version is used.'}
+    </p>
+  );
+}
+
+/** The email's own events, newest last in the log. */
+function MessageEvents({ events }) {
+  if (!events?.length) return null;
+  return (
+    <div className="ui-section">
+      <h3 className="ui-section__title">Events ({events.length})</h3>
+      <ul className="aw-mk-inspector-list">
+        {events.map((e) => (
+          <li key={e.id} className="aw-mk-inspector-item">
+            <span className="aw-mk-inspector-row">
+              <EventStatus kind={e.kind} />
+              <span className="aw-mk-spacer" />
+              <span className="ui-meta">{ago(e.createdAt)} ago</span>
+            </span>
+            {e.detail ? <span className="aw-muted">{snippet(e.detail, 120)}</span> : null}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** The read-only email: chips, actions, facts, preview and events. */
+function MessageView({ m, preview, contact, editable, busy, events, onOpenContact, onSendNow, onSendTest, onRewrite, onCancel }) {
+  return (
+    <>
+      <div className="aw-mk-chips">
+        <MessageStatus status={m.status} />
+        {m.provider ? <MetaChip>via {m.provider}</MetaChip> : null}
+        {m.editedAt ? <MetaChip>Edited</MetaChip> : m.reviewedAt ? <MetaChip>Reviewed</MetaChip> : null}
+        <MetaChip>Step {(m.step ?? 0) + 1}</MetaChip>
+      </div>
+
+      <MessageActions
+        editable={editable}
+        busy={busy}
+        contact={contact}
+        onOpenContact={onOpenContact}
+        onSendNow={onSendNow}
+        onSendTest={onSendTest}
+        onRewrite={onRewrite}
+        onCancel={onCancel}
+      />
+
+      <MessageFacts m={m} preview={preview} contact={contact} />
+
+      <pre className="aw-mk-copy aw-mk-preview">{preview.text}</pre>
+
+      {preview.image ? (
+        <figure className="aw-mk-figure">
+          <img src={preview.image} alt="" width={280} className="aw-mk-preview-image" />
+          <figcaption className="aw-muted">
+            Sent as HTML with this GIF above the signature; the text above is the plain-text part.
+          </figcaption>
+        </figure>
+      ) : null}
+
+      <MessageContactNote contact={contact} />
+
+      <MessageEvents events={events} />
+    </>
   );
 }
 
@@ -2579,152 +3359,128 @@ function MessageInspector({ id, initialMode, back, api, onClose, onBack, onOpenC
     }
   };
 
-  const m = data?.message;
-  const preview = data?.preview;
-  const contact = data?.contact;
+  const { message: m, preview, contact } = data ?? {};
   const editable = m ? ['draft', 'scheduled', 'failed'].includes(m.status) : false;
+  const heading = messageHeading(m);
 
   return (
     <Inspector
-      title={m?.subject ?? 'Email'}
-      label={m ? `Email: ${m.subject ?? m.contactEmail}` : 'Email'}
+      title={heading.title}
+      label={heading.label}
       storageKey="ptech.marketing.inspector.w"
-      actions={back && onBack ? <Button size="sm" kind="ghost" onClick={onBack}>Back</Button> : null}
+      actions={inspectorBackButton(back, onBack)}
       onClose={onClose}
     >
       {error ? <ErrorNote error={error} /> : null}
-      {settledId !== id || (resource.loading && !data) ? (
+      {stillSettling(settledId, id, resource, data) ? (
         <Skeleton label="Loading email…" variant="text" lines={6} />
       ) : !data ? (
         <ResourceNote resource={resource} label="Loading email…" empty="Email not found" />
       ) : draft ? (
-        <div className="aw-mk-field-stack" onKeyDown={onFormKey}>
-          <Field label="Subject">
-            <input value={draft.subject} maxLength={200} onChange={(e) => setDraft((d) => ({ ...d, subject: e.target.value }))} />
-          </Field>
-          <Field label="Body" hint="The footer (your name, postal address and the opt-out line) is added when it sends. Re-render will not overwrite a hand edit.">
-            <textarea rows={14} value={draft.body} onChange={(e) => setDraft((d) => ({ ...d, body: e.target.value }))} />
-          </Field>
-          <div className="ui-actions">
-            <Button
-              kind="primary"
-              busy={busy}
-              disabled={!draft.subject.trim() || !draft.body.trim()}
-              onClick={() => doing(() => api('PATCH', `/admin/marketing/messages/${m.id}`, draft), 'Wording saved.', true)}
-            >
-              Save wording
-            </Button>
-            <Button disabled={busy} onClick={() => setDraft(null)}>Discard</Button>
-          </div>
-        </div>
+        <MessageEditForm
+          draft={draft}
+          setDraft={setDraft}
+          busy={busy}
+          onFormKey={onFormKey}
+          onSave={() => doing(() => api('PATCH', `/admin/marketing/messages/${m.id}`, draft), 'Wording saved.', true)}
+          onDiscard={() => setDraft(null)}
+        />
       ) : (
-        <>
-          <div className="aw-mk-chips">
-            <MessageStatus status={m.status} />
-            {m.provider ? <MetaChip>via {m.provider}</MetaChip> : null}
-            {m.editedAt ? <MetaChip>Edited</MetaChip> : m.reviewedAt ? <MetaChip>Reviewed</MetaChip> : null}
-            <MetaChip>Step {(m.step ?? 0) + 1}</MetaChip>
-          </div>
-
-          <div className="ui-actions">
-            {editable ? (
-              <>
-                <Button kind="primary" busy={busy} onClick={() => doing(() => api('POST', `/admin/marketing/messages/${m.id}/send`), 'Sent.', true)}>
-                  Send now
-                </Button>
-                <Button disabled={busy} onClick={() => setDraft({ subject: m.subject ?? '', body: m.body ?? '' })}>
-                  Rewrite
-                </Button>
-              </>
-            ) : null}
-            <Button
-              kind={editable ? 'default' : 'primary'}
-              disabled={busy}
-              onClick={() => doing(() => api('POST', `/admin/marketing/messages/${m.id}/test`), (out) => `Test sent to ${out.to} via ${out.provider}.`, true)}
-            >
-              Send test
-            </Button>
-            {contact?.id && onOpenContact ? (
-              <Button kind="ghost" onClick={() => onOpenContact(contact.id)}>Open contact</Button>
-            ) : null}
-            {editable ? (
-              <Button kind="ghost" disabled={busy} onClick={() => doing(() => api('POST', `/admin/marketing/messages/${m.id}/cancel`), 'Cancelled.')}>
-                Cancel email
-              </Button>
-            ) : null}
-          </div>
-
-          <dl className="ui-props">
-            <dt>From</dt>
-            <dd className="aw-mono">{preview.from}</dd>
-            <dt>To</dt>
-            <dd className="aw-mono">
-              {preview.to}
-              {contact?.business ? ` (${contact.business})` : ''}
-            </dd>
-            <dt>Reply-To</dt>
-            <dd className="aw-mono">{preview.replyTo}</dd>
-            {m.sentAt ? (
-              <>
-                <dt>Sent</dt>
-                <dd>{ago(m.sentAt)} ago</dd>
-              </>
-            ) : m.scheduledAt ? (
-              <>
-                <dt>Scheduled</dt>
-                <dd>{when(m.scheduledAt)}</dd>
-              </>
-            ) : null}
-            {Object.entries(preview.headers ?? {}).map(([name, value]) => (
-              <Fragment key={name}>
-                <dt>{name}</dt>
-                <dd className="aw-mono">{value}</dd>
-              </Fragment>
-            ))}
-            <dt>Subject</dt>
-            <dd>{preview.subject}</dd>
-          </dl>
-
-          <pre className="aw-mk-copy aw-mk-preview">{preview.text}</pre>
-
-          {preview.image ? (
-            <figure className="aw-mk-figure">
-              <img src={preview.image} alt="" width={280} className="aw-mk-preview-image" />
-              <figcaption className="aw-muted">
-                Sent as HTML with this GIF above the signature; the text above is the plain-text part.
-              </figcaption>
-            </figure>
-          ) : null}
-
-          {contact ? (
-            <p className="ui-note ui-section">
-              {contact.site ? `Site ${contact.site}. ` : ''}
-              {contact.sourceKind ? `Source ${contact.sourceKind}. ` : ''}
-              {contact.gap ? `Observation: ${contact.gap}` : 'No observation on this contact, so the plain version is used.'}
-            </p>
-          ) : null}
-
-          {data.events?.length ? (
-            <div className="ui-section">
-              <h3 className="ui-section__title">Events ({data.events.length})</h3>
-              <ul className="aw-mk-inspector-list">
-                {data.events.map((e) => (
-                  <li key={e.id} className="aw-mk-inspector-item">
-                    <span className="aw-mk-inspector-row">
-                      <EventStatus kind={e.kind} />
-                      <span className="aw-mk-spacer" />
-                      <span className="ui-meta">{ago(e.createdAt)} ago</span>
-                    </span>
-                    {e.detail ? <span className="aw-muted">{snippet(e.detail, 120)}</span> : null}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-        </>
+        <MessageView
+          m={m}
+          preview={preview}
+          contact={contact}
+          editable={editable}
+          busy={busy}
+          events={data.events}
+          onOpenContact={onOpenContact}
+          onSendNow={() => doing(() => api('POST', `/admin/marketing/messages/${m.id}/send`), 'Sent.', true)}
+          onSendTest={() => doing(() => api('POST', `/admin/marketing/messages/${m.id}/test`), (out) => `Test sent to ${out.to} via ${out.provider}.`, true)}
+          onRewrite={() => setDraft({ subject: m.subject ?? '', body: m.body ?? '' })}
+          onCancel={() => doing(() => api('POST', `/admin/marketing/messages/${m.id}/cancel`), 'Cancelled.')}
+        />
       )}
     </Inspector>
   );
+}
+
+/** The running tally of what the reviewer did, and today's remaining queue. */
+function reviewProgress(done, nextDay) {
+  const next = nextDay ? ` · next 24h: ${nextDay.reviewed + done.ok + done.rewritten}/${nextDay.total} reviewed` : '';
+  return `${done.ok} let go · ${done.rewritten} rewritten · ${done.cancelled} cancelled${next}`;
+}
+
+/** Rewrite mode for the email under review. */
+function ReviewDraftForm({ draft, setDraft, busy, onSave, onBack }) {
+  return (
+    <div
+      className="aw-mk-field-stack"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          setDraft(null);
+        }
+      }}
+    >
+      <Field label="Subject">
+        <input value={draft.subject} maxLength={200} onChange={(e) => setDraft((d) => ({ ...d, subject: e.target.value }))} />
+      </Field>
+      <Field label="Body" hint="The footer is added when it sends.">
+        <textarea rows={14} value={draft.body} onChange={(e) => setDraft((d) => ({ ...d, body: e.target.value }))} autoFocus />
+      </Field>
+      <div className="ui-actions">
+        <Button kind="primary" busy={busy} disabled={!draft.subject.trim() || !draft.body.trim()} onClick={onSave}>
+          Save & next
+        </Button>
+        <Button disabled={busy} onClick={onBack}>Back</Button>
+      </div>
+    </div>
+  );
+}
+
+/** The four review actions, one primary. */
+function ReviewActions({ busy, detail, current, onApprove, onRewrite, onSkip, onCancel }) {
+  return (
+    <div className="ui-actions">
+      <Button kind="primary" busy={busy} disabled={!detail} onClick={onApprove}>
+        Review & next
+      </Button>
+      <Button disabled={busy || !detail} onClick={onRewrite}>Rewrite</Button>
+      <Button disabled={busy || !current} onClick={onSkip}>Skip</Button>
+      <Button kind="ghost" disabled={busy || !current} onClick={onCancel}>Cancel</Button>
+    </div>
+  );
+}
+
+/** Who the email goes to, from the queue row and the loaded contact. */
+function ReviewSummary({ current, contact }) {
+  if (!current) return null;
+  return (
+    <dl className="ui-props">
+      <dt>To</dt>
+      <dd className="aw-mono">{current.contactEmail}</dd>
+      {contact?.business ? (<><dt>Business</dt><dd>{contact.business}</dd></>) : null}
+      <SiteRow site={contact?.site} />
+      {current.scheduledAt ? (<><dt>Goes</dt><dd>{when(current.scheduledAt)}</dd></>) : null}
+      <SourceRow contact={contact} />
+    </dl>
+  );
+}
+
+/** The email under review: its filled-in preview, or a loading note. */
+function ReviewPreview({ detail, current, detailResource, error }) {
+  if (detail) {
+    return (
+      <div className="ui-section">
+        <p className="aw-mk-subject">{detail.preview.subject}</p>
+        <pre className="aw-mk-copy aw-mk-preview">{detail.preview.text}</pre>
+      </div>
+    );
+  }
+  if (current) return <ResourceNote resource={detailResource} label="Loading email…" variant="text" lines={6} />;
+  if (!error) return <Skeleton label="Loading review queue…" variant="text" lines={5} />;
+  return null;
 }
 
 /** Review queue Inspector: replaces ReviewModal (step through first emails one by one). */
@@ -2773,7 +3529,7 @@ function ReviewInspector({ api, onClose }) {
     }
   };
 
-  const progress = `${done.ok} let go · ${done.rewritten} rewritten · ${done.cancelled} cancelled${nextDay ? ` · next 24h: ${nextDay.reviewed + done.ok + done.rewritten}/${nextDay.total} reviewed` : ''}`;
+  const progress = reviewProgress(done, nextDay);
   const contact = detail?.contact;
 
   return (
@@ -2797,93 +3553,28 @@ function ReviewInspector({ api, onClose }) {
       ) : (
         <>
           {draft ? (
-            <div
-              className="aw-mk-field-stack"
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setDraft(null);
-                }
-              }}
-            >
-              <Field label="Subject">
-                <input value={draft.subject} maxLength={200} onChange={(e) => setDraft((d) => ({ ...d, subject: e.target.value }))} />
-              </Field>
-              <Field label="Body" hint="The footer is added when it sends.">
-                <textarea rows={14} value={draft.body} onChange={(e) => setDraft((d) => ({ ...d, body: e.target.value }))} autoFocus />
-              </Field>
-              <div className="ui-actions">
-                <Button
-                  kind="primary"
-                  busy={busy}
-                  disabled={!draft.subject.trim() || !draft.body.trim()}
-                  onClick={() => step(() => api('PATCH', `/admin/marketing/messages/${current.id}`, draft), 'rewritten')}
-                >
-                  Save & next
-                </Button>
-                <Button disabled={busy} onClick={() => setDraft(null)}>Back</Button>
-              </div>
-            </div>
+            <ReviewDraftForm
+              draft={draft}
+              setDraft={setDraft}
+              busy={busy}
+              onSave={() => step(() => api('PATCH', `/admin/marketing/messages/${current.id}`, draft), 'rewritten')}
+              onBack={() => setDraft(null)}
+            />
           ) : (
             <>
-              <div className="ui-actions">
-                <Button
-                  kind="primary"
-                  busy={busy}
-                  disabled={!detail}
-                  onClick={() => step(() => api('POST', `/admin/marketing/messages/${current.id}/review`), 'ok')}
-                >
-                  Review & next
-                </Button>
-                <Button disabled={busy || !detail} onClick={() => setDraft({ subject: current.subject ?? '', body: current.body ?? '' })}>
-                  Rewrite
-                </Button>
-                <Button disabled={busy || !current} onClick={() => step(null, null)}>
-                  Skip
-                </Button>
-                <Button
-                  kind="ghost"
-                  disabled={busy || !current}
-                  onClick={() => step(() => api('POST', `/admin/marketing/messages/${current.id}/cancel`), 'cancelled')}
-                >
-                  Cancel
-                </Button>
-              </div>
+              <ReviewActions
+                busy={busy}
+                detail={detail}
+                current={current}
+                onApprove={() => step(() => api('POST', `/admin/marketing/messages/${current.id}/review`), 'ok')}
+                onRewrite={() => setDraft({ subject: current.subject ?? '', body: current.body ?? '' })}
+                onSkip={() => step(null, null)}
+                onCancel={() => step(() => api('POST', `/admin/marketing/messages/${current.id}/cancel`), 'cancelled')}
+              />
 
-              {current ? (
-                <dl className="ui-props">
-                  <dt>To</dt>
-                  <dd className="aw-mono">{current.contactEmail}</dd>
-                  {contact?.business ? (<><dt>Business</dt><dd>{contact.business}</dd></>) : null}
-                  {contact?.site ? (
-                    <>
-                      <dt>Site</dt>
-                      <dd>
-                        <a href={siteHref(contact.site)} target="_blank" rel="noreferrer">{contact.site}</a>
-                      </dd>
-                    </>
-                  ) : null}
-                  {current.scheduledAt ? (<><dt>Goes</dt><dd>{when(current.scheduledAt)}</dd></>) : null}
-                  {contact?.sourceKind || contact?.country ? (
-                    <>
-                      <dt>Source</dt>
-                      <dd>{[contact.sourceKind, contact.country].filter(Boolean).join(' · ')}</dd>
-                    </>
-                  ) : null}
-                </dl>
-              ) : null}
+              <ReviewSummary current={current} contact={contact} />
 
-              {detail ? (
-                <div className="ui-section">
-                  <p className="aw-mk-subject">{detail.preview.subject}</p>
-                  <pre className="aw-mk-copy aw-mk-preview">{detail.preview.text}</pre>
-                </div>
-              ) : current ? (
-                <ResourceNote resource={detailResource} label="Loading email…" variant="text" lines={6} />
-              ) : !error ? (
-                <Skeleton label="Loading review queue…" variant="text" lines={5} />
-              ) : null}
+              <ReviewPreview detail={detail} current={current} detailResource={detailResource} error={error} />
             </>
           )}
         </>
@@ -2893,15 +3584,157 @@ function ReviewInspector({ api, onClose }) {
   );
 }
 
+/** The post's text, or the empty string when it has none. */
+const postText = (m) => m.body ?? '';
+
+/** When a drafted post goes out on its own: creation plus the hold, or its slot, whichever is later. */
+function postReleaseAt(m, holdHours) {
+  if (m.status !== 'draft' || holdHours <= 0) return null;
+  return Math.max((m.createdAt ?? 0) + holdHours * 3600, m.scheduledAt ?? 0);
+}
+
+/** True when the post goes to X or LinkedIn and carries no link back to the site. */
+function postNeedsLink(m, text) {
+  return (m.channel === 'x' || m.channel === 'linkedin') && !hasLink(text);
+}
+
+/** The post's state chips: status, channel, length, and its origin. */
+function PostChips({ m, channelLabel, current, max }) {
+  return (
+    <div className="aw-mk-chips">
+      <MessageStatus status={m.status} isPost />
+      <MetaChip>{channelLabel}</MetaChip>
+      <MetaChip mono>{postLength(current, m.channel)}/{max}</MetaChip>
+      {m.kind === 'auto' ? <MetaChip>Content cycle</MetaChip> : null}
+    </div>
+  );
+}
+
+/** The warning and one-click fix when a post has no link to the site. */
+function PostLinkNote({ show, editing, linked, busy, onAdd }) {
+  if (!show) return null;
+  return (
+    <div className="ui-note aw-mk-nolink">
+      <span>No link: this post shows no picture card and gives readers no way to sign up.</span>
+      <Button
+        size="sm"
+        busy={busy && !editing}
+        disabled={!linked || busy}
+        disabledReason={linked ? undefined : 'The link does not fit; shorten the post first.'}
+        onClick={onAdd}
+      >
+        Add site link
+      </Button>
+    </div>
+  );
+}
+
+/** Edit mode: the post's text in a box, with the live character count. */
+function PostEditForm({ m, body, setBody, error, busy, counted, max, onEscape, onSave, onCancel }) {
+  return (
+    <div className="aw-mk-field-stack" onKeyDown={onEscape}>
+      {m.scheduledAt ? (
+        <p className="ui-note">Slot {when(m.scheduledAt)}. Editing keeps the slot and the approval state.</p>
+      ) : null}
+      <Field label="Text" hint={`${counted}/${max} characters${m.channel === 'x' ? ' (a link counts as 23)' : ''}. No em dashes, no stock AI phrasing: marketing/style/README.md.`}>
+        <textarea rows={m.channel === 'x' ? 6 : 14} value={body} onChange={(e) => setBody(e.target.value)} autoFocus />
+      </Field>
+      {error ? <ErrorNote error={error} /> : null}
+      <div className="ui-actions">
+        <Button kind="primary" busy={busy} disabled={!body.trim() || counted > max} onClick={onSave}>
+          Save post
+        </Button>
+        <Button disabled={busy} onClick={onCancel}>Cancel</Button>
+      </div>
+    </div>
+  );
+}
+
+/** The status-led actions for a post: approve, retry, edit, post now, or cancel. */
+function PostStatusActions({ m, open, onApprove, onRetry, onEdit, onPostNow, onCancel }) {
+  if (open) {
+    return (
+      <div className="ui-actions">
+        {m.status === 'draft' ? (
+          <Button kind="primary" onClick={onApprove}>Approve</Button>
+        ) : m.status === 'failed' ? (
+          <Button kind="primary" onClick={onRetry}>Retry</Button>
+        ) : (
+          <Button kind="primary" onClick={onEdit}>Edit post</Button>
+        )}
+        {m.status !== 'scheduled' ? <Button onClick={onEdit}>Edit post</Button> : null}
+        <Button onClick={onPostNow}>Post now</Button>
+        <Button kind="ghost" onClick={onCancel}>{m.status === 'draft' ? 'Reject' : 'Cancel'}</Button>
+      </div>
+    );
+  }
+  if (m.url) {
+    return (
+      <div className="ui-actions">
+        <a href={m.url} target="_blank" rel="noreferrer">Open published post</a>
+      </div>
+    );
+  }
+  return null;
+}
+
+/** The read-only post facts: channel, slot, auto-release. */
+function PostFacts({ m, channelLabel, releaseAt }) {
+  return (
+    <dl className="ui-props">
+      <dt>Channel</dt>
+      <dd>{channelLabel}</dd>
+      <dt>{m.sentAt ? 'Published' : 'Slot'}</dt>
+      <dd>{m.sentAt ? `${ago(m.sentAt)} ago` : m.scheduledAt ? when(m.scheduledAt) : 'No slot'}</dd>
+      {releaseAt ? (
+        <>
+          <dt>Auto-release</dt>
+          <dd>{when(releaseAt)} unless cancelled</dd>
+        </>
+      ) : null}
+    </dl>
+  );
+}
+
+/** The read-only post: actions, facts, and the copy as written. */
+function PostView({ m, open, channelLabel, releaseAt, onApprove, onRetry, onEdit, onPostNow, onCancel }) {
+  return (
+    <>
+      <PostStatusActions
+        m={m}
+        open={open}
+        onApprove={onApprove}
+        onRetry={onRetry}
+        onEdit={onEdit}
+        onPostNow={onPostNow}
+        onCancel={onCancel}
+      />
+
+      <PostFacts m={m} channelLabel={channelLabel} releaseAt={releaseAt} />
+
+      {m.error ? (
+        <div className="ui-section">
+          <ErrorNote error={m.error} />
+        </div>
+      ) : null}
+
+      <div className="ui-section">
+        <h3 className="ui-section__title">Copy</h3>
+        <p className="aw-mk-copy aw-mk-preview">{m.body}</p>
+      </div>
+    </>
+  );
+}
+
 /** Post Inspector: replaces EditPostModal and inline post action buttons. */
 function PostInspector({ post: m, initialMode, api, holdHours = 0, onClose, onApprove, onRetry, onPostNow, onCancel, onSaved }) {
   const [editing, setEditing] = useState(initialMode === 'edit');
-  const [body, setBody] = useState(m.body ?? '');
+  const [body, setBody] = useState(postText(m));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
 
   useEffect(() => {
-    setBody(m.body ?? '');
+    setBody(postText(m));
     setEditing(initialMode === 'edit');
     setError(null);
   }, [m.id, m.body, initialMode]);
@@ -2909,12 +3742,12 @@ function PostInspector({ post: m, initialMode, api, holdHours = 0, onClose, onAp
   const max = postMax(m.channel);
   const counted = postLength(body, m.channel);
   const open = ['draft', 'scheduled', 'failed'].includes(m.status);
-  const releaseAt = m.status === 'draft' && holdHours > 0 ? Math.max((m.createdAt ?? 0) + holdHours * 3600, m.scheduledAt ?? 0) : null;
-  const channelLabel = postChannelLabel[m.channel] ?? m.channel;
-
-  const current = editing ? body : m.body ?? '';
-  const missingLink = (m.channel === 'x' || m.channel === 'linkedin') && !hasLink(current);
+  const releaseAt = postReleaseAt(m, holdHours);
+  const channelLabel = channelLabelOf(m.channel);
+  const current = editing ? body : postText(m);
+  const missingLink = postNeedsLink(m, current);
   const linked = missingLink ? withSiteLink(current, m.channel) : null;
+
   /** Put the site link on the post: into the box while editing, saved straight away otherwise. */
   const addSiteLink = async () => {
     if (!linked) return;
@@ -2945,6 +3778,15 @@ function PostInspector({ post: m, initialMode, api, holdHours = 0, onClose, onAp
     }
   };
 
+  const onEscape = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      setEditing(false);
+      setBody(postText(m));
+    }
+  };
+
   return (
     <Inspector
       title={`${channelLabel} post`}
@@ -2952,104 +3794,90 @@ function PostInspector({ post: m, initialMode, api, holdHours = 0, onClose, onAp
       storageKey="ptech.marketing.inspector.w"
       onClose={onClose}
     >
-      <div className="aw-mk-chips">
-        <MessageStatus status={m.status} isPost />
-        <MetaChip>{channelLabel}</MetaChip>
-        <MetaChip mono>{postLength(current, m.channel)}/{max}</MetaChip>
-        {m.kind === 'auto' ? <MetaChip>Content cycle</MetaChip> : null}
-      </div>
+      <PostChips m={m} channelLabel={channelLabel} current={current} max={max} />
 
-      {missingLink && (editing || open) ? (
-        <div className="ui-note aw-mk-nolink">
-          <span>No link: this post shows no picture card and gives readers no way to sign up.</span>
-          <Button
-            size="sm"
-            busy={busy && !editing}
-            disabled={!linked || busy}
-            disabledReason={linked ? undefined : 'The link does not fit; shorten the post first.'}
-            onClick={addSiteLink}
-          >
-            Add site link
-          </Button>
-        </div>
-      ) : null}
+      <PostLinkNote
+        show={missingLink && (editing || open)}
+        editing={editing}
+        linked={linked}
+        busy={busy}
+        onAdd={addSiteLink}
+      />
       {!editing && error ? <ErrorNote error={error} /> : null}
 
       {editing ? (
-        <div
-          className="aw-mk-field-stack"
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              e.preventDefault();
-              e.stopPropagation();
-              setEditing(false);
-              setBody(m.body ?? '');
-            }
-          }}
-        >
-          {m.scheduledAt ? (
-            <p className="ui-note">Slot {when(m.scheduledAt)}. Editing keeps the slot and the approval state.</p>
-          ) : null}
-          <Field label="Text" hint={`${counted}/${max} characters${m.channel === 'x' ? ' (a link counts as 23)' : ''}. No em dashes, no stock AI phrasing: marketing/style/README.md.`}>
-            <textarea rows={m.channel === 'x' ? 6 : 14} value={body} onChange={(e) => setBody(e.target.value)} autoFocus />
-          </Field>
-          {error ? <ErrorNote error={error} /> : null}
-          <div className="ui-actions">
-            <Button kind="primary" busy={busy} disabled={!body.trim() || counted > max} onClick={savePost}>
-              Save post
-            </Button>
-            <Button disabled={busy} onClick={() => { setEditing(false); setBody(m.body ?? ''); }}>
-              Cancel
-            </Button>
-          </div>
-        </div>
+        <PostEditForm
+          m={m}
+          body={body}
+          setBody={setBody}
+          error={error}
+          busy={busy}
+          counted={counted}
+          max={max}
+          onEscape={onEscape}
+          onSave={savePost}
+          onCancel={() => { setEditing(false); setBody(postText(m)); }}
+        />
       ) : (
-        <>
-          {open ? (
-            <div className="ui-actions">
-              {m.status === 'draft' ? (
-                <Button kind="primary" onClick={onApprove}>Approve</Button>
-              ) : m.status === 'failed' ? (
-                <Button kind="primary" onClick={onRetry}>Retry</Button>
-              ) : (
-                <Button kind="primary" onClick={() => setEditing(true)}>Edit post</Button>
-              )}
-              {m.status !== 'scheduled' ? <Button onClick={() => setEditing(true)}>Edit post</Button> : null}
-              <Button onClick={onPostNow}>Post now</Button>
-              <Button kind="ghost" onClick={onCancel}>{m.status === 'draft' ? 'Reject' : 'Cancel'}</Button>
-            </div>
-          ) : m.url ? (
-            <div className="ui-actions">
-              <a href={m.url} target="_blank" rel="noreferrer">Open published post</a>
-            </div>
-          ) : null}
-
-          <dl className="ui-props">
-            <dt>Channel</dt>
-            <dd>{channelLabel}</dd>
-            <dt>{m.sentAt ? 'Published' : 'Slot'}</dt>
-            <dd>{m.sentAt ? `${ago(m.sentAt)} ago` : m.scheduledAt ? when(m.scheduledAt) : 'No slot'}</dd>
-            {releaseAt ? (
-              <>
-                <dt>Auto-release</dt>
-                <dd>{when(releaseAt)} unless cancelled</dd>
-              </>
-            ) : null}
-          </dl>
-
-          {m.error ? (
-            <div className="ui-section">
-              <ErrorNote error={m.error} />
-            </div>
-          ) : null}
-
-          <div className="ui-section">
-            <h3 className="ui-section__title">Copy</h3>
-            <p className="aw-mk-copy aw-mk-preview">{m.body}</p>
-          </div>
-        </>
+        <PostView
+          m={m}
+          open={open}
+          channelLabel={channelLabel}
+          releaseAt={releaseAt}
+          onApprove={onApprove}
+          onRetry={onRetry}
+          onEdit={() => setEditing(true)}
+          onPostNow={onPostNow}
+          onCancel={onCancel}
+        />
       )}
     </Inspector>
+  );
+}
+
+/** The chips beside a sequence: control, challenger, and its observation requirement. */
+function SequenceChips({ seq }) {
+  return (
+    <div className="aw-mk-chips">
+      {seq?.key === 'cold_a' ? <MetaChip>Control</MetaChip> : null}
+      {seq?.key === 'cold_obs' ? <MetaChip>Challenger</MetaChip> : null}
+      {seq?.needsGap ? <MetaChip>Needs observation</MetaChip> : null}
+    </div>
+  );
+}
+
+/** Who the preview was filled in for. */
+function SequenceFilledFor({ data }) {
+  if (data?.contact) {
+    return (
+      <p className="ui-note">
+        Filled in for <span className="aw-mono">{data.contact.email}</span>
+        {data.contact.business ? ` (${data.contact.business})` : ''}.
+      </p>
+    );
+  }
+  if (data) return <p className="ui-note">Filled in for a sample contact.</p>;
+  return null;
+}
+
+/** The filled-in steps, one article per email. */
+function SequenceSteps({ data }) {
+  return (
+    <div className="ui-section">
+      {data.steps.map((step) => (
+        <article key={step.kind} className="aw-mk-entry">
+          <div className="aw-mk-chips">
+            <MetaChip mono>Day {step.day}</MetaChip>
+            <strong>{step.subject}</strong>
+            {step.usesPlain ? <MetaChip>Plain version</MetaChip> : null}
+          </div>
+          <pre className="aw-mk-copy aw-mk-preview">
+            {step.body}
+            <span className="aw-muted">{data.footer}</span>
+          </pre>
+        </article>
+      ))}
+    </div>
   );
 }
 
@@ -3069,11 +3897,7 @@ function SequenceInspector({ api, sequences, sequenceKey, onClose }) {
       storageKey="ptech.marketing.inspector.w"
       onClose={onClose}
     >
-      <div className="aw-mk-chips">
-        {seq?.key === 'cold_a' ? <MetaChip>Control</MetaChip> : null}
-        {seq?.key === 'cold_obs' ? <MetaChip>Challenger</MetaChip> : null}
-        {seq?.needsGap ? <MetaChip>Needs observation</MetaChip> : null}
-      </div>
+      <SequenceChips seq={seq} />
 
       <div className="ui-actions">
         <Button kind="primary" busy={resource.loading} onClick={resource.reload}>
@@ -3081,35 +3905,14 @@ function SequenceInspector({ api, sequences, sequenceKey, onClose }) {
         </Button>
       </div>
 
-      {data?.contact ? (
-        <p className="ui-note">
-          Filled in for <span className="aw-mono">{data.contact.email}</span>
-          {data.contact.business ? ` (${data.contact.business})` : ''}.
-        </p>
-      ) : data ? (
-        <p className="ui-note">Filled in for a sample contact.</p>
-      ) : null}
+      <SequenceFilledFor data={data} />
 
       {resource.loading || !data?.steps?.length ? (
         <div className="ui-section">
           <ResourceNote resource={resource} label="Loading sequence preview…" empty="No steps in this sequence" variant="text" lines={5} />
         </div>
       ) : (
-        <div className="ui-section">
-          {data.steps.map((step) => (
-            <article key={step.kind} className="aw-mk-entry">
-              <div className="aw-mk-chips">
-                <MetaChip mono>Day {step.day}</MetaChip>
-                <strong>{step.subject}</strong>
-                {step.usesPlain ? <MetaChip>Plain version</MetaChip> : null}
-              </div>
-              <pre className="aw-mk-copy aw-mk-preview">
-                {step.body}
-                <span className="aw-muted">{data.footer}</span>
-              </pre>
-            </article>
-          ))}
-        </div>
+        <SequenceSteps data={data} />
       )}
     </Inspector>
   );
@@ -3175,6 +3978,213 @@ function useSendingSwitch({ api, ask, mutate, overview, resource }) {
   return { start, toggle, disabled, disabledReason };
 }
 
+/** Settings → Marketing: the sending group — who sends, when, and how much. */
+function SendingGroup({ overview, draft, set, sending, saved }) {
+  return (
+    <>
+      <Panel title="Sender" subtitle="Who the mail comes from.">
+        <div className="aw-field">
+          <span className="aw-field__label">Outreach</span>
+          <div className="aw-inline">
+            <StateIndicator state={saved.live ? 'running' : 'paused'} tone={saved.live ? 'ok' : 'warn'} label={saved.live ? 'Live' : 'Paused'} live={saved.live} />
+            <Button size="sm" disabled={sending.disabled} disabledReason={sending.disabledReason} onClick={sending.toggle}>
+              {saved.live ? 'Pause sending' : 'Go live'}
+            </Button>
+          </div>
+        </div>
+        <Field
+          label="Sender"
+          hint={
+            draft.provider === 'ses'
+              ? overview.providers.ses
+                ? 'Amazon SES: bounces and complaints file back to hello@.'
+                : 'Needs AWS_SES_ACCESS_KEY_ID and AWS_SES_SECRET_ACCESS_KEY as Worker secrets.'
+              : 'The MARKETING binding on the Worker.'
+          }
+        >
+          <Segmented
+            label="Email sender"
+            value={draft.provider}
+            options={[
+              { value: 'cloudflare', label: 'Cloudflare' },
+              { value: 'ses', label: 'Amazon SES' },
+            ]}
+            onChange={(v) => set('provider', v)}
+          />
+        </Field>
+        <Field label="From name" hint="On the From line of every email.">
+          <input value={draft.fromName} onChange={(e) => set('fromName', e.target.value)} />
+        </Field>
+        <Field label="Postal address" hint="Required on every cold email.">
+          <input value={draft.postalAddress} placeholder="Street, city, country" onChange={(e) => set('postalAddress', e.target.value)} />
+        </Field>
+      </Panel>
+
+      <Panel title="Schedule and volume" subtitle="When mail may leave, and how much of it.">
+        <Field label="Send window" hint="Local time on the offset clock; an end of 24 means midnight.">
+          <span className="aw-inline aw-mk-window">
+            From{' '}
+            <input
+              inputMode="numeric"
+              aria-label="Window start hour"
+              value={draft.startHour}
+              onChange={(e) => set('startHour', Number(e.target.value))}
+            />{' '}
+            to{' '}
+            <input
+              inputMode="numeric"
+              aria-label="Window end hour"
+              value={draft.endHour}
+              onChange={(e) => set('endHour', Number(e.target.value))}
+            />{' '}
+            · offset{' '}
+            <input
+              inputMode="numeric"
+              aria-label="Window offset minutes"
+              value={draft.offsetMinutes}
+              onChange={(e) => set('offsetMinutes', Number(e.target.value))}
+            />{' '}
+            min ({offsetLabel(draft.offsetMinutes)})
+          </span>
+        </Field>
+        <Field label="Weekdays only" hint="Skip Saturday and Sunday.">
+          <Segmented
+            label="Weekdays only"
+            value={Boolean(draft.weekdaysOnly)}
+            options={[
+              { value: true, label: 'Weekdays' },
+              { value: false, label: 'Every day' },
+            ]}
+            onChange={(v) => set('weekdaysOnly', v)}
+          />
+        </Field>
+        <Field label="Daily cap" hint={`Emails a day across every sequence. At ${draft.perRun} per run the window allows about ${windowRoom(draft)} a day.`}>
+          <input
+            inputMode="numeric"
+            className="aw-settings-num"
+            value={draft.dailyCap}
+            title={`At ${draft.perRun} per run the window allows about ${windowRoom(draft)} a day.`}
+            onChange={(e) => set('dailyCap', Number(e.target.value))}
+          />
+        </Field>
+        <Field label="Per run" hint="The cron runs every five minutes; up to 200.">
+          <input inputMode="numeric" className="aw-settings-num" value={draft.perRun} onChange={(e) => set('perRun', Number(e.target.value))} />
+        </Field>
+      </Panel>
+    </>
+  );
+}
+
+/** Settings → Marketing: the safety group — auto-resume, review, and the experiment. */
+function SafetyGroup({ overview, draft, set }) {
+  return (
+    <>
+      <Panel title="Safety" subtitle="The checks that keep the list healthy.">
+        <Field
+          label="Auto-resume"
+          hint="A pause the desk caused itself lifts after 7 quiet days, ramping from 20 a day. A pause you set by hand is never undone."
+        >
+          <Segmented
+            label="Auto-resume"
+            value={Boolean(draft.autoResume)}
+            options={[
+              { value: true, label: 'On' },
+              { value: false, label: 'Off' },
+            ]}
+            onChange={(v) => set('autoResume', v)}
+          />
+        </Field>
+        <Field label="Review first emails" hint="First emails send only after you read them in Review next.">
+          <Segmented
+            label="Review first emails"
+            value={Boolean(draft.reviewFirst)}
+            options={[
+              { value: true, label: 'Only reviewed' },
+              { value: false, label: 'Send all' },
+            ]}
+            onChange={(v) => set('reviewFirst', v)}
+          />
+        </Field>
+        <p className="aw-muted">
+          Last 14 days: {overview.health.sent} sent, {overview.health.bounces} bounced ({pct(overview.health.bounceRate)}), {overview.health.complaints}{' '}
+          complaints ({pct(overview.health.complaintRate)}). The desk pauses itself and emails you above {pct(overview.health.maxBounceRate)} bounces or{' '}
+          {pct(overview.health.maxComplaintRate)} complaints, before SES would review the account (5% and 0.1%). Every email carries a one-click
+          unsubscribe header.
+        </p>
+      </Panel>
+
+      <Panel title="Experiment" subtitle="The cold A/B test.">
+        <Field
+          label="Observation sequence share (%)"
+          hint="Of contacts with a site observation, this percent get the observation opener. 0 keeps the experiment off, 100 makes it the only cold opener."
+        >
+          <input inputMode="numeric" className="aw-settings-num" min="0" max="100" value={draft.obsShare ?? 50} onChange={(e) => set('obsShare', Number(e.target.value))} />
+        </Field>
+      </Panel>
+    </>
+  );
+}
+
+/** Settings → Marketing: the content group — email look, posts, and the publisher. */
+function ContentGroup({ draft, set }) {
+  return (
+    <>
+      <Panel title="Email look" subtitle="What the HTML version carries.">
+        <Field label="Workshop GIF" hint="Off sends plain text only; First emails and Every email add the workshop images.">
+          <Segmented
+            label="Workshop GIF"
+            value={draft.image ?? 'first'}
+            options={[
+              { value: 'off', label: 'Off' },
+              { value: 'first', label: 'First emails' },
+              { value: 'all', label: 'Every email' },
+            ]}
+            onChange={(v) => set('image', v)}
+          />
+        </Field>
+      </Panel>
+
+      <Panel title="Posts" subtitle="How written posts reach X and LinkedIn.">
+        <Field label="Approval" hint="Drafted posts wait for approval or the hold; every post that goes out is also emailed to you.">
+          <Segmented
+            label="Post approval"
+            value={Boolean(draft.postApproval)}
+            options={[
+              { value: true, label: 'Approve each post' },
+              { value: false, label: 'Post on schedule' },
+            ]}
+            onChange={(v) => set('postApproval', v)}
+          />
+        </Field>
+        <Field label="Post hold (hours)" hint="How long a drafted post waits before it goes out on its own. 0 means approve by hand. Up to 168.">
+          <input inputMode="numeric" className="aw-settings-num" min="0" max="168" value={draft.postHoldHours ?? 24} onChange={(e) => set('postHoldHours', Number(e.target.value))} />
+        </Field>
+        <Field label="Voice notes" hint="Added to every content brief after the launch kit.">
+          <textarea
+            rows={3}
+            value={draft.voiceNotes ?? ''}
+            placeholder="Shorter sentences. No exclamation marks. Talk about the client's week, not the machine."
+            onChange={(e) => set('voiceNotes', e.target.value)}
+          />
+        </Field>
+      </Panel>
+      <Panel title="Publisher">
+        <details className="ui-disclosure">
+          <summary>How publishing works</summary>
+          <div className="ui-disclosure__body">
+            <p className="aw-muted aw-mk-no-top">
+              X and LinkedIn have no affordable posting API, so the machine posts from a real browser profile:{' '}
+              <span className="aw-mono">marketing/publisher/publish.mjs</span>. It polls this desk with{' '}
+              <span className="aw-mono">MARKETING_TOKEN</span>, opens the composer with the queued text, and reports back. Keep
+              it launched from this machine — it uses that browser session, not a password.
+            </p>
+          </div>
+        </details>
+      </Panel>
+    </>
+  );
+}
+
 const MARKETING_GROUPS = ['Sending', 'Safety', 'Content'];
 
 /**
@@ -3235,6 +4245,12 @@ export function MarketingSettings({ onDirtyChange }) {
     }
   };
 
+  const groups = {
+    Sending: () => <SendingGroup overview={overview} draft={draft} set={set} sending={sending} saved={saved} />,
+    Safety: () => <SafetyGroup overview={overview} draft={draft} set={set} />,
+    Content: () => <ContentGroup draft={draft} set={set} />,
+  };
+
   return (
     <>
       <FormPane className="aw-settings-form">
@@ -3250,199 +4266,7 @@ export function MarketingSettings({ onDirtyChange }) {
           <ModelHealth api={api} />
         </div>
         <fieldset disabled={busy} className="aw-mk-settings-fields">
-          {group === 'Sending' ? (
-            <>
-              <Panel title="Sender" subtitle="Who the mail comes from.">
-                <div className="aw-field">
-                  <span className="aw-field__label">Outreach</span>
-                  <div className="aw-inline">
-                    <StateIndicator state={saved.live ? 'running' : 'paused'} tone={saved.live ? 'ok' : 'warn'} label={saved.live ? 'Live' : 'Paused'} live={saved.live} />
-                    <Button size="sm" disabled={sending.disabled} disabledReason={sending.disabledReason} onClick={sending.toggle}>
-                      {saved.live ? 'Pause sending' : 'Go live'}
-                    </Button>
-                  </div>
-                </div>
-                <Field
-                  label="Sender"
-                  hint={
-                    draft.provider === 'ses'
-                      ? overview.providers.ses
-                        ? 'Amazon SES: bounces and complaints file back to hello@.'
-                        : 'Needs AWS_SES_ACCESS_KEY_ID and AWS_SES_SECRET_ACCESS_KEY as Worker secrets.'
-                      : 'The MARKETING binding on the Worker.'
-                  }
-                >
-                  <Segmented
-                    label="Email sender"
-                    value={draft.provider}
-                    options={[
-                      { value: 'cloudflare', label: 'Cloudflare' },
-                      { value: 'ses', label: 'Amazon SES' },
-                    ]}
-                    onChange={(v) => set('provider', v)}
-                  />
-                </Field>
-                <Field label="From name" hint="On the From line of every email.">
-                  <input value={draft.fromName} onChange={(e) => set('fromName', e.target.value)} />
-                </Field>
-                <Field label="Postal address" hint="Required on every cold email.">
-                  <input value={draft.postalAddress} placeholder="Street, city, country" onChange={(e) => set('postalAddress', e.target.value)} />
-                </Field>
-              </Panel>
-
-              <Panel title="Schedule and volume" subtitle="When mail may leave, and how much of it.">
-                <Field label="Send window" hint="Local time on the offset clock; an end of 24 means midnight.">
-                  <span className="aw-inline aw-mk-window">
-                    From{' '}
-                    <input
-                      inputMode="numeric"
-                      aria-label="Window start hour"
-                      value={draft.startHour}
-                      onChange={(e) => set('startHour', Number(e.target.value))}
-                    />{' '}
-                    to{' '}
-                    <input
-                      inputMode="numeric"
-                      aria-label="Window end hour"
-                      value={draft.endHour}
-                      onChange={(e) => set('endHour', Number(e.target.value))}
-                    />{' '}
-                    · offset{' '}
-                    <input
-                      inputMode="numeric"
-                      aria-label="Window offset minutes"
-                      value={draft.offsetMinutes}
-                      onChange={(e) => set('offsetMinutes', Number(e.target.value))}
-                    />{' '}
-                    min ({offsetLabel(draft.offsetMinutes)})
-                  </span>
-                </Field>
-                <Field label="Weekdays only" hint="Skip Saturday and Sunday.">
-                  <Segmented
-                    label="Weekdays only"
-                    value={Boolean(draft.weekdaysOnly)}
-                    options={[
-                      { value: true, label: 'Weekdays' },
-                      { value: false, label: 'Every day' },
-                    ]}
-                    onChange={(v) => set('weekdaysOnly', v)}
-                  />
-                </Field>
-                <Field label="Daily cap" hint={`Emails a day across every sequence. At ${draft.perRun} per run the window allows about ${windowRoom(draft)} a day.`}>
-                  <input
-                    inputMode="numeric"
-                    className="aw-settings-num"
-                    value={draft.dailyCap}
-                    title={`At ${draft.perRun} per run the window allows about ${windowRoom(draft)} a day.`}
-                    onChange={(e) => set('dailyCap', Number(e.target.value))}
-                  />
-                </Field>
-                <Field label="Per run" hint="The cron runs every five minutes; up to 200.">
-                  <input inputMode="numeric" className="aw-settings-num" value={draft.perRun} onChange={(e) => set('perRun', Number(e.target.value))} />
-                </Field>
-              </Panel>
-            </>
-          ) : group === 'Safety' ? (
-            <>
-              <Panel title="Safety" subtitle="The checks that keep the list healthy.">
-                <Field
-                  label="Auto-resume"
-                  hint="A pause the desk caused itself lifts after 7 quiet days, ramping from 20 a day. A pause you set by hand is never undone."
-                >
-                  <Segmented
-                    label="Auto-resume"
-                    value={Boolean(draft.autoResume)}
-                    options={[
-                      { value: true, label: 'On' },
-                      { value: false, label: 'Off' },
-                    ]}
-                    onChange={(v) => set('autoResume', v)}
-                  />
-                </Field>
-                <Field label="Review first emails" hint="First emails send only after you read them in Review next.">
-                  <Segmented
-                    label="Review first emails"
-                    value={Boolean(draft.reviewFirst)}
-                    options={[
-                      { value: true, label: 'Only reviewed' },
-                      { value: false, label: 'Send all' },
-                    ]}
-                    onChange={(v) => set('reviewFirst', v)}
-                  />
-                </Field>
-                <p className="aw-muted">
-                  Last 14 days: {overview.health.sent} sent, {overview.health.bounces} bounced ({pct(overview.health.bounceRate)}), {overview.health.complaints}{' '}
-                  complaints ({pct(overview.health.complaintRate)}). The desk pauses itself and emails you above {pct(overview.health.maxBounceRate)} bounces or{' '}
-                  {pct(overview.health.maxComplaintRate)} complaints, before SES would review the account (5% and 0.1%). Every email carries a one-click
-                  unsubscribe header.
-                </p>
-              </Panel>
-
-              <Panel title="Experiment" subtitle="The cold A/B test.">
-                <Field
-                  label="Observation sequence share (%)"
-                  hint="Of contacts with a site observation, this percent get the observation opener. 0 keeps the experiment off, 100 makes it the only cold opener."
-                >
-                  <input inputMode="numeric" className="aw-settings-num" min="0" max="100" value={draft.obsShare ?? 50} onChange={(e) => set('obsShare', Number(e.target.value))} />
-                </Field>
-              </Panel>
-            </>
-          ) : (
-            <>
-              <Panel title="Email look" subtitle="What the HTML version carries.">
-                <Field label="Workshop GIF" hint="Off sends plain text only; First emails and Every email add the workshop images.">
-                  <Segmented
-                    label="Workshop GIF"
-                    value={draft.image ?? 'first'}
-                    options={[
-                      { value: 'off', label: 'Off' },
-                      { value: 'first', label: 'First emails' },
-                      { value: 'all', label: 'Every email' },
-                    ]}
-                    onChange={(v) => set('image', v)}
-                  />
-                </Field>
-              </Panel>
-
-              <Panel title="Posts" subtitle="How written posts reach X and LinkedIn.">
-                <Field label="Approval" hint="Drafted posts wait for approval or the hold; every post that goes out is also emailed to you.">
-                  <Segmented
-                    label="Post approval"
-                    value={Boolean(draft.postApproval)}
-                    options={[
-                      { value: true, label: 'Approve each post' },
-                      { value: false, label: 'Post on schedule' },
-                    ]}
-                    onChange={(v) => set('postApproval', v)}
-                  />
-                </Field>
-                <Field label="Post hold (hours)" hint="How long a drafted post waits before it goes out on its own. 0 means approve by hand. Up to 168.">
-                  <input inputMode="numeric" className="aw-settings-num" min="0" max="168" value={draft.postHoldHours ?? 24} onChange={(e) => set('postHoldHours', Number(e.target.value))} />
-                </Field>
-                <Field label="Voice notes" hint="Added to every content brief after the launch kit.">
-                  <textarea
-                    rows={3}
-                    value={draft.voiceNotes ?? ''}
-                    placeholder="Shorter sentences. No exclamation marks. Talk about the client's week, not the machine."
-                    onChange={(e) => set('voiceNotes', e.target.value)}
-                  />
-                </Field>
-              </Panel>
-              <Panel title="Publisher">
-                <details className="ui-disclosure">
-                  <summary>How publishing works</summary>
-                  <div className="ui-disclosure__body">
-                    <p className="aw-muted aw-mk-no-top">
-                      X and LinkedIn have no affordable posting API, so the machine posts from a real browser profile:{' '}
-                      <span className="aw-mono">marketing/publisher/publish.mjs</span>. It polls this desk with{' '}
-                      <span className="aw-mono">MARKETING_TOKEN</span>, opens the composer with the queued text, and reports back. Keep
-                      it launched from this machine — it uses that browser session, not a password.
-                    </p>
-                  </div>
-                </details>
-              </Panel>
-            </>
-          )}
+          {groups[group]()}
         </fieldset>
       </FormPane>
       <SaveBar
@@ -3550,17 +4374,21 @@ function ImportModal({ api, sequences, onClose, onDone }) {
   );
 }
 
+/** What the chosen sequence refuses the new contact for, before it can queue. */
+function contactModalMissing(chosen, form) {
+  if (!sequenceNeedsGap(chosen)) return [];
+  return [form.gap.trim() ? null : 'the gap', form.trigger.trim() ? null : 'the trigger', form.verifiedAt ? null : 'the verified date'].filter(Boolean);
+}
+
 function ContactModal({ api, sequences, onClose, onSaved }) {
   const [form, setForm] = useState({ email: '', name: '', business: '', site: '', gap: '', notes: '', trigger: '', triggerUrl: '', verifiedAt: '' });
   const [queue, setQueue] = useState(true);
-  const [sequence, setSequence] = useState(sequences[0]?.key ?? 'cold_a');
+  const [sequence, setSequence] = useState(defaultSequenceKey(sequences));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const set = (key, value) => setForm((f) => ({ ...f, [key]: value }));
   const chosen = sequences.find((s) => s.key === sequence);
-  const missing = chosen?.needsGap
-    ? [form.gap.trim() ? null : 'the gap', form.trigger.trim() ? null : 'the trigger', form.verifiedAt ? null : 'the verified date'].filter(Boolean)
-    : [];
+  const missing = contactModalMissing(chosen, form);
 
   const submit = async () => {
     setBusy(true);
@@ -3656,8 +4484,67 @@ function ContactModal({ api, sequences, onClose, onSaved }) {
   );
 }
 
+/** The one-line summary BulkQueueModal reports when it closes. */
+const queueDoneMessage = (report) => `${report.batch}: ${report.queued} queued, ${report.excluded.length} left out.`;
+
+/** The result screen: who went in, who was left out and why. */
+function QueueReportView({ report }) {
+  const reasonText = (reasons) => reasons.map((reason) => QUEUE_REASON[reason] ?? reason.replaceAll('_', ' ')).join(', ');
+  return (
+    <div className="aw-mk-field-stack">
+      <p className="ui-note">
+        {report.queued} queued ({report.emails} email{report.emails === 1 ? '' : 's'}) out of {report.total} checked.
+      </p>
+      {report.included.length ? (
+        <div>
+          <h3 className="ui-section__title">Queued ({report.included.length})</h3>
+          <ul className="aw-mk-reasons">{report.included.map(({ id, email }) => (<li key={id}>{email}</li>))}</ul>
+        </div>
+      ) : null}
+      {report.excluded.length ? (
+        <div>
+          <h3 className="ui-section__title">Left out ({report.excluded.length})</h3>
+          <ul className="aw-mk-reasons">
+            {report.excluded.map(({ id, email, reasons }) => (<li key={id}>{email ?? `Contact ${id}`}: {reasonText(reasons)}</li>))}
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** The queue form: sequence, batch name, and the observation override. */
+function QueueFormFields({ sequences, sequence, setSequence, batch, setBatch, chosen, genericGap, setGenericGap, count, error }) {
+  return (
+    <>
+      <Field label="Sequence">
+        <select value={sequence} onChange={(e) => setSequence(e.target.value)}>
+          {sequences.map((s) => (
+            <option key={s.key} value={s.key}>
+              {s.label}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <Field label="Batch name" hint="Shown beside every queued email, so you can see which list it came from.">
+        <input value={batch} maxLength={40} onChange={(e) => setBatch(e.target.value)} />
+      </Field>
+      {sequenceNeedsGap(chosen) ? (
+        <Field label="Contacts without an observation" hint="Leave this off to skip them; turn it on to use a general, true opener. A missing trigger still keeps them out.">
+          <label className="aw-inline">
+            <input type="checkbox" checked={genericGap} onChange={(e) => setGenericGap(e.target.checked)} />
+            Queue them anyway with a general opener
+          </label>
+        </Field>
+      ) : null}
+      {!count ? <p className="aw-warn">Select the contacts first, then open this.</p> : null}
+      {error ? <ErrorNote error={error} /> : null}
+    </>
+  );
+}
+
 function BulkQueueModal({ api, sequences, ids = [], onClose, onDone }) {
-  const [sequence, setSequence] = useState(sequences[0]?.key ?? 'cold_a');
+  const [sequence, setSequence] = useState(defaultSequenceKey(sequences));
   const [batch, setBatch] = useState('launch');
   const [genericGap, setGenericGap] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -3677,18 +4564,17 @@ function BulkQueueModal({ api, sequences, ids = [], onClose, onDone }) {
       setBusy(false);
     }
   };
-  const reasonText = (reasons) => reasons.map((reason) => QUEUE_REASON[reason] ?? reason.replaceAll('_', ' ')).join(', ');
 
   return (
     <Modal
       kind="create"
       title={`Queue ${count} contact${count === 1 ? '' : 's'}`}
       subtitle="The desk checks every one first: a bounced, opted-out or unverified address stays out, and so does a cold email with no observation or trigger."
-      onClose={report ? () => onDone(`${report.batch}: ${report.queued} queued, ${report.excluded.length} left out.`) : onClose}
+      onClose={report ? () => onDone(queueDoneMessage(report)) : onClose}
       wide
       actions={
         report ? (
-          <Button kind="primary" onClick={() => onDone(`${report.batch}: ${report.queued} queued, ${report.excluded.length} left out.`)}>Done</Button>
+          <Button kind="primary" onClick={() => onDone(queueDoneMessage(report))}>Done</Button>
         ) : (
           <>
             <Button onClick={onClose}>Cancel</Button>
@@ -3700,50 +4586,20 @@ function BulkQueueModal({ api, sequences, ids = [], onClose, onDone }) {
       }
     >
       {report ? (
-        <div className="aw-mk-field-stack">
-          <p className="ui-note">
-            {report.queued} queued ({report.emails} email{report.emails === 1 ? '' : 's'}) out of {report.total} checked.
-          </p>
-          {report.included.length ? (
-            <div>
-              <h3 className="ui-section__title">Queued ({report.included.length})</h3>
-              <ul className="aw-mk-reasons">{report.included.map(({ id, email }) => (<li key={id}>{email}</li>))}</ul>
-            </div>
-          ) : null}
-          {report.excluded.length ? (
-            <div>
-              <h3 className="ui-section__title">Left out ({report.excluded.length})</h3>
-              <ul className="aw-mk-reasons">
-                {report.excluded.map(({ id, email, reasons }) => (<li key={id}>{email ?? `Contact ${id}`}: {reasonText(reasons)}</li>))}
-              </ul>
-            </div>
-          ) : null}
-        </div>
+        <QueueReportView report={report} />
       ) : (
-        <>
-          <Field label="Sequence">
-            <select value={sequence} onChange={(e) => setSequence(e.target.value)}>
-              {sequences.map((s) => (
-                <option key={s.key} value={s.key}>
-                  {s.label}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Batch name" hint="Shown beside every queued email, so you can see which list it came from.">
-            <input value={batch} maxLength={40} onChange={(e) => setBatch(e.target.value)} />
-          </Field>
-          {chosen?.needsGap ? (
-            <Field label="Contacts without an observation" hint="Leave this off to skip them; turn it on to use a general, true opener. A missing trigger still keeps them out.">
-              <label className="aw-inline">
-                <input type="checkbox" checked={genericGap} onChange={(e) => setGenericGap(e.target.checked)} />
-                Queue them anyway with a general opener
-              </label>
-            </Field>
-          ) : null}
-          {!count ? <p className="aw-warn">Select the contacts first, then open this.</p> : null}
-          {error ? <ErrorNote error={error} /> : null}
-        </>
+        <QueueFormFields
+          sequences={sequences}
+          sequence={sequence}
+          setSequence={setSequence}
+          batch={batch}
+          setBatch={setBatch}
+          chosen={chosen}
+          genericGap={genericGap}
+          setGenericGap={setGenericGap}
+          count={count}
+          error={error}
+        />
       )}
     </Modal>
   );

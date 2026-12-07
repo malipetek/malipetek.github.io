@@ -32,19 +32,47 @@ export function repoRef(value) {
   } catch { return null; }
 }
 
+/** The working copy line: missing, unconnected, not found, or its path. */
+function localState(local, isGit) {
+  if (!local) return 'Not inspected on this device';
+  if (!local.path) return 'Not connected on this device';
+  const exists = local.exists ?? local.found;
+  if (!exists) return `Folder not found: ${local.path}`;
+  return `${local.path}${isGit === false ? ' · not a Git checkout' : ''}`;
+}
+
+/** What the checkout is doing, when this device has a checkout to read. */
+function branchState(git) {
+  if (!(git?.head || git?.branch)) return 'Not inspected';
+  const head = git.head?.slice(0, 8);
+  const work = git.dirty ? 'uncommitted changes' : 'clean';
+  return [git.branch || 'Detached HEAD', head, work].filter(Boolean).join(' · ');
+}
+
+/** Preview against production, so a stale deployment is a word, not a guess. */
+function deploymentState(site) {
+  if (!site.previewDeploy || !site.productionDeploy) return 'Deployment state unknown';
+  if (site.previewDeploy === 'placeholder') return 'Preview is a placeholder';
+  if (site.previewDeploy === site.productionDeploy) return 'Production matches preview';
+  return 'Preview differs from production';
+}
+
+const siteRow = (site) => ({
+  ...site,
+  previewUrl: resourceUrl(site.previewUrl),
+  productionUrl: resourceUrl(site.productionUrl),
+  deployment: deploymentState(site),
+});
+
+const projectSites = (project) => project.sites ?? (project.site ? [project.site] : []);
+
 export function projectTopology(project = {}, local, git) {
-  const exists = local?.exists ?? local?.found;
   const isGit = local?.isGit ?? git?.isGit ?? (git ? Boolean(git.head || git.branch) : null);
   return {
-    local: !local ? 'Not inspected on this device' : !local.path ? 'Not connected on this device' : !exists ? `Folder not found: ${local.path}` : `${local.path}${isGit === false ? ' · not a Git checkout' : ''}`,
+    local: localState(local, isGit),
     repoUrl: resourceUrl(project.repo),
-    branch: git?.head || git?.branch ? [git.branch || 'Detached HEAD', git.head?.slice(0, 8), git.dirty ? 'uncommitted changes' : 'clean'].filter(Boolean).join(' · ') : 'Not inspected',
-    sites: (project.sites ?? (project.site ? [project.site] : [])).map(site => ({
-      ...site,
-      previewUrl: resourceUrl(site.previewUrl),
-      productionUrl: resourceUrl(site.productionUrl),
-      deployment: !site.previewDeploy || !site.productionDeploy ? 'Deployment state unknown' : site.previewDeploy === 'placeholder' ? 'Preview is a placeholder' : site.previewDeploy === site.productionDeploy ? 'Production matches preview' : 'Preview differs from production',
-    })),
+    branch: branchState(git),
+    sites: projectSites(project).map(siteRow),
   };
 }
 

@@ -45,37 +45,67 @@ export function shorten(ask, max = 48) {
   return `${(space > max * 0.6 ? cut.slice(0, space) : cut).trimEnd()}…`;
 }
 
-/** Build the first prompt for an inbound admin email routed to the Superagent. */
-export function superagentEmailBrief(item) {
+/** The project an emailed request belongs to, as a scope id and its label. */
+function emailScope(item) {
   const scope = item?.project_id ? `p:${item.project_id}` : 'all';
   const label = item?.project_name || item?.project_slug || '';
-  let attachments = [];
-  if (typeof item?.attachments_json === 'string' && item.attachments_json) {
-    try { attachments = JSON.parse(item.attachments_json); } catch { attachments = []; }
-  } else if (Array.isArray(item?.attachments)) {
-    attachments = item.attachments;
-  }
-  const attLine = attachments.length
-    ? `\nAttachments: ${attachments.map((a) => a?.name).filter(Boolean).join(', ')}`
-    : '';
-  const fwdLine = item?.is_forwarded ? '\nForwarded: yes' : '';
-  const text = [
+  return { scope, label };
+}
+
+/** The email's header lines: where it came from and what it carries. */
+function emailHeaderLines(item, attachments) {
+  return [
     `Inbound admin email (inbox #${item?.id ?? '?'})`,
     `From: ${item?.sender_email ?? 'unknown'}`,
     `To: ${item?.recipient ?? 'portal@ptechsolutions.net'}`,
-    `Subject: ${item?.subject ?? '(no subject)'}${fwdLine}${attLine}`,
+    `Subject: ${item?.subject ?? '(no subject)'}${forwardedLine(item)}${attachmentsLine(attachments)}`,
+  ];
+}
+
+/** `Forwarded: yes` on its own line, only when the admin forwarded it. */
+const forwardedLine = (item) => (item?.is_forwarded ? '\nForwarded: yes' : '');
+
+/** The attachments line of the brief, when the email carries any. */
+const attachmentsLine = (attachments) =>
+  attachments.length ? `\nAttachments: ${attachments.map((a) => a?.name).filter(Boolean).join(', ')}` : '';
+
+/** The email's attachments, from either stored shape. */
+function attachmentsOf(item) {
+  if (typeof item?.attachments_json === 'string' && item.attachments_json) {
+    try { return JSON.parse(item.attachments_json); } catch { return []; }
+  }
+  return Array.isArray(item?.attachments) ? item.attachments : [];
+}
+
+/** The email's body, or a note that it arrived empty. */
+const emailBody = (item) => String(item?.body ?? '').trim() || '(empty body)';
+
+/** How the agent answers an emailed request: by email, to the same inbox item. */
+const replyInstruction = (item) =>
+  `Read this email and handle what the admin is asking for using your admin tools. Always send your answer or status update back to the admin by email using admin_superagent_inbox with action "reply", id ${item?.id ?? 0}, and body. Read freely; any write to tickets, projects, clients, or fleet still waits for approval.`;
+
+/** Build the first prompt for an inbound admin email routed to the Superagent. */
+export function superagentEmailBrief(item) {
+  const { scope, label } = emailScope(item);
+  const text = [
+    ...emailHeaderLines(item, attachmentsOf(item)),
     '',
-    String(item?.body ?? '').trim() || '(empty body)',
+    emailBody(item),
     '',
-    `Read this email and handle what the admin is asking for using your admin tools. Always send your answer or status update back to the admin by email using admin_superagent_inbox with action "reply", id ${item?.id ?? 0}, and body. Read freely; any write to tickets, projects, clients, or fleet still waits for approval.`,
+    replyInstruction(item),
   ].join('\n');
   return superagentBrief({ scope, label, text });
 }
 
+/** The email's subject, else its body, as the title's ask. */
+function emailAsk(item) {
+  const subject = String(item?.subject || '').trim();
+  if (subject) return subject;
+  return String(item?.body || '').trim() || 'Admin email';
+}
+
 /** Build the Harness conversation title for an emailed Superagent item. */
 export function superagentEmailTitle(item) {
-  const scope = item?.project_id ? `p:${item.project_id}` : 'all';
-  const label = item?.project_name || item?.project_slug || '';
-  const ask = String(item?.subject || '').trim() || String(item?.body || '').trim() || 'Admin email';
-  return superagentTitle({ scope, label, ask: `Email: ${ask}` });
+  const { scope, label } = emailScope(item);
+  return superagentTitle({ scope, label, ask: `Email: ${emailAsk(item)}` });
 }

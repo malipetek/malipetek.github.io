@@ -72,6 +72,114 @@ function loadTabs() {
 
 const typingIn = (el) => el?.tagName === 'INPUT' || el?.tagName === 'TEXTAREA' || el?.tagName === 'SELECT' || el?.isContentEditable;
 
+/* ————— the keyboard map (contract §6) ————— */
+
+/** ⌘ or Ctrl held, without Alt: the app's own modifier. */
+const isCmd = (e) => (e.metaKey || e.ctrlKey) && !e.altKey;
+
+/** ⌘K toggles the palette, whatever else is open. */
+function maybeTogglePalette(e, setPalette) {
+  if (!isCmd(e) || e.key.toLowerCase() !== 'k') return false;
+  e.preventDefault();
+  setPalette((p) => !p);
+  return true;
+}
+
+/** ⌘B shows or hides the explorer. */
+function maybeToggleExplorer(e, toggleExplorer) {
+  if (!isCmd(e) || e.key.toLowerCase() !== 'b') return false;
+  e.preventDefault();
+  toggleExplorer();
+  return true;
+}
+
+/**
+ * ⌘1…8 in the Harness; Ctrl+Alt+1…8 anywhere (the browser keeps ⌘digits).
+ * A digit naming a view the user may not open is swallowed, not passed on.
+ */
+function maybeOpenView(e, state, { platform, access, open }) {
+  const digit = /^Digit([1-8])$/.exec(e.code)?.[1];
+  const viaWeb = e.ctrlKey && e.altKey;
+  const mine = (platform === 'dsh' && isCmd(e)) || viaWeb;
+  if (!digit || !state.ready || !mine) return false;
+  const view = VIEWS[Number(digit) - 1];
+  if (!view || !workbenchAllowed(view.key, access)) return false;
+  e.preventDefault();
+  open(view.key);
+  return true;
+}
+
+/** ⌘W in the Harness, Ctrl+Alt+W in the browser: close the active tab. */
+function maybeCloseTab(e, state, { platform, close }) {
+  const viaWeb = e.ctrlKey && e.altKey;
+  const mine = (platform === 'dsh' && isCmd(e)) || viaWeb;
+  if (e.code !== 'KeyW' || !mine) return false;
+  e.preventDefault();
+  if (state.active) close(state.active);
+  return true;
+}
+
+/** ⌃Tab and ⌃⇧Tab walk the open tabs. */
+function maybeCycleTab(e, state, setTabs) {
+  if (!(e.ctrlKey && e.key === 'Tab' && state.visibleTabs.length > 1)) return false;
+  e.preventDefault();
+  const tabs = state.visibleTabs;
+  const i = tabs.indexOf(state.active);
+  const next = tabs[(i + (e.shiftKey ? -1 : 1) + tabs.length) % tabs.length];
+  setTabs((s) => ({ ...s, active: next }));
+  return true;
+}
+
+/** Esc closes the explorer drawer; layers handle their own Esc. */
+function maybeCloseDrawer(e, state, setDrawer) {
+  if (e.key !== 'Escape' || !state.drawer) return false;
+  setDrawer(false);
+  return true;
+}
+
+/** The bare keys — N for a new task, ? for the sheet — stand down while typing or with modifiers. */
+function maybeBareKey(e, state, { setModal, setKeys }) {
+  if (typingIn(e.target) || e.metaKey || e.ctrlKey || e.altKey || !state.ready || state.modal || state.ask) return false;
+  if (e.key.toLowerCase() === 'n') {
+    e.preventDefault();
+    setModal({ kind: 'task' });
+    return true;
+  }
+  if (e.key === '?') {
+    e.preventDefault();
+    setKeys(true);
+    return true;
+  }
+  return false;
+}
+
+/** The explorer is a column on a wide window and an overlay drawer on a narrow one. */
+const explorerShown = (narrow, sidebar, drawer) => (narrow && drawer) || (!narrow && sidebar);
+
+/** A tab's icon: tickets, projects and clients have one each; views carry their own. */
+const TAB_ICONS = { p: 'folder', t: 'ticket', c: 'clients' };
+const tabIcon = (key) => TAB_ICONS[key.split(':', 1)[0]] ?? viewOf(key)?.icon ?? 'list';
+
+/** A ticket tab's label: the ticket's title, or its number until it loads. */
+function ticketTabLabel(key, ticketsById) {
+  const t = ticketsById.get(Number(key.slice(2)));
+  return t ? `#${t.id} ${t.title}` : `#${key.slice(2)}`;
+}
+
+/** A client tab's label: their name, their email, or a fallback. */
+function clientTabLabel(key, data) {
+  const c = data.clients.find((x) => x.id === key.slice(2));
+  return c ? c.name || c.email : 'Client';
+}
+
+/** A tab's label: the ticket's title, the project's or client's name, or the view's label. */
+function tabLabel(key, data, ticketsById) {
+  if (key.startsWith('t:')) return ticketTabLabel(key, ticketsById);
+  if (key.startsWith('p:')) return data.projects.find((p) => p.id === key.slice(2))?.name ?? 'Project';
+  if (key.startsWith('c:')) return clientTabLabel(key, data);
+  return viewOf(key)?.label ?? key;
+}
+
 /**
  * True when the app's top-left corner sits under the macOS window buttons
  * (the Harness can show a page edge to edge), so the corner gets room.
@@ -242,57 +350,17 @@ export function AdminApp({ api, platform = 'web', host = null, fullscreen = fals
   const shell = useRef({});
   shell.current = { palette, modal, ask, keys, ready: data.loaded && !signedOut, active, visibleTabs, allowedViews, drawer };
   useEffect(() => {
+    const actions = { platform, access: data.access, open, close, setModal, setKeys };
     const onKey = (e) => {
-      const mod = e.metaKey || e.ctrlKey;
-      const key = e.key.toLowerCase();
       const state = shell.current;
-      const typing = typingIn(e.target);
-      const viaWeb = e.ctrlKey && e.altKey;
-      if (mod && !e.altKey && key === 'k') {
-        e.preventDefault();
-        setPalette((p) => !p);
-        return;
-      }
+      if (maybeTogglePalette(e, setPalette)) return;
       if (layerOpen() || state.palette) return;
-      if (mod && !e.altKey && key === 'b') {
-        e.preventDefault();
-        toggleExplorer();
-        return;
-      }
-      // ⌘1…8 in the Harness; Ctrl+Alt+1…8 anywhere (the browser keeps ⌘digits).
-      const digit = /^Digit([1-8])$/.exec(e.code)?.[1];
-      if (digit && state.ready && ((platform === 'dsh' && mod && !e.altKey) || viaWeb)) {
-        const view = VIEWS[Number(digit) - 1];
-        if (view && workbenchAllowed(view.key, data.access)) {
-          e.preventDefault();
-          open(view.key);
-        }
-        return;
-      }
-      if (e.code === 'KeyW' && ((platform === 'dsh' && mod && !e.altKey) || viaWeb)) {
-        e.preventDefault();
-        if (state.active) close(state.active);
-        return;
-      }
-      if (e.ctrlKey && e.key === 'Tab' && state.visibleTabs.length > 1) {
-        e.preventDefault();
-        const i = state.visibleTabs.indexOf(state.active);
-        const next = state.visibleTabs[(i + (e.shiftKey ? -1 : 1) + state.visibleTabs.length) % state.visibleTabs.length];
-        setTabs((s) => ({ ...s, active: next }));
-        return;
-      }
-      if (e.key === 'Escape') {
-        if (state.drawer) setDrawer(false);
-        return;
-      }
-      if (typing || mod || e.altKey || !state.ready || state.modal || state.ask) return;
-      if (key === 'n') {
-        e.preventDefault();
-        setModal({ kind: 'task' });
-      } else if (e.key === '?') {
-        e.preventDefault();
-        setKeys(true);
-      }
+      if (maybeToggleExplorer(e, toggleExplorer)) return;
+      if (maybeOpenView(e, state, actions)) return;
+      if (maybeCloseTab(e, state, actions)) return;
+      maybeCycleTab(e, state, setTabs);
+      maybeCloseDrawer(e, state, setDrawer);
+      maybeBareKey(e, state, actions);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -315,18 +383,6 @@ export function AdminApp({ api, platform = 'web', host = null, fullscreen = fals
   const inbox = needsYou(data);
   const inboxCount = inbox.waiting.length + inbox.review.length + inbox.new.length + inbox.stalled.length + inbox.stuck.length;
   const ticketById = new Map(data.tickets.map((t) => [t.id, t]));
-  const tabLabel = (key) => {
-    if (key.startsWith('t:')) {
-      const t = ticketById.get(Number(key.slice(2)));
-      return t ? `#${t.id} ${t.title}` : `#${key.slice(2)}`;
-    }
-    if (key.startsWith('p:')) return data.projects.find((p) => p.id === key.slice(2))?.name ?? 'Project';
-    if (key.startsWith('c:')) {
-      const c = data.clients.find((x) => x.id === key.slice(2));
-      return c ? c.name || c.email : 'Client';
-    }
-    return viewOf(key)?.label ?? key;
-  };
 
   // A tablist behaves like a tablist: arrows move and activate, Home/End jump.
   const shiftTab = (e, key) => {
@@ -348,129 +404,216 @@ export function AdminApp({ api, platform = 'web', host = null, fullscreen = fals
     tabRefs.current[next]?.focus();
   };
 
-  const showExplorer = (!narrow && sidebar) || (narrow && drawer);
-  const main = allowedViews.filter((v) => v.key !== 'settings');
+  const showExplorer = explorerShown(narrow, sidebar, drawer);
+  const mainViews = allowedViews.filter((v) => v.key !== 'settings');
   const settingsView = allowedViews.find((v) => v.key === 'settings');
-  const activityButton = (v) => (
-    <button
-      key={v.key}
-      type="button"
-      aria-label={v.label}
-      aria-current={active === v.key ? 'page' : undefined}
-      aria-keyshortcuts={platform === 'dsh' ? `Meta+${VIEWS.indexOf(v) + 1}` : `Control+Alt+${VIEWS.indexOf(v) + 1}`}
-      data-tip={`${v.label}  ${viewKey(platform, VIEWS.indexOf(v) + 1)}`}
-      data-tip-side="right"
-      onClick={() => open(v.key)}
-    >
-      <Icon name={v.icon} size={20} />
-      {v.key === 'inbox' && inboxCount ? <span className="aw-badge" aria-label={`${inboxCount} need you`}>{inboxCount}</span> : null}
-    </button>
-  );
 
   return (
     <AdminContext.Provider value={ctx}>
       <InjectedStyles id="aw-app-styles" css={STYLES} />
       <div ref={rootRef} className={cx('aw', fullscreen && 'aw--fullscreen', `aw--${platform}`, underButtons && 'aw--inset', !showExplorer && 'aw--noexplorer')}>
-        <nav className="aw-activity" aria-label="Views">
-          {main.map(activityButton)}
-          <span className="aw-activity__spacer" />
-          <button type="button" aria-label="New task" aria-keyshortcuts="N" data-tip="New task  N" data-tip-side="right" onClick={() => setModal({ kind: 'task' })}>
-            <Icon name="plus" size={20} />
-          </button>
-          <button type="button" aria-label="Search and commands" aria-keyshortcuts="Meta+K Control+K" data-tip={`Search and commands  ${MOD}K`} data-tip-side="right" onClick={() => setPalette(true)}>
-            <Icon name="search" size={20} />
-          </button>
-          {settingsView ? activityButton(settingsView) : null}
-        </nav>
+        <ActivityBar
+          views={mainViews}
+          settingsView={settingsView}
+          active={active}
+          platform={platform}
+          inboxCount={inboxCount}
+          onOpen={open}
+          onNewTask={() => setModal({ kind: 'task' })}
+          onSearch={() => setPalette(true)}
+        />
 
-        {narrow && drawer ? <div className="aw-drawer-scrim" onClick={() => setDrawer(false)} /> : null}
-        {showExplorer ? <Explorer drawer={narrow} /> : null}
-        {!narrow && sidebar ? <Resizer host=".aw" cssVar="--aw-explorer-w" def={260} min={180} max={520} storage="aw.explorer.w" className="aw-resize--explorer" /> : null}
+        <ExplorerPane narrow={narrow} sidebar={sidebar} drawer={drawer} shown={showExplorer} onCloseDrawer={() => setDrawer(false)} />
 
         <main className="aw-main">
-          <div className="aw-tabs">
-            <Button
-              kind="ghost"
-              size="sm"
-              className="aw-tabs__toggle"
-              aria-label={showExplorer ? 'Hide explorer' : 'Show explorer'}
-              aria-expanded={showExplorer}
-              aria-keyshortcuts="Meta+B Control+B"
-              title={`${showExplorer ? 'Hide' : 'Show'} explorer (${MOD}B)`}
-              onClick={toggleExplorer}
-            >
-              <Icon name="sidebar" size={16} />
-            </Button>
-            <div className="aw-tablist" role="tablist" aria-label="Open views">
-              {visibleTabs.map((key) => (
-                <Tab
-                  key={key}
-                  tabKey={key}
-                  active={key === active}
-                  label={tabLabel(key)}
-                  icon={key.startsWith('p:') ? 'folder' : key.startsWith('t:') ? 'ticket' : key.startsWith('c:') ? 'clients' : viewOf(key)?.icon ?? 'list'}
-                  closeShortcut={closeKey(platform)}
-                  refFn={(node) => {
-                    if (node) tabRefs.current[key] = node;
-                    else delete tabRefs.current[key];
-                  }}
-                  onSelect={() => setTabs((s) => ({ ...s, active: key }))}
-                  onClose={() => close(key)}
-                  onCloseOthers={() => closeMany((all) => all.filter((t) => t !== key))}
-                  onCloseRight={() => closeMany((all) => all.slice(all.indexOf(key) + 1))}
-                  isLast={visibleTabs[visibleTabs.length - 1] === key}
-                  only={visibleTabs.length === 1}
-                  onKeyDown={(e) => shiftTab(e, key)}
-                />
-              ))}
-            </div>
-          </div>
+          <TabsRow
+            showExplorer={showExplorer}
+            onToggle={toggleExplorer}
+            visibleTabs={visibleTabs}
+            active={active}
+            platform={platform}
+            data={data}
+            ticketsById={ticketById}
+            tabRefs={tabRefs}
+            onSelect={(key) => setTabs((s) => ({ ...s, active: key }))}
+            onClose={close}
+            closeMany={closeMany}
+            onKeyDown={shiftTab}
+          />
 
           <div className="aw-content">
-            {!signedOut && data.error && data.loaded ? (
-              <div className="aw-topbanner" role="alert">
-                <span>{errorText(data.error)}{data.fetchedAt ? ` Showing data from ${new Date(data.fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.` : ''}</span>
-                <Button size="sm" onClick={() => void reload()}>
-                  Retry
-                </Button>
-              </div>
-            ) : null}
-            {signedOut ? (
-              <SignedOut />
-            ) : !data.loaded ? (
-              <div className="aw-loading--fill">
-                <Skeleton variant="pane" label="Loading the workbench…" />
-              </div>
-            ) : (
-              visibleTabs.map((key) => (
-                <section key={key} id={domId('aw-pane', key)} role="tabpanel" aria-labelledby={domId('aw-tab', key)} className="aw-pane" hidden={key !== active}>
-                  {key.startsWith('t:') ? (
-                    <TicketView id={Number(key.slice(2))} active={key === active} />
-                  ) : key.startsWith('p:') ? (
-                    <ProjectView id={key.slice(2)} />
-                  ) : key.startsWith('c:') ? (
-                    <ClientView id={key.slice(2)} />
-                  ) : (
-                    <View name={key} />
-                  )}
-                </section>
-              ))
-            )}
+            <WorkbenchBanner signedOut={signedOut} error={data.error} loaded={data.loaded} fetchedAt={data.fetchedAt} onRetry={() => void reload()} />
+            <WorkbenchPanes signedOut={signedOut} loaded={data.loaded} visibleTabs={visibleTabs} active={active} />
           </div>
         </main>
 
         <StatusBar onPalette={() => setPalette(true)} onKeys={() => setKeys(true)} />
 
         <Toast toast={toast} onDismiss={dismissToast} />
-        {palette ? <Palette onClose={() => setPalette(false)} onKeys={() => setKeys(true)} toggleExplorer={toggleExplorer} /> : null}
-        {keys ? <ShortcutSheet onClose={() => setKeys(false)} /> : null}
-        <MachineOnboarding />
-        {modal?.kind === 'task' ? <TaskModal preset={modal} onClose={() => setModal(null)} /> : null}
-        {modal?.kind === 'project' ? <ProjectModal onClose={() => setModal(null)} initialClients={modal?.clientIds ?? []} /> : null}
-        {modal?.kind === 'custom' ? modal.render(() => setModal(null)) : null}
-        {ask ? <Confirm ask={ask} onClose={() => setAsk(null)} /> : null}
+        <WorkbenchLayers
+          palette={palette}
+          keys={keys}
+          modal={modal}
+          ask={ask}
+          onClosePalette={() => setPalette(false)}
+          onKeysSheet={() => setKeys(true)}
+          onCloseKeys={() => setKeys(false)}
+          onCloseModal={() => setModal(null)}
+          onCloseAsk={() => setAsk(null)}
+          toggleExplorer={toggleExplorer}
+        />
       </div>
     </AdminContext.Provider>
+  );
+}
+
+/** One destination on the activity bar, with the inbox's badge. */
+function ActivityButton({ view, active, platform, inboxCount, onOpen }) {
+  return (
+    <button
+      type="button"
+      aria-label={view.label}
+      aria-current={active === view.key ? 'page' : undefined}
+      aria-keyshortcuts={platform === 'dsh' ? `Meta+${VIEWS.indexOf(view) + 1}` : `Control+Alt+${VIEWS.indexOf(view) + 1}`}
+      data-tip={`${view.label}  ${viewKey(platform, VIEWS.indexOf(view) + 1)}`}
+      data-tip-side="right"
+      onClick={() => onOpen(view.key)}
+    >
+      <Icon name={view.icon} size={20} />
+      {view.key === 'inbox' && inboxCount ? <span className="aw-badge" aria-label={`${inboxCount} need you`}>{inboxCount}</span> : null}
+    </button>
+  );
+}
+
+/** The activity bar: one button per destination, plus new task and search; Settings sits at the foot. */
+function ActivityBar({ views, settingsView, active, platform, inboxCount, onOpen, onNewTask, onSearch }) {
+  return (
+    <nav className="aw-activity" aria-label="Views">
+      {views.map((v) => (
+        <ActivityButton key={v.key} view={v} active={active} platform={platform} inboxCount={inboxCount} onOpen={onOpen} />
+      ))}
+      <span className="aw-activity__spacer" />
+      <button type="button" aria-label="New task" aria-keyshortcuts="N" data-tip="New task  N" data-tip-side="right" onClick={onNewTask}>
+        <Icon name="plus" size={20} />
+      </button>
+      <button type="button" aria-label="Search and commands" aria-keyshortcuts="Meta+K Control+K" data-tip={`Search and commands  ${MOD}K`} data-tip-side="right" onClick={onSearch}>
+        <Icon name="search" size={20} />
+      </button>
+      {settingsView ? <ActivityButton view={settingsView} active={active} platform={platform} inboxCount={inboxCount} onOpen={onOpen} /> : null}
+    </nav>
+  );
+}
+
+/** The explorer column, the narrow-window scrim behind it, and its width resizer. */
+function ExplorerPane({ narrow, sidebar, drawer, shown, onCloseDrawer }) {
+  return (
+    <>
+      {narrow && drawer ? <div className="aw-drawer-scrim" onClick={onCloseDrawer} /> : null}
+      {shown ? <Explorer drawer={narrow} /> : null}
+      {!narrow && sidebar ? <Resizer host=".aw" cssVar="--aw-explorer-w" def={260} min={180} max={520} storage="aw.explorer.w" className="aw-resize--explorer" /> : null}
+    </>
+  );
+}
+
+/** The tab strip: the explorer toggle, and the tablist with its tab behavior. */
+function TabsRow({ showExplorer, onToggle, visibleTabs, active, platform, data, ticketsById, tabRefs, onSelect, onClose, closeMany, onKeyDown }) {
+  return (
+    <div className="aw-tabs">
+      <Button
+        kind="ghost"
+        size="sm"
+        className="aw-tabs__toggle"
+        aria-label={showExplorer ? 'Hide explorer' : 'Show explorer'}
+        aria-expanded={showExplorer}
+        aria-keyshortcuts="Meta+B Control+B"
+        title={`${showExplorer ? 'Hide' : 'Show'} explorer (${MOD}B)`}
+        onClick={onToggle}
+      >
+        <Icon name="sidebar" size={16} />
+      </Button>
+      <div className="aw-tablist" role="tablist" aria-label="Open views">
+        {visibleTabs.map((key) => (
+          <Tab
+            key={key}
+            tabKey={key}
+            active={key === active}
+            label={tabLabel(key, data, ticketsById)}
+            icon={tabIcon(key)}
+            closeShortcut={closeKey(platform)}
+            refFn={(node) => {
+              if (node) tabRefs.current[key] = node;
+              else delete tabRefs.current[key];
+            }}
+            onSelect={() => onSelect(key)}
+            onClose={() => onClose(key)}
+            onCloseOthers={() => closeMany((all) => all.filter((t) => t !== key))}
+            onCloseRight={() => closeMany((all) => all.slice(all.indexOf(key) + 1))}
+            isLast={visibleTabs[visibleTabs.length - 1] === key}
+            only={visibleTabs.length === 1}
+            onKeyDown={(e) => onKeyDown(e, key)}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** The stale-data banner: signed-out users get the empty state instead. */
+function WorkbenchBanner({ signedOut, error, loaded, fetchedAt, onRetry }) {
+  if (signedOut || !error || !loaded) return null;
+  return (
+    <div className="aw-topbanner" role="alert">
+      <span>{errorText(error)}{fetchedAt ? ` Showing data from ${new Date(fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.` : ''}</span>
+      <Button size="sm" onClick={onRetry}>
+        Retry
+      </Button>
+    </div>
+  );
+}
+
+/** What one tab shows: a ticket, a project, a client, or one of the views. */
+function PaneContent({ tabKey, active }) {
+  if (tabKey.startsWith('t:')) return <TicketView id={Number(tabKey.slice(2))} active={active} />;
+  if (tabKey.startsWith('p:')) return <ProjectView id={tabKey.slice(2)} />;
+  if (tabKey.startsWith('c:')) return <ClientView id={tabKey.slice(2)} />;
+  return <View name={tabKey} />;
+}
+
+/** The tab panels: the signed-out state, the loading state, or one pane per open tab. */
+function WorkbenchPanes({ signedOut, loaded, visibleTabs, active }) {
+  if (signedOut) return <SignedOut />;
+  if (!loaded) {
+    return (
+      <div className="aw-loading--fill">
+        <Skeleton variant="pane" label="Loading the workbench…" />
+      </div>
+    );
+  }
+  return visibleTabs.map((key) => (
+    <section key={key} id={domId('aw-pane', key)} role="tabpanel" aria-labelledby={domId('aw-tab', key)} className="aw-pane" hidden={key !== active}>
+      <PaneContent tabKey={key} active={key === active} />
+    </section>
+  ));
+}
+
+/** The filing modal the shell opened, if any: a task, a project, or the host's own. */
+function ShellModal({ modal, onClose }) {
+  if (modal?.kind === 'task') return <TaskModal preset={modal} onClose={onClose} />;
+  if (modal?.kind === 'project') return <ProjectModal onClose={onClose} initialClients={modal?.clientIds ?? []} />;
+  if (modal?.kind === 'custom') return modal.render(onClose);
+  return null;
+}
+
+/** The layers over the shell: the palette, the key sheet, the filing modals and the ask. */
+function WorkbenchLayers({ palette, keys, modal, ask, onClosePalette, onKeysSheet, onCloseKeys, onCloseModal, onCloseAsk, toggleExplorer }) {
+  return (
+    <>
+      {palette ? <Palette onClose={onClosePalette} onKeys={onKeysSheet} toggleExplorer={toggleExplorer} /> : null}
+      {keys ? <ShortcutSheet onClose={onCloseKeys} /> : null}
+      <MachineOnboarding />
+      <ShellModal modal={modal} onClose={onCloseModal} />
+      {ask ? <Confirm ask={ask} onClose={onCloseAsk} /> : null}
+    </>
   );
 }
 
@@ -519,34 +662,26 @@ function Tab({ tabKey, active, label, icon, refFn, onSelect, onClose, onCloseOth
   );
 }
 
+/** One view per key; every Settings address is the one Settings tab. */
+const VIEW_COMPONENTS = {
+  inbox: InboxView,
+  superagent: SuperagentView,
+  board: BoardView,
+  list: ListView,
+  marketing: MarketingView,
+  seo: SeoView,
+  health: HealthView,
+  fleet: FleetView,
+  factory: FactoryOpsView,
+  clients: ClientsView,
+  settings: SettingsView,
+};
+
 function View({ name }) {
-  switch (name) {
-    case 'inbox':
-      return <InboxView />;
-    case 'board':
-      return <BoardView />;
-    case 'list':
-      return <ListView />;
-    case 'marketing':
-      return <MarketingView />;
-    case 'seo':
-      return <SeoView />;
-    case 'health':
-      return <HealthView />;
-    case 'fleet':
-      return <FleetView />;
-    case 'factory':
-      return <FactoryOpsView />;
-    case 'clients':
-      return <ClientsView />;
-    case 'superagent':
-      return <SuperagentView />;
-    case 'settings':
-      return <SettingsView />;
-    default:
-      if (isSettingsKey(name)) return <SettingsView section={settingsSection(name) ?? undefined} />;
-      return <p className="aw-empty">Unknown view.</p>;
-  }
+  const Known = VIEW_COMPONENTS[name];
+  if (Known) return <Known />;
+  if (isSettingsKey(name)) return <SettingsView section={settingsSection(name) ?? undefined} />;
+  return <p className="aw-empty">Unknown view.</p>;
 }
 
 function SignedOut() {
@@ -678,6 +813,36 @@ function ExplorerTicket({ t, active, running, openTicket }) {
   );
 }
 
+/** Fleet health at a glance: everything online, something offline, or nothing up. */
+function fleetHealth(nodes, online) {
+  if (!nodes.length) return 'bad';
+  if (online === nodes.length) return 'ok';
+  return online ? 'warn' : 'bad';
+}
+
+/** The sync button's label, in its four states. */
+function syncLabel(syncing, error, time) {
+  if (syncing) return 'Syncing…';
+  if (error) return 'Sync failed · retry';
+  return time ? `Synced ${time}` : 'Not synced yet';
+}
+
+/** “1 node” / “2 nodes”. */
+const plural = (count, one, many) => (count === 1 ? one : many);
+
+/** The fleet line for a super admin: health, counts, and the stuck queue. */
+function FleetStatus({ data, online, waiting, stuck, health, onOpen }) {
+  return (
+    <button type="button" onClick={onOpen} title="Open Fleet: nodes, the queue and health">
+      <Dot state={health} />
+      <span>
+        {online} of {data.nodes.length} {plural(data.nodes.length, 'node', 'nodes')} online · {data.running.length} running · {waiting} queued
+        {stuck ? ` · ${stuck} stuck` : ''}
+      </span>
+    </button>
+  );
+}
+
 /** One line: fleet health, this Mac, sync time (click = refresh), the palette and the key sheet. */
 function StatusBar({ onPalette, onKeys }) {
   const { data, open, reload, platform } = useAdminCtx();
@@ -685,7 +850,7 @@ function StatusBar({ onPalette, onKeys }) {
   const online = data.nodes.filter((n) => n.online).length;
   const waiting = data.queue.length;
   const stuck = data.queue.filter((q) => !q.eligible.length).length;
-  const health = !data.nodes.length ? 'bad' : online === data.nodes.length ? 'ok' : online ? 'warn' : 'bad';
+  const health = fleetHealth(data.nodes, online);
   const sync = () => {
     setSyncing(true);
     void Promise.resolve(reload()).finally(() => setSyncing(false));
@@ -694,15 +859,9 @@ function StatusBar({ onPalette, onKeys }) {
   return (
     <footer className="aw-status">
       {data.access?.superAdmin ? (
-        <button type="button" onClick={() => open('fleet')} title="Open Fleet: nodes, the queue and health">
-          <Dot state={health} />
-          <span>
-            {online} of {data.nodes.length} {data.nodes.length === 1 ? 'node' : 'nodes'} online · {data.running.length} running · {waiting} queued
-            {stuck ? ` · ${stuck} stuck` : ''}
-          </span>
-        </button>
+        <FleetStatus data={data} online={online} waiting={waiting} stuck={stuck} health={health} onOpen={() => open('fleet')} />
       ) : (
-        <span className="aw-status__item">{data.projects.length} {data.projects.length === 1 ? 'project' : 'projects'}</span>
+        <span className="aw-status__item">{data.projects.length} {plural(data.projects.length, 'project', 'projects')}</span>
       )}
       {platform === 'dsh' ? <MachineStatusPill /> : null}
       <span className="aw-status__fill" />
@@ -714,7 +873,7 @@ function StatusBar({ onPalette, onKeys }) {
       ) : null}
       <button type="button" onClick={sync} disabled={syncing} title="Refresh now (it also refreshes every 15 seconds)" className={data.error ? 'aw-status__err' : undefined}>
         <Icon name="refresh" size={12} />
-        {syncing ? 'Syncing…' : data.error ? 'Sync failed · retry' : time ? `Synced ${time}` : 'Not synced yet'}
+        {syncLabel(syncing, data.error, time)}
       </button>
       <button type="button" onClick={onPalette} title="Search and commands">
         <kbd>{MOD}K</kbd>
@@ -858,25 +1017,75 @@ function ShortcutSheet({ onClose }) {
 
 /* ————— filing work ————— */
 
+/** The project a new task starts in: the preset's, the only one, or none yet. */
+function initialProjectId(preset, projects) {
+  return preset.projectId ?? (projects.length === 1 ? projects[0].id : '');
+}
+
+/** The priority a new task starts with. */
+const defaultPriority = (settings) => settings?.defaultPriority ?? 0;
+
+/** The task's project slug, for the run prediction. */
+function projectSlug(projects, projectId) {
+  return projects.find((p) => p.id === projectId)?.slug ?? null;
+}
+
+/** The capability chips a task can ask for, or none before the catalog loads. */
+const catalogCapabilities = (catalog) => catalog?.capabilities ?? [];
+
+/** Everything the task form needs before it can be saved. */
+const taskComplete = (title, brief, projectId) => Boolean(title.trim() && brief.trim() && projectId);
+
+/** Why the save button is disabled, in reading order. */
+function saveDisabledReason(busy, title, brief, projectId) {
+  if (busy) return undefined;
+  if (!title.trim()) return 'Add a title first.';
+  if (!brief.trim()) return 'Write the brief first.';
+  if (!projectId) return 'Pick a project first.';
+  return undefined;
+}
+
+/** Where the task will run, for a super admin; guidance for everyone else. */
+function WherePredicts({ where, projectId, approve, superAdmin }) {
+  if (!superAdmin || !where) {
+    return <span className="aw-muted">{!projectId ? 'Pick a project to see where it runs.' : approve ? 'The agent will be queued when you save.' : 'Draft only · no agent starts.'}</span>;
+  }
+  return (
+    <span className={`aw-predict aw-predict--${where.state}`}>
+      <Dot state={where.state} /> {where.text}
+    </span>
+  );
+}
+
+/** The save button: its state, its reason, and what it says. */
+function SaveTaskButton({ busy, complete, reason, approve, onSave }) {
+  return (
+    <Button kind="primary" disabled={busy || !complete} disabledReason={reason} onClick={onSave}>
+      {busy ? 'Saving…' : approve ? 'Save and queue agent' : 'Save draft'}
+    </Button>
+  );
+}
+
 export function TaskModal({ preset = {}, onClose }) {
   const { api, data, act, openTicket } = useAdminCtx();
   const [title, setTitle] = useState('');
   const [brief, setBrief] = useState('');
-  const [projectId, setProjectId] = useState(preset.projectId ?? (data.projects.length === 1 ? data.projects[0].id : ''));
-  const [priority, setPriority] = useState(data.settings?.defaultPriority ?? 0);
+  const [projectId, setProjectId] = useState(() => initialProjectId(preset, data.projects));
+  const [priority, setPriority] = useState(() => defaultPriority(data.settings));
   const [executor, setExecutor] = useState(null);
   const [requires, setRequires] = useState([]);
   const [approve, setApprove] = useState(false);
   const [busy, setBusy] = useState(false);
-  const slug = data.projects.find((p) => p.id === projectId)?.slug ?? null;
+  const slug = projectSlug(data.projects, projectId);
   const where = projectId ? predict(data.nodes, { slug, requires, executor, kind: 'system' }) : null;
-  const caps = data.catalog?.capabilities ?? [];
+  const caps = catalogCapabilities(data.catalog);
+  const complete = taskComplete(title, brief, projectId);
   const submitRef = useRef(null);
   if (!submitRef.current) submitRef.current = createTaskSubmission((body) =>
     act(() => api('POST', '/admin/work', body), (o) => `Saved #${o.id}${body.approve ? ' and queued it' : ' as a draft'}.`));
   const busyRef = useRef(false);
   const submit = async () => {
-    if (busyRef.current || !title.trim() || !brief.trim() || !projectId) return;
+    if (busyRef.current || !complete) return;
     busyRef.current = true;
     const pending = submitRef.current({ title, brief, projectId, priority, requires, executor, approve });
     setBusy(true);
@@ -894,18 +1103,9 @@ export function TaskModal({ preset = {}, onClose }) {
       wide
       actions={
         <>
-          {data.access?.superAdmin && where ? <span className={`aw-predict aw-predict--${where.state}`}>
-            <Dot state={where.state} /> {where.text}
-          </span> : <span className="aw-muted">{!projectId ? 'Pick a project to see where it runs.' : approve ? 'The agent will be queued when you save.' : 'Draft only · no agent starts.'}</span>}
+          <WherePredicts where={where} projectId={projectId} approve={approve} superAdmin={data.access?.superAdmin} />
           <Button disabled={busy} onClick={onClose}>Cancel</Button>
-          <Button
-            kind="primary"
-            disabled={busy || !title.trim() || !brief.trim() || !projectId}
-            disabledReason={busy ? undefined : !title.trim() ? 'Add a title first.' : !brief.trim() ? 'Write the brief first.' : !projectId ? 'Pick a project first.' : undefined}
-            onClick={submit}
-          >
-            {busy ? 'Saving…' : approve ? 'Save and queue agent' : 'Save draft'}
-          </Button>
+          <SaveTaskButton busy={busy} complete={complete} reason={saveDisabledReason(busy, title, brief, projectId)} approve={approve} onSave={submit} />
         </>
       }
     >
@@ -959,6 +1159,351 @@ export function TaskModal({ preset = {}, onClose }) {
   );
 }
 
+/* ————— the project wizard ————— */
+
+/** The wizard's steps, by the kind of project being added. */
+const WIZARD_STEPS = {
+  existing: ['Source', 'Details', 'Clients', 'Review'],
+  new: ['Details', 'Clients', 'Review'],
+};
+
+/** The last path or repo segment: "…/acme/" → "acme"; a repo drops its ".git". */
+function sourceSegment(value, fromRepo) {
+  const base = String(value).trim().replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).pop() ?? '';
+  return fromRepo ? base.replace(/\.git$/, '') : base;
+}
+
+/** A detected folder or repo name, as a human would write the project's name. */
+const prettified = (segment) => segment.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+
+/** Two projects cannot share one repository: compare their URLs loosely. */
+const repoKey = (value) => String(value ?? '').trim().replace(/\.git$/, '').replace(/\/+$/, '').toLowerCase();
+
+/** The slug is the project's address, so it must be unique. */
+function slugTaken(projects, slug) {
+  return Boolean(slug) && projects.some((p) => p.slug === slug.toLowerCase());
+}
+
+/** One repo, one project. */
+function repoTaken(projects, repo) {
+  return Boolean(repo.trim()) && projects.some((p) => repoKey(p.repo) === repoKey(repo));
+}
+
+/** A super admin picks the slug; everyone else's slug follows the name. */
+function nameReady(name, slug, taken, superAdmin) {
+  if (!name.trim()) return false;
+  if (!superAdmin) return true;
+  return /^[a-z0-9][a-z0-9-]{0,62}$/.test(slug) && !taken;
+}
+
+/** A super admin files the brief in the project; a client states it up front. */
+const briefReady = (what, goal, superAdmin) => Boolean(superAdmin || (what.trim() && goal.trim()));
+
+/** An existing project needs a source: a folder, a repo, or a node's folder. */
+function sourceReady(code, localPath, repo, taken, existing) {
+  if (!existing) return true;
+  if (code === 'folder') return Boolean(localPath.trim());
+  if (code === 'repo') return Boolean(repo.trim()) && !taken;
+  return code === 'node';
+}
+
+/** Everything checked: the project can be created. */
+const projectReady = (name, brief, source, code, taken) => Boolean(name && brief && source && !(code === 'repo' && taken));
+
+/** Which step blocks Continue: the source, or the details. */
+function wizardStepReady({ step, existing, detailsStep, readyName, readyBrief, readySource }) {
+  if (step === 0 && existing) return readySource;
+  if (step === detailsStep) return Boolean(readyName && readyBrief);
+  return true;
+}
+
+/** The clients that match the search box. */
+function matchingClients(clients, query) {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return clients;
+  return clients.filter((c) => `${c.name ?? ''} ${c.email ?? ''}`.toLowerCase().includes(needle));
+}
+
+/** A client's display name: their name, or their email. */
+function clientLabel(clients, id) {
+  const c = clients.find((x) => x.id === id);
+  return c?.name || c?.email;
+}
+
+/** What the wizard submits, derived from the form's state. */
+function submissionInput({ name, slug, kind, code, repo, what, goal, localPath, owner }) {
+  return {
+    name,
+    slug,
+    kind,
+    code: code === 'node' ? 'folder' : code,
+    repo: code === 'repo' ? repo.trim() : undefined,
+    brief: { what: what.trim(), goal: goal.trim() },
+    localPath: code === 'folder' ? localPath.trim() : '',
+    ownerUserId: owner,
+  };
+}
+
+/** Attach the project to each client; a failed attach is reported, not fatal. */
+async function assignClients(api, clientIds, projectId, notify) {
+  for (const id of clientIds) {
+    await api('PUT', `/admin/clients/${id}/projects/${projectId}`).catch(() => notify?.('Project created, but assigning a client failed.', 'error'));
+  }
+}
+
+/** The host's directory picker, with its failure reported as a toast. */
+async function pickDirectory(host, notify) {
+  try {
+    const picked = await host.pickDirectory();
+    if (typeof picked === 'string' && picked) return picked;
+  } catch (error) {
+    notify?.(errorText(error), 'error');
+  }
+  return null;
+}
+
+/** What the wizard will do with the name and slug, in plain words. */
+function sourceNote(name, slug, code, canFolder) {
+  if (name.trim()) return `Will create “${name.trim()}”${slug ? ` (${slug})` : ''}.`;
+  if (code === 'node') return 'The name and slug are yours; the node folder follows the slug.';
+  if (canFolder) return 'The name and slug are taken from the folder or repository; you can change them next.';
+  return 'The name and slug are taken from the repository; you can change them next.';
+}
+
+/** The folder, the node note, or the repository input, per the chosen source. */
+function SourceField({ code, canFolder, localPath, setLocalPath, detect, repo, setRepo, repoTaken, host, notify }) {
+  if (code === 'node') {
+    return <p className="ui-note">A node with a folder named after this project's slug shares its origin; nothing is cloned. The node picks it up on its next sync.</p>;
+  }
+  if (code === 'folder' && canFolder) {
+    return (
+      <Field label="Folder" hint="An existing checkout on this computer. Nothing is cloned or created in it.">
+        <div className="aw-pick">
+          <input className="aw-mono" value={localPath} placeholder="/Users/you/Projects/acme" onChange={(e) => { setLocalPath(e.target.value); detect(e.target.value, false); }} />
+          {host?.canPickDirectory ? (
+            <Button onClick={async () => { const picked = await pickDirectory(host, notify); if (picked) { setLocalPath(picked); detect(picked, false); } }}>Choose folder…</Button>
+          ) : null}
+        </div>
+      </Field>
+    );
+  }
+  return (
+    <Field label="Repository URL" hint={repoTaken ? 'Another project already uses this repository. One repo, one project.' : 'Nodes clone this. A private repo needs a node whose git can reach it.'}>
+      <input className="aw-mono" value={repo} maxLength={300} aria-invalid={repoTaken || undefined} placeholder="https://github.com/owner/repo" onChange={(e) => { setRepo(e.target.value); detect(e.target.value, true); }} />
+    </Field>
+  );
+}
+
+/** Step 1 for an existing project: where its code already lives. */
+function SourceStep({ wizard }) {
+  const { canFolder, superAdmin, code, chooseCode, name, slug, localPath, setLocalPath, detect, repo, setRepo, repoTaken, host, notify, onNewWebsite } = wizard;
+  return (
+    <>
+      {canFolder || superAdmin ? (
+        <Field label="Where is it?">
+          <Segmented
+            value={code}
+            options={[
+              ...(canFolder ? [{ value: 'folder', label: 'Folder on this computer' }] : []),
+              { value: 'repo', label: 'Git repository' },
+              ...(superAdmin ? [{ value: 'node', label: 'Folder on a node' }] : []),
+            ]}
+            onChange={chooseCode}
+          />
+        </Field>
+      ) : null}
+      <SourceField code={code} canFolder={canFolder} localPath={localPath} setLocalPath={setLocalPath} detect={detect} repo={repo} setRepo={setRepo} repoTaken={repoTaken} host={host} notify={notify} />
+      <p className="ui-note">{sourceNote(name, slug, code, canFolder)}</p>
+      <Button kind="ghost" size="sm" onClick={onNewWebsite}>This is a new website instead →</Button>
+    </>
+  );
+}
+
+/** The slug is the project's address; a super admin can edit it. */
+function SlugField({ slug, onSlug, taken }) {
+  return (
+    <Field label="Slug" hint={taken ? 'Already used by another project. Slug is the project\'s address, so it must be unique.' : 'Lowercase and dashes.'}>
+      <input className="aw-mono" value={slug} maxLength={63} aria-invalid={taken || undefined} onChange={onSlug} />
+    </Field>
+  );
+}
+
+/** An optional local checkout folder for a new project; the host maps it, nothing is cloned. */
+function OptionalLocalCheckout({ host, notify, busy, localPath, setLocalPath }) {
+  if (!host?.projectConfigureLocal) return null;
+  return (
+    <Field label="Local checkout folder (optional)" hint="Map an existing checkout on this computer. This does not clone a repository.">
+      <div className="aw-pick">
+        <input disabled={busy} value={localPath} placeholder="/Users/you/Projects/acme" onChange={(e) => setLocalPath(e.target.value)} />
+        {host?.canPickDirectory ? (
+          <Button disabled={busy} onClick={async () => { const picked = await pickDirectory(host, notify); if (picked) setLocalPath(picked); }}>Choose folder…</Button>
+        ) : null}
+      </div>
+    </Field>
+  );
+}
+
+/** A new project's code source: create a repo, clone one, or a node's folder. */
+function NewProjectSource({ wizard }) {
+  const { code, setCode, repo, setRepo, repoTaken, superAdmin, host, notify, busy, localPath, setLocalPath } = wizard;
+  return (
+    <>
+      <Field label="Code" hint={code === 'create' ? 'A node makes a private repo from the site template (main + preview).' : code === 'repo' ? 'Nodes clone this. A private repo needs a node whose git can reach it.' : superAdmin ? 'A node with a folder named like the slug shares its origin.' : 'Create the project without linking a repository yet.'}>
+        <Segmented value={code} options={[{ value: 'create', label: 'Create a repo' }, { value: 'repo', label: 'Use a repo URL' }, { value: 'folder', label: superAdmin ? 'Folder on a node' : 'Not linked yet' }]} onChange={setCode} />
+      </Field>
+      {code === 'repo' ? <Field label="Repo URL" hint={repoTaken ? 'Another project already uses this repository.' : undefined}><input className="aw-mono" value={repo} maxLength={300} aria-invalid={repoTaken || undefined} placeholder="https://github.com/owner/repo" onChange={(e) => setRepo(e.target.value)} /></Field> : null}
+      <OptionalLocalCheckout host={host} notify={notify} busy={busy} localPath={localPath} setLocalPath={setLocalPath} />
+    </>
+  );
+}
+
+/** The existing project's source, restated on the details step. */
+function ExistingSourceNote({ code, localPath, repo }) {
+  return <p className="ui-note">Source: <span className="aw-mono">{code === 'folder' ? localPath || '—' : repo || '—'}</span></p>;
+}
+
+/** The name, the slug, and — for a new project — its code source. */
+function DetailsStep({ wizard, existing }) {
+  const { kind, chooseKind, name, onName, superAdmin, slug, onSlug, slugTaken, what, setWhat, goal, setGoal, code, localPath, repo } = wizard;
+  return (
+    <>
+      <Field label="What it is">
+        <Segmented value={kind} options={[{ value: 'existing', label: 'Existing code or system' }, { value: 'new', label: 'New website' }]} onChange={chooseKind} />
+      </Field>
+      <Field label="Name">
+        <input value={name} maxLength={80} placeholder="Acme storefront" onChange={onName} />
+      </Field>
+      {superAdmin ? <SlugField slug={slug} onSlug={onSlug} taken={slugTaken} /> : null}
+      {superAdmin ? null : (
+        <>
+          <Field label="What are you building?"><textarea value={what} maxLength={4000} onChange={(e) => setWhat(e.target.value)} /></Field>
+          <Field label="What should happen first?"><textarea value={goal} maxLength={4000} onChange={(e) => setGoal(e.target.value)} /></Field>
+        </>
+      )}
+      {existing ? <ExistingSourceNote code={code} localPath={localPath} repo={repo} /> : <NewProjectSource wizard={wizard} />}
+    </>
+  );
+}
+
+/** One client row: select them, or hand them the project's ownership. */
+function ClientRow({ client: c, checked, owner, onToggle, onMakeOwner }) {
+  return (
+    <label className="aw-assign__row" data-checked={checked || undefined}>
+      <input type="checkbox" checked={checked} onChange={() => onToggle((current) => (checked ? current.filter((id) => id !== c.id) : [...current, c.id]))} />
+      <span className="aw-assign__name">{c.name || c.email}</span>
+      {c.name ? <span className="aw-assign__slug">{c.email}</span> : null}
+      {checked && c.id === owner ? <span className="aw-assign__state">Owner</span> : null}
+      {checked && c.id !== owner ? <Button kind="ghost" size="sm" onClick={(e) => { e.preventDefault(); onMakeOwner(c.id); }}>Make owner</Button> : null}
+    </label>
+  );
+}
+
+/** Whose connections carry the project: the owner client's. */
+function OwnerNote({ clients, owner }) {
+  return <p className="ui-note">{clientLabel(clients, owner)} is the owner: their Cloudflare and GitHub connections carry this project's deploys and repo access.</p>;
+}
+
+/** Pick the project's clients, and which of them owns it. */
+function ClientsStep({ wizard }) {
+  const { clients, clientQuery, setClientQuery, clientIds, setClientIds, owner, setOwnerId } = wizard;
+  const shown = matchingClients(clients, clientQuery);
+  return (
+    <>
+      <Field label="Find a client">
+        <input value={clientQuery} placeholder="Search by name or email…" onChange={(e) => setClientQuery(e.target.value)} />
+      </Field>
+      <div className="aw-assign__list" role="group" aria-label="Clients">
+        {shown.length === 0 ? <p className="aw-muted">{clients.length ? `No client matches “${clientQuery}”.` : 'No clients yet. You can assign them from the client page later.'}</p> : shown.map((c) => (
+          <ClientRow key={c.id} client={c} checked={clientIds.includes(c.id)} owner={owner} onToggle={setClientIds} onMakeOwner={setOwnerId} />
+        ))}
+      </div>
+      <p className="aw-muted">{clientIds.length} of {clients.length} clients selected. You can change this later on either side.</p>
+      {clientIds.length ? <OwnerNote clients={clients} owner={owner} /> : <p className="ui-note">No clients selected — an internal project, with no owner and no client credentials.</p>}
+    </>
+  );
+}
+
+/** Which selected client owns the project: the chosen one, or the first in line. */
+function ownerOf(clientIds, ownerId) {
+  return clientIds.includes(ownerId) ? ownerId : clientIds[0] ?? null;
+}
+
+/** Everything the wizard will create, on one page. */
+function ReviewStep({ wizard, existing }) {
+  const { name, slug, code, localPath, repo, clientIds, clients, owner, superAdmin, what } = wizard;
+  return (
+    <dl className="ui-props">
+      <dt>Name</dt><dd>{name}</dd>
+      <dt>Slug</dt><dd className="aw-mono">{slug || '—'}</dd>
+      {existing ? (
+        <><dt>Source</dt><dd className="aw-mono">{code === 'folder' ? localPath : code === 'node' ? 'Folder on a node (named after the slug)' : repo}</dd></>
+      ) : (
+        <><dt>Code</dt><dd>{code === 'create' ? 'New repo from the site template' : code === 'repo' ? repo : 'Folder on a node'}</dd></>
+      )}
+      <dt>Clients</dt><dd>{clientIds.length ? clientIds.map((id) => clientLabel(clients, id)).join(', ') : 'None yet'}</dd>
+      <dt>Owner</dt><dd>{owner ? clientLabel(clients, owner) : 'None — internal project'}</dd>
+      {!superAdmin ? <><dt>Brief</dt><dd>{what}</dd></> : null}
+    </dl>
+  );
+}
+
+/** The step the wizard is on: source, details, clients, or review. */
+function WizardBody({ wizard, existing, step, detailsStep, clientsStep, reviewStep }) {
+  if (existing && step === 0) return <SourceStep wizard={wizard} />;
+  if (step === detailsStep) return <DetailsStep wizard={wizard} existing={existing} />;
+  if (step === clientsStep) return <ClientsStep wizard={wizard} />;
+  if (step === reviewStep) return <ReviewStep wizard={wizard} existing={existing} />;
+  return null;
+}
+
+/** The wizard's banners: a repo that needs attention, or a failed local setup. */
+function SetupCallouts({ receipt, setupError, created }) {
+  if (!receipt?.repoError && !setupError) return null;
+  return (
+    <>
+      {receipt?.repoError ? <p role="status" className="aw-callout">Project created; repository setup needs attention: {String(receipt.repoError)}</p> : null}
+      {setupError ? <p role="alert" className="aw-callout">{created ? 'Project created. Local setup failed; retry does not create another project. ' : ''}{setupError}</p> : null}
+    </>
+  );
+}
+
+/** The steps as a progress strip. */
+function WizardSteps({ steps, step }) {
+  if (steps.length <= 1) return null;
+  return (
+    <ol className="aw-wizard-steps" aria-label="Setup steps">
+      {steps.map((label, index) => (
+        <li key={label} data-current={index === step || undefined} data-done={index < step || undefined}>{label}</li>
+      ))}
+    </ol>
+  );
+}
+
+/** Back: out of the wizard on the first step, otherwise one step back. */
+function WizardBackButton({ busy, step, existing, created, onBack }) {
+  return (
+    <Button disabled={busy} onClick={onBack}>{step === 0 || !existing ? (created ? 'Open project' : 'Cancel') : 'Back'}</Button>
+  );
+}
+
+/** Continue, or Create project — disabled until its step is complete. */
+function WizardNextButton({ busy, step, last, created, stepReady, ready, readySource, onNext, onOpen }) {
+  if (created) return <Button kind="primary" disabled={busy} onClick={() => onOpen(created)}>Open project</Button>;
+  const disabled = busy || !stepReady || (step === last && !ready);
+  const reason = busy ? undefined : step === 0 && !readySource ? 'Choose a folder or repository first.' : 'Fill in the name and the required fields first.';
+  return (
+    <Button kind="primary" disabled={disabled} disabledReason={reason} onClick={onNext}>
+      {busy ? 'Saving…' : step < last ? 'Continue' : 'Create project'}
+    </Button>
+  );
+}
+
+/** The wizard's title, by the kind of project being added. */
+const wizardTitle = (existing) => (existing ? 'Add an existing project' : 'New project');
+
+/** The wizard's subtitle: where you are in an existing project's steps. */
+const wizardSubtitle = (existing, step, steps) => (existing ? `Step ${step + 1} of ${steps.length} · ${steps[step]}` : 'Create the project, then choose where to develop it.');
+
 export function ProjectModal({ onClose, initialClients = [] }) {
   const { api, act, host, open, data, notify } = useAdminCtx();
   const [step, setStep] = useState(0);
@@ -967,6 +1512,7 @@ export function ProjectModal({ onClose, initialClients = [] }) {
   const [edited, setEdited] = useState(false);
   const [kind, setKind] = useState('existing');
   const canFolder = Boolean(host?.projectConfigureLocal);
+  const superAdmin = Boolean(data.access?.superAdmin);
   const [code, setCode] = useState(canFolder ? 'folder' : 'repo');
   const [repo, setRepo] = useState('');
   const [what, setWhat] = useState('');
@@ -979,7 +1525,7 @@ export function ProjectModal({ onClose, initialClients = [] }) {
   const [ownerId, setOwnerId] = useState(null);
   // Radio semantics: the owner is one of the selected clients — the first by
   // default; unchecking the owner hands it to the next one in line.
-  const owner = clientIds.includes(ownerId) ? ownerId : clientIds[0] ?? null;
+  const owner = ownerOf(clientIds, ownerId);
   const [clientQuery, setClientQuery] = useState('');
   const submission = useRef(null);
   const busyRef = useRef(false);
@@ -992,193 +1538,97 @@ export function ProjectModal({ onClose, initialClients = [] }) {
       return result.project ?? result;
     }),
     (project, input) => input.localPath ? host.projectConfigureLocal({ projectId: project.id, path: input.localPath }) : Promise.resolve(),
-    { requireSlug: Boolean(data.access?.superAdmin) },
+    { requireSlug: superAdmin },
   );
   const created = submission.current.project;
   const existing = kind === 'existing';
-  const steps = existing ? ['Source', 'Details', 'Clients', 'Review'] : ['Details', 'Clients', 'Review'];
+  const steps = WIZARD_STEPS[kind] ?? WIZARD_STEPS.existing;
   const last = steps.length - 1;
-  const detailsStep = existing ? 1 : 0;
-  const clientsStep = existing ? 2 : 1;
-  const reviewStep = existing ? 3 : 2;
-  const slugTaken = Boolean(slug) && data.projects.some((p) => p.slug === slug.toLowerCase());
-  const repoKey = (value) => String(value ?? '').trim().replace(/\.git$/, '').replace(/\/+$/, '').toLowerCase();
-  const repoTaken = Boolean(repo.trim()) && data.projects.some((p) => repoKey(p.repo) === repoKey(repo));
-  const readyName = name.trim() && (!data.access?.superAdmin || (/^[a-z0-9][a-z0-9-]{0,62}$/.test(slug) && !slugTaken));
-  const readyBrief = data.access?.superAdmin || (what.trim() && goal.trim());
-  const readySource = !existing || (code === 'folder' ? Boolean(localPath.trim()) : code === 'repo' ? Boolean(repo.trim()) && !repoTaken : code === 'node');
-  const ready = readyName && readyBrief && readySource && !(code === 'repo' && repoTaken);
-  const stepReady = step === 0 && existing ? readySource : step === detailsStep ? readyName && readyBrief : true;
+  const detailsStep = steps.indexOf('Details');
+  const clientsStep = steps.indexOf('Clients');
+  const reviewStep = steps.indexOf('Review');
+  const taken = { slug: slugTaken(data.projects, slug), repo: repoTaken(data.projects, repo) };
+  const readyName = nameReady(name, slug, taken.slug, superAdmin);
+  const readyBrief = briefReady(what, goal, superAdmin);
+  const readySource = sourceReady(code, localPath, repo, taken.repo, existing);
+  const ready = projectReady(readyName, readyBrief, readySource, code, taken.repo);
+  const stepReady = wizardStepReady({ step, existing, detailsStep, readyName, readyBrief, readySource });
   const go = (project) => { onClose(); open(`p:${project.id}`); };
   const detect = (value, fromRepo) => {
-    const base = String(value).trim().replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).pop() ?? '';
-    const cleaned = fromRepo ? base.replace(/\.git$/, '') : base;
+    const cleaned = sourceSegment(value, fromRepo);
     if (!cleaned) return;
-    if (!name.trim()) setName(cleaned.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()));
+    if (!name.trim()) setName(prettified(cleaned));
     if (!edited && !slug.trim()) setSlug(slugify(cleaned));
   };
   const submit = async () => {
     if (busyRef.current || !ready) return;
     busyRef.current = true; setBusy(true); setSetupError(null);
     try {
-      const project = await submission.current({ name, slug, kind, code: code === 'node' ? 'folder' : code, repo: code === 'repo' ? repo.trim() : undefined, brief: { what: what.trim(), goal: goal.trim() }, localPath: code === 'folder' ? localPath.trim() : '', ownerUserId: owner });
+      const project = await submission.current(submissionInput({ name, slug, kind, code, repo, what, goal, localPath, owner }));
       if (!project) return;
-      for (const id of clientIds) {
-        await api('PUT', `/admin/clients/${id}/projects/${project.id}`).catch(() => notify?.('Project created, but assigning a client failed.', 'error'));
-      }
+      await assignClients(api, clientIds, project.id, notify);
       go(project);
     } catch (error) { setSetupError(errorText(error)); }
     finally { busyRef.current = false; setBusy(false); }
   };
   const next = () => { if (step < last) setStep(step + 1); else void submit(); };
   const back = () => (step === 0 || !existing ? onClose() : setStep(step - 1));
-  const clients = data.clients ?? [];
-  const shownClients = clients.filter((c) => !clientQuery.trim() || `${c.name ?? ''} ${c.email ?? ''}`.toLowerCase().includes(clientQuery.trim().toLowerCase()));
+  const chooseKind = (value) => { setKind(value); setCode(value === 'new' ? 'create' : canFolder ? 'folder' : 'repo'); setStep(0); };
+  const onName = (e) => { setName(e.target.value); if (!edited) setSlug(slugify(e.target.value)); };
+  const onSlug = (e) => { setEdited(true); setSlug(e.target.value.toLowerCase()); };
+  const onNewWebsite = () => { setKind('new'); setCode('create'); setStep(0); };
+  const wizard = {
+    superAdmin, canFolder, host, notify, detect, busy,
+    kind, chooseKind, name, onName, slug, onSlug, slugTaken: taken.slug,
+    what, setWhat, goal, setGoal,
+    code, setCode, chooseCode: (value) => { setCode(value); setStep(0); },
+    repo, setRepo, repoTaken: taken.repo,
+    localPath, setLocalPath,
+    clients: data.clients ?? [], clientQuery, setClientQuery, clientIds, setClientIds, owner, setOwnerId,
+    onNewWebsite,
+  };
   return (
     <Modal kind="create"
-      title={existing ? 'Add an existing project' : 'New project'}
-      subtitle={existing ? `Step ${step + 1} of ${steps.length} · ${steps[step]}` : 'Create the project, then choose where to develop it.'}
+      title={wizardTitle(existing)}
+      subtitle={wizardSubtitle(existing, step, steps)}
       onClose={() => !busyRef.current && onClose()}
       actions={
         <>
-          <Button disabled={busy} onClick={back}>{step === 0 || !existing ? (created ? 'Open project' : 'Cancel') : 'Back'}</Button>
-          {!created ? (
-            <Button kind="primary" disabled={busy || !stepReady || (step === last && !ready)} disabledReason={busy ? undefined : step === 0 && !readySource ? 'Choose a folder or repository first.' : 'Fill in the name and the required fields first.'} onClick={next}>
-              {busy ? 'Saving…' : step < last ? 'Continue' : 'Create project'}
-            </Button>
-          ) : (
-            <Button kind="primary" disabled={busy} onClick={() => created && go(created)}>Open project</Button>
-          )}
+          <WizardBackButton busy={busy} step={step} existing={existing} created={created} onBack={back} />
+          <WizardNextButton busy={busy} step={step} last={last} created={created} stepReady={stepReady} ready={ready} readySource={readySource} onNext={next} onOpen={go} />
         </>
       }
     >
-      {receipt?.repoError ? <p role="status" className="aw-callout">Project created; repository setup needs attention: {String(receipt.repoError)}</p> : null}
-      {setupError ? <p role="alert" className="aw-callout">{created ? 'Project created. Local setup failed; retry does not create another project. ' : ''}{setupError}</p> : null}
-      {steps.length > 1 ? (
-        <ol className="aw-wizard-steps" aria-label="Setup steps">
-          {steps.map((label, index) => (
-            <li key={label} data-current={index === step || undefined} data-done={index < step || undefined}>{label}</li>
-          ))}
-        </ol>
-      ) : null}
+      <SetupCallouts receipt={receipt} setupError={setupError} created={created} />
+      <WizardSteps steps={steps} step={step} />
       <fieldset disabled={busy || Boolean(created)} className="aw-formset">
-        {existing && step === 0 ? (
-          <>
-            {(canFolder || data.access?.superAdmin) ? (
-              <Field label="Where is it?">
-                <Segmented value={code} options={[...(canFolder ? [{ value: 'folder', label: 'Folder on this computer' }] : []), { value: 'repo', label: 'Git repository' }, ...(data.access?.superAdmin ? [{ value: 'node', label: 'Folder on a node' }] : [])]} onChange={(value) => { setCode(value); setStep(0); }} />
-              </Field>
-            ) : null}
-            {code === 'node' ? (
-              <p className="ui-note">A node with a folder named after this project's slug shares its origin; nothing is cloned. The node picks it up on its next sync.</p>
-            ) : code === 'folder' && canFolder ? (
-              <Field label="Folder" hint="An existing checkout on this computer. Nothing is cloned or created in it.">
-                <div className="aw-pick">
-                  <input className="aw-mono" value={localPath} placeholder="/Users/you/Projects/acme" onChange={(e) => { setLocalPath(e.target.value); detect(e.target.value, false); }} />
-                  {host?.canPickDirectory ? (
-                    <Button onClick={async () => {
-                      try {
-                        const picked = await host.pickDirectory();
-                        if (typeof picked === 'string' && picked) { setLocalPath(picked); detect(picked, false); }
-                      } catch (error) { notify?.(errorText(error), 'error'); }
-                    }}>Choose folder…</Button>
-                  ) : null}
-                </div>
-              </Field>
-            ) : (
-              <Field label="Repository URL" hint={repoTaken ? 'Another project already uses this repository. One repo, one project.' : 'Nodes clone this. A private repo needs a node whose git can reach it.'}>
-                <input className="aw-mono" value={repo} maxLength={300} aria-invalid={repoTaken || undefined} placeholder="https://github.com/owner/repo" onChange={(e) => { setRepo(e.target.value); detect(e.target.value, true); }} />
-              </Field>
-            )}
-            <p className="ui-note">{name.trim() ? `Will create “${name.trim()}”${slug ? ` (${slug})` : ''}.` : code === 'node' ? 'The name and slug are yours; the node folder follows the slug.' : canFolder ? 'The name and slug are taken from the folder or repository; you can change them next.' : 'The name and slug are taken from the repository; you can change them next.'}</p>
-            <Button kind="ghost" size="sm" onClick={() => { setKind('new'); setCode('create'); setStep(0); }}>This is a new website instead →</Button>
-          </>
-        ) : null}
-
-        {step === detailsStep ? (
-          <>
-            <Field label="What it is">
-              <Segmented value={kind} options={[{ value: 'existing', label: 'Existing code or system' }, { value: 'new', label: 'New website' }]} onChange={(value) => { setKind(value); setCode(value === 'new' ? 'create' : canFolder ? 'folder' : 'repo'); setStep(0); }} />
-            </Field>
-            <Field label="Name">
-              <input value={name} maxLength={80} placeholder="Acme storefront" onChange={(e) => { setName(e.target.value); if (!edited) setSlug(slugify(e.target.value)); }} />
-            </Field>
-            {data.access?.superAdmin ? <Field label="Slug" hint={slugTaken ? 'Already used by another project. Slug is the project\'s address, so it must be unique.' : 'Lowercase and dashes.'}>
-              <input className="aw-mono" value={slug} maxLength={63} aria-invalid={slugTaken || undefined} onChange={(e) => { setEdited(true); setSlug(e.target.value.toLowerCase()); }} />
-            </Field> : null}
-            {!data.access?.superAdmin ? <>
-              <Field label="What are you building?"><textarea value={what} maxLength={4000} onChange={(e) => setWhat(e.target.value)} /></Field>
-              <Field label="What should happen first?"><textarea value={goal} maxLength={4000} onChange={(e) => setGoal(e.target.value)} /></Field>
-            </> : null}
-            {!existing ? (
-              <>
-                <Field label="Code" hint={code === 'create' ? 'A node makes a private repo from the site template (main + preview).' : code === 'repo' ? 'Nodes clone this. A private repo needs a node whose git can reach it.' : data.access?.superAdmin ? 'A node with a folder named like the slug shares its origin.' : 'Create the project without linking a repository yet.'}>
-                  <Segmented value={code} options={[{ value: 'create', label: 'Create a repo' }, { value: 'repo', label: 'Use a repo URL' }, { value: 'folder', label: data.access?.superAdmin ? 'Folder on a node' : 'Not linked yet' }]} onChange={setCode} />
-                </Field>
-                {code === 'repo' ? <Field label="Repo URL" hint={repoTaken ? 'Another project already uses this repository.' : undefined}><input className="aw-mono" value={repo} maxLength={300} aria-invalid={repoTaken || undefined} placeholder="https://github.com/owner/repo" onChange={(e) => setRepo(e.target.value)} /></Field> : null}
-                {host?.projectConfigureLocal ? <Field label="Local checkout folder (optional)" hint="Map an existing checkout on this computer. This does not clone a repository.">
-                  <div className="aw-pick">
-                    <input disabled={busy} value={localPath} placeholder="/Users/you/Projects/acme" onChange={(e) => setLocalPath(e.target.value)} />
-                    {host?.canPickDirectory ? (
-                      <Button disabled={busy} onClick={async () => {
-                        try {
-                          const picked = await host.pickDirectory();
-                          if (typeof picked === 'string' && picked) setLocalPath(picked);
-                        } catch (error) { notify?.(errorText(error), 'error'); }
-                      }}>Choose folder…</Button>
-                    ) : null}
-                  </div>
-                </Field> : null}
-              </>
-            ) : (
-              <p className="ui-note">Source: <span className="aw-mono">{code === 'folder' ? localPath || '—' : repo || '—'}</span></p>
-            )}
-          </>
-        ) : null}
-
-        {step === clientsStep ? (
-          <>
-            <Field label="Find a client">
-              <input value={clientQuery} placeholder="Search by name or email…" onChange={(e) => setClientQuery(e.target.value)} />
-            </Field>
-            <div className="aw-assign__list" role="group" aria-label="Clients">
-              {shownClients.length === 0 ? <p className="aw-muted">{clients.length ? `No client matches “${clientQuery}”.` : 'No clients yet. You can assign them from the client page later.'}</p> : shownClients.map((c) => {
-                const checked = clientIds.includes(c.id);
-                return (
-                  <label key={c.id} className="aw-assign__row" data-checked={checked || undefined}>
-                    <input type="checkbox" checked={checked} onChange={() => setClientIds((current) => checked ? current.filter((id) => id !== c.id) : [...current, c.id])} />
-                    <span className="aw-assign__name">{c.name || c.email}</span>
-                    {c.name ? <span className="aw-assign__slug">{c.email}</span> : null}
-                    {checked && c.id === owner ? <span className="aw-assign__state">Owner</span> : null}
-                    {checked && c.id !== owner ? <Button kind="ghost" size="sm" onClick={(e) => { e.preventDefault(); setOwnerId(c.id); }}>Make owner</Button> : null}
-                  </label>
-                );
-              })}
-            </div>
-            <p className="aw-muted">{clientIds.length} of {clients.length} clients selected. You can change this later on either side.</p>
-            {clientIds.length ? (
-              <p className="ui-note">{clients.find((c) => c.id === owner)?.name || clients.find((c) => c.id === owner)?.email} is the owner: their Cloudflare and GitHub connections carry this project's deploys and repo access.</p>
-            ) : (
-              <p className="ui-note">No clients selected — an internal project, with no owner and no client credentials.</p>
-            )}
-          </>
-        ) : null}
-
-        {step === reviewStep ? (
-          <dl className="ui-props">
-            <dt>Name</dt><dd>{name}</dd>
-            <dt>Slug</dt><dd className="aw-mono">{slug || '—'}</dd>
-            {existing ? <><dt>Source</dt><dd className="aw-mono">{code === 'folder' ? localPath : code === 'node' ? 'Folder on a node (named after the slug)' : repo}</dd></> : <><dt>Code</dt><dd>{code === 'create' ? 'New repo from the site template' : code === 'repo' ? repo : 'Folder on a node'}</dd></>}
-            <dt>Clients</dt><dd>{clientIds.length ? clientIds.map((id) => clients.find((c) => c.id === id)?.name || clients.find((c) => c.id === id)?.email).join(', ') : 'None yet'}</dd>
-            <dt>Owner</dt><dd>{owner ? clients.find((c) => c.id === owner)?.name || clients.find((c) => c.id === owner)?.email : 'None — internal project'}</dd>
-            {!data.access?.superAdmin ? <><dt>Brief</dt><dd>{what}</dd></> : null}
-          </dl>
-        ) : null}
+        <WizardBody wizard={wizard} existing={existing} step={step} detailsStep={detailsStep} clientsStep={clientsStep} reviewStep={reviewStep} />
       </fieldset>
     </Modal>
   );
 }
 
+
+/** What the standalone page shows: a project, a ticket, an allowed view, or a denial. */
+function DestinationView({ destination, access }) {
+  if (destination.startsWith('p:')) return <ProjectView key={destination} id={destination.slice(2)} />;
+  if (destination.startsWith('t:')) return <TicketView key={destination} id={Number(destination.slice(2))} active />;
+  if (workbenchAllowed(destination, access)) return <View name={destination} />;
+  return <p className="aw-empty">This destination requires administrator access.</p>;
+}
+
+/** The modal to open, unless it is a project the user may not create. */
+const allowedModal = (modal, access) => (modal?.kind === 'project' && !access?.canUseWorkbench ? null : modal);
+
+/** The standalone page's modals and its confirmation. */
+function ProjectLayers({ modal, access, question, onCloseModal, onCloseQuestion }) {
+  return (
+    <>
+      <ShellModal modal={allowedModal(modal, access)} onClose={onCloseModal} />
+      {question ? <Confirm ask={question} onClose={onCloseQuestion} /> : null}
+    </>
+  );
+}
 
 /** The project cockpit outside the workbench, with real navigation and dialogs. */
 export function ProjectPage({ api, id, host = null, files = null }) {
@@ -1200,12 +1650,9 @@ export function ProjectPage({ api, id, host = null, files = null }) {
   return <div className={cx('aw', host && 'aw--dsh', 'aw--scroll')}>
     <InjectedStyles id="aw-app-styles" css={STYLES} />
     <AdminContext.Provider value={value}>
-      {destination.startsWith('p:') ? <ProjectView key={destination} id={destination.slice(2)} /> : destination.startsWith('t:') ? <TicketView key={destination} id={Number(destination.slice(2))} active /> : workbenchAllowed(destination, data.access) ? <View name={destination} /> : <p className="aw-empty">This destination requires administrator access.</p>}
+      <DestinationView destination={destination} access={data.access} />
       <Toast toast={toast} onDismiss={dismissToast} />
-      {modal?.kind === 'task' ? <TaskModal preset={modal} onClose={() => setModal(null)} /> : null}
-      {modal?.kind === 'project' && data.access?.canUseWorkbench ? <ProjectModal onClose={() => setModal(null)} initialClients={modal?.clientIds ?? []} /> : null}
-      {modal?.kind === 'custom' ? modal.render(() => setModal(null)) : null}
-      {question ? <Confirm ask={question} onClose={() => setQuestion(null)} /> : null}
+      <ProjectLayers modal={modal} access={data.access} question={question} onCloseModal={() => setModal(null)} onCloseQuestion={() => setQuestion(null)} />
     </AdminContext.Provider>
   </div>;
 }

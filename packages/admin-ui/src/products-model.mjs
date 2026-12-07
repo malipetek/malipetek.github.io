@@ -34,6 +34,28 @@ export const productName = (product) => cleanName(product?.name) ?? 'Unnamed pro
 /** A target the move action may legally use: a named product, never a default product. */
 export const isNamedProduct = (product) => Boolean(product && product.isDefault === false && cleanName(product.name));
 
+const tenantIdOf = (project, ownerId) => idString(first(project?.tenantId, project?.tenant_id, `ten_${ownerId}`));
+
+const ownerEmailOf = (project, people, ownerId) =>
+  first(project?.ownerEmail, project?.owner_email, people.find((client) => idString(client?.id) === ownerId)?.email, '');
+
+/** One row per owner's personal tenant, from the project that names it. */
+function governingRow(project, people) {
+  const ownerId = projectOwnerId(project);
+  if (!ownerId) return null;
+  const tenantId = tenantIdOf(project, ownerId);
+  if (!tenantId) return null;
+  return {
+    tenantId,
+    ownerId,
+    label: projectOwnerLabel(project, people),
+    email: ownerEmailOf(project, people, ownerId),
+    projectName: project?.name ?? project?.slug ?? '',
+  };
+}
+
+const byLabelThenProject = (a, b) => a.label.localeCompare(b.label) || a.projectName.localeCompare(b.projectName);
+
 /**
  * The tenants an admin can meaningfully pick in step 1: the personal tenant
  * behind each project owner. The Worker names that tenant `ten_<user id>`
@@ -45,20 +67,12 @@ export function governingTenantChoices(projects = [], clients = []) {
   const seen = new Set();
   const rows = [];
   for (const project of projects ?? []) {
-    const ownerId = projectOwnerId(project);
-    if (!ownerId) continue;
-    const tenantId = idString(first(project?.tenantId, project?.tenant_id, `ten_${ownerId}`));
-    if (!tenantId || seen.has(tenantId)) continue;
-    seen.add(tenantId);
-    rows.push({
-      tenantId,
-      ownerId,
-      label: projectOwnerLabel(project, people),
-      email: first(project?.ownerEmail, project?.owner_email, people.find((client) => idString(client?.id) === ownerId)?.email, ''),
-      projectName: project?.name ?? project?.slug ?? '',
-    });
+    const row = governingRow(project, people);
+    if (!row || seen.has(row.tenantId)) continue;
+    seen.add(row.tenantId);
+    rows.push(row);
   }
-  return rows.sort((a, b) => a.label.localeCompare(b.label) || a.projectName.localeCompare(b.projectName));
+  return rows.sort(byLabelThenProject);
 }
 
 /** The governing tenant as a person when the directory knows them, else the stored reference. */

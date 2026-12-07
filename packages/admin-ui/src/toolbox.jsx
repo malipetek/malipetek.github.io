@@ -153,6 +153,106 @@ function AddMcpModal({ busy, onClose, onSubmit }) {
   );
 }
 
+/** The panel's bar: what these are, and the one write that is inline. */
+function ToolboxHead({ busy, ready, onAdd }) {
+  return (
+    <div className="aw-toolbox__head">
+      <p className="aw-muted">Fleet agents on this machine use these.</p>
+      <span className="aw-toolbar__fill" />
+      <Button size="sm" kind="primary" disabled={busy || !ready} onClick={onAdd}>
+        Add MCP server
+      </Button>
+    </div>
+  );
+}
+
+function ToolboxError({ error, onRetry }) {
+  if (!error) return null;
+  return (
+    <div className="aw-inline">
+      <p className="aw-warn" role="alert">Could not read the toolbox: {error}</p>
+      <Button size="sm" onClick={onRetry}>Retry</Button>
+    </div>
+  );
+}
+
+/** Config files the host could not read; the rest of the list still shows. */
+function ToolboxWarnings({ warnings }) {
+  if (!warnings?.length) return null;
+  return (
+    <ul className="aw-toolbox__warnings">
+      {warnings.map((warning) => (
+        <li key={warning} className="aw-warn">
+          {warning}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ClaudeSection({ data, busy, onToggle, onRemove }) {
+  return (
+    <section className="aw-toolbox__section">
+      <h4>Claude Code</h4>
+      <ServerList servers={data.claude?.mcp ?? []} target="claude" busy={busy} onToggle={onToggle} onRemove={onRemove} />
+      <h5 className="aw-toolbox__subhead">Skills</h5>
+      <SkillList skills={data.claude?.skills ?? []} />
+    </section>
+  );
+}
+
+function OpencodeSection({ data, busy, onToggle, onRemove }) {
+  const configPath = data.opencode?.configPath;
+  return (
+    <section className="aw-toolbox__section">
+      <h4>OpenCode</h4>
+      {configPath ? (
+        <p className="aw-toolbox__meta aw-mono" title={configPath}>
+          {configPath}
+        </p>
+      ) : (
+        <p className="aw-muted">No config file yet; adding a server creates one.</p>
+      )}
+      <ServerList servers={data.opencode?.mcp ?? []} target="opencode" busy={busy} onToggle={onToggle} onRemove={onRemove} />
+    </section>
+  );
+}
+
+function HarnessSection({ data }) {
+  const plugins = data.harness?.plugins ?? [];
+  if (!plugins.length) {
+    return (
+      <section className="aw-toolbox__section">
+        <h4>Harness</h4>
+        <p className="aw-muted">No plugins in ~/.dsh/plugins.</p>
+      </section>
+    );
+  }
+  return (
+    <section className="aw-toolbox__section">
+      <h4>Harness</h4>
+      <ul className="aw-toolbox__plugins">
+        {plugins.map((plugin) => (
+          <li key={plugin.path} className="aw-toolbox__plugin" title={plugin.path}>
+            <strong>{plugin.name}</strong>
+            <Tag tone="dash">{plugin.linked ? 'symlink' : 'directory'}</Tag>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function ToolboxSections({ data, busy, onToggle, onRemove }) {
+  return (
+    <>
+      <ClaudeSection data={data} busy={busy} onToggle={onToggle} onRemove={onRemove} />
+      <OpencodeSection data={data} busy={busy} onToggle={onToggle} onRemove={onRemove} />
+      <HarnessSection data={data} />
+    </>
+  );
+}
+
 /**
  * Settings panel for the desktop app’s local machine.
  */
@@ -209,63 +309,11 @@ export function ToolboxPanel() {
 
   return (
     <div className="aw-toolbox">
-      <div className="aw-toolbox__head">
-        <p className="aw-muted">Fleet agents on this machine use these.</p>
-        <span className="aw-toolbar__fill" />
-        <Button size="sm" kind="primary" disabled={busy || !data} onClick={() => setAdding(true)}>
-          Add MCP server
-        </Button>
-      </div>
-      {error ? <div className="aw-inline">
-        <p className="aw-warn" role="alert">Could not read the toolbox: {error}</p>
-        <Button size="sm" onClick={() => void load()}>Retry</Button>
-      </div> : null}
+      <ToolboxHead busy={busy} ready={Boolean(data)} onAdd={() => setAdding(true)} />
+      <ToolboxError error={error} onRetry={() => void load()} />
       {!data && !error ? <p className="aw-muted">Reading…</p> : null}
-      {data?.warnings?.length ? (
-        <ul className="aw-toolbox__warnings">
-          {data.warnings.map((warning) => (
-            <li key={warning} className="aw-warn">
-              {warning}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {data ? (
-        <>
-          <section className="aw-toolbox__section">
-            <h4>Claude Code</h4>
-            <ServerList servers={data.claude?.mcp ?? []} target="claude" busy={busy} onToggle={toggle} onRemove={remove} />
-            <h5 className="aw-toolbox__subhead">Skills</h5>
-            <SkillList skills={data.claude?.skills ?? []} />
-          </section>
-          <section className="aw-toolbox__section">
-            <h4>OpenCode</h4>
-            {data.opencode?.configPath ? (
-              <p className="aw-toolbox__meta aw-mono" title={data.opencode.configPath}>
-                {data.opencode.configPath}
-              </p>
-            ) : (
-              <p className="aw-muted">No config file yet; adding a server creates one.</p>
-            )}
-            <ServerList servers={data.opencode?.mcp ?? []} target="opencode" busy={busy} onToggle={toggle} onRemove={remove} />
-          </section>
-          <section className="aw-toolbox__section">
-            <h4>Harness</h4>
-            {data.harness?.plugins?.length ? (
-              <ul className="aw-toolbox__plugins">
-                {data.harness.plugins.map((plugin) => (
-                  <li key={plugin.path} className="aw-toolbox__plugin" title={plugin.path}>
-                    <strong>{plugin.name}</strong>
-                    <Tag tone="dash">{plugin.linked ? 'symlink' : 'directory'}</Tag>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="aw-muted">No plugins in ~/.dsh/plugins.</p>
-            )}
-          </section>
-        </>
-      ) : null}
+      <ToolboxWarnings warnings={data?.warnings} />
+      {data ? <ToolboxSections data={data} busy={busy} onToggle={toggle} onRemove={remove} /> : null}
       {adding ? (
         <AddMcpModal
           busy={busy}

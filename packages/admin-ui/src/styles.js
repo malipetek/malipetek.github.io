@@ -175,9 +175,13 @@ export const STYLES = `
 .aw-tree__leafrow:hover { background: var(--aw-hover); }
 .aw-tree__leafrow.is-active { background: var(--aw-selected); }
 .aw-tree__leaf { padding: 0; color: var(--aw-ink-2); }
+/* Columns: a project row puts its 14px folder icon at 30px and its name at 52px.
+ * A ticket centres its 7px mark in the icon column and starts its title in the name column;
+ * empty-state notes start in the name column too. */
+.aw-tree__leaf > .aw-mark { margin-inline: 3.5px; }
 .aw-tree__leafrow:hover .aw-tree__leaf, .aw-tree__leafrow.is-active .aw-tree__leaf { color: var(--aw-ink); }
 .aw-tree__id { flex: none; color: var(--aw-ink-3); font-size: var(--aw-type-xs); font-variant-numeric: tabular-nums; }
-.aw-tree__none { height: var(--aw-row-h-tight); display: flex; align-items: center; padding-left: 30px; color: var(--aw-ink-3); font-size: var(--aw-type-sm); }
+.aw-tree__none { height: var(--aw-row-h-tight); display: flex; align-items: center; padding-left: 52px; color: var(--aw-ink-3); font-size: var(--aw-type-sm); }
 .aw-count { margin-left: auto; padding-left: var(--aw-space-2); color: var(--aw-ink-3); font-size: var(--aw-type-xs); font-weight: 500; font-variant-numeric: tabular-nums; }
 /* One status marker for the explorer: monochrome; filled = needs you, ring = open. */
 .aw-mark { flex: none; width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--aw-ink-3); }
@@ -577,7 +581,8 @@ button.aw-file:hover { background: var(--aw-hover); }
 .aw-modal__head p { margin: 4px 0 0; color: var(--aw-ink-2); font-size: var(--aw-type-sm); }
 .aw-modal__body { padding: var(--aw-space-2) var(--aw-space-4) var(--aw-space-3); overflow-y: auto; }
 .aw-modal__foot { display: flex; align-items: center; justify-content: flex-end; gap: var(--aw-space-2); padding: var(--aw-space-3) var(--aw-space-4); border-top: 1px solid var(--aw-hairline); flex-wrap: wrap; }
-.aw-modal__foot .aw-predict { margin: 0 auto 0 0; }
+/* The hint fills the left of the footer; on a narrow modal it takes its own line and the buttons stay together below it. */
+.aw-modal__foot > :is(.aw-predict, .aw-muted) { margin: 0 auto 0 0; flex: 1 1 300px; min-width: 0; }
 .aw-palette { width: min(620px, 100%); background: var(--aw-surface-raised); border-radius: 10px; box-shadow: var(--aw-shadow-float); overflow: hidden; animation: aw-rise var(--aw-dur) var(--aw-ease); }
 .aw-palette input { width: 100%; background: none; }
 .aw-palette input:not(#aw-override) { border: 0; border-bottom: 1px solid var(--aw-hairline); border-radius: 0; padding: 14px 16px; font-size: var(--aw-type-lg); outline: none; }
@@ -1792,10 +1797,10 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
 }
 
 /* Stacked DataTable rows (container ≤720px, e.g. beside an open Inspector): a fit column must not keep its 1% width,
-   and the cells after the title read as one wrapping line of facts. */
+   and the cells after the title read as one wrapping line of facts, centred on one line so row buttons line up with the facts. */
 @container (max-width: 720px) {
   :is(.aw-fleet, .aw-clients, .aw-client, .aw-factory) .ui-table td[data-fit] { width: auto; }
-  :is(.aw-fleet, .aw-clients, .aw-client, .aw-factory) .ui-table td + td { display: inline-block; max-width: 100%; margin: var(--ui-sp-1) var(--ui-sp-3) 0 0; vertical-align: top; }
+  :is(.aw-fleet, .aw-clients, .aw-client, .aw-factory) .ui-table td + td { display: inline-block; max-width: 100%; margin: var(--ui-sp-1) var(--ui-sp-3) 0 0; vertical-align: middle; }
   .aw-factory .ui-table td[data-label='Reset'] { display: block; margin: var(--ui-sp-2) 0 0; text-align: right; }
   .aw-factory .ui-table td[data-label='Reset']::before { content: none; }
 }

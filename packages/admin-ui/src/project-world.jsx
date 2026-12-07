@@ -189,25 +189,17 @@ function HostingObject({ station }) {
   );
 }
 
+const PREVIEW_ROOF = { active: 'accent', ok: 'ok', warn: 'warn', bad: 'bad' };
+const PREVIEW_DOOR = { ok: 'aw-world__face-ok', active: 'aw-world__face-accent-top', warn: 'aw-world__face-warn' };
+const CLOCHE_GLASS = { active: 'aw-world__cloche-glass aw-world__cloche-glass--active', warn: 'aw-world__cloche-glass aw-world__cloche-glass--warn' };
+const WINDOW_STATE = { ok: 'aw-world__window aw-world__window--ok', active: 'aw-world__window aw-world__window--lit' };
+const windowCls = (state) => WINDOW_STATE[state] ?? 'aw-world__window';
+
 /** Glass-cloche mini shop representing Preview & publish. */
 function PreviewObject({ station }) {
   const { x, y, state, meta } = station;
-  const roofTone =
-    state === 'active'
-      ? 'accent'
-      : state === 'ok'
-        ? 'ok'
-        : state === 'warn'
-          ? 'warn'
-          : state === 'bad'
-            ? 'bad'
-            : 'base';
-  const winCls =
-    state === 'ok'
-      ? 'aw-world__window aw-world__window--ok'
-      : state === 'active'
-        ? 'aw-world__window aw-world__window--lit'
-        : 'aw-world__window';
+  const roofTone = PREVIEW_ROOF[state] ?? 'base';
+  const winCls = windowCls(state);
 
   const doorPts = isoPoints([
     [x - 0.1, y + 0.25, 0.15],
@@ -242,29 +234,9 @@ function PreviewObject({ station }) {
       <path className="aw-world__cloche-rim-back" d={backRim} />
       <IsoBox x={x - 0.28} y={y - 0.25} z={0.14} dx={0.56} dy={0.5} dz={0.4} />
       <IsoBox x={x - 0.31} y={y - 0.28} z={0.54} dx={0.62} dy={0.56} dz={0.07} tone={roofTone} />
-      <polygon
-        className={
-          state === 'ok'
-            ? 'aw-world__face-ok'
-            : state === 'active'
-              ? 'aw-world__face-accent-top'
-              : state === 'warn'
-                ? 'aw-world__face-warn'
-                : 'aw-world__window'
-        }
-        points={doorPts}
-      />
+      <polygon className={PREVIEW_DOOR[state] ?? 'aw-world__window'} points={doorPts} />
       <polygon className={winCls} points={winPts} />
-      <path
-        className={
-          state === 'active'
-            ? 'aw-world__cloche-glass aw-world__cloche-glass--active'
-            : state === 'warn'
-              ? 'aw-world__cloche-glass aw-world__cloche-glass--warn'
-              : 'aw-world__cloche-glass'
-        }
-        d={domeShell}
-      />
+      <path className={CLOCHE_GLASS[state] ?? 'aw-world__cloche-glass'} d={domeShell} />
       <path className="aw-world__cloche-shine" d={shineArc} />
       <circle className={`aw-world__beacon aw-world__beacon--${state}`} cx={c.x} cy={apexY} r={4} />
       <CountBadge x={x + 0.38} y={y - 0.22} z={0.92} count={meta?.driftCount ?? 0} />
@@ -425,56 +397,78 @@ function StationGeometry({ station }) {
   }
 }
 
-/** Real operator actions per station. Every station offers at least one real next step. */
-function actionsForStation(station, onAction) {
+const requestActions = (station, onAction) => (onAction ? [
+  { id: 'open-work', label: 'Open work', primary: true, run: () => onAction('work', station) },
+  { id: 'add-work', label: 'Add work', run: () => onAction('add_work', station) },
+] : []);
+
+const agentActions = (station, onAction) => (onAction ? [
+  { id: 'open-activity', label: 'Inspect activity', primary: true, run: () => onAction('activity', station) },
+] : []);
+
+const codeActions = (station, onAction) => {
+  const meta = station.meta ?? {};
   const items = [];
-  if (station.key === 'request') {
-    if (onAction) {
-      items.push({ id: 'open-work', label: 'Open work', primary: true, run: () => onAction('work', station) });
-      items.push({ id: 'add-work', label: 'Add work', run: () => onAction('add_work', station) });
-    }
-  } else if (station.key === 'agent') {
-    if (onAction) {
-      items.push({ id: 'open-activity', label: 'Inspect activity', primary: true, run: () => onAction('activity', station) });
-    }
-  } else if (station.key === 'code') {
-    if (station.meta?.repoUrl) {
-      items.push({ id: 'open-repo', label: 'Open repository', href: station.meta.repoUrl, primary: true });
-    }
-    if (onAction) {
-      items.push({
-        id: 'manage-repo',
-        label: station.meta?.repoSlug ? 'Manage repository' : 'Link repository',
-        primary: !station.meta?.repoUrl,
-        run: () => onAction(station.meta?.repoSlug ? 'repo' : 'link_repo', station),
-      });
-    }
-  } else if (station.key === 'preview') {
-    if (station.meta?.previewUrl) {
-      items.push({ id: 'open-preview', label: 'Open preview', href: station.meta.previewUrl, primary: true });
-    }
-    if (onAction) {
-      items.push({
-        id: 'manage-preview',
-        label: station.meta?.ahead ? 'Publish & hosting' : 'Manage hosting',
-        primary: !station.meta?.previewUrl,
-        run: () => onAction('hosting', station),
-      });
-    }
-  } else if (station.key === 'hosting') {
-    if (station.meta?.liveUrl && station.state !== 'off') {
-      items.push({ id: 'open-live', label: 'Open live site', href: station.meta.liveUrl, primary: true });
-    }
-    if (onAction) {
-      items.push({
-        id: 'manage-hosting',
-        label: station.state === 'off' ? 'Set up hosting' : 'Hosting & rollback',
-        primary: !(station.meta?.liveUrl && station.state !== 'off'),
-        run: () => onAction('hosting', station),
-      });
-    }
+  if (meta.repoUrl) {
+    items.push({ id: 'open-repo', label: 'Open repository', href: meta.repoUrl, primary: true });
+  }
+  if (onAction) {
+    items.push({
+      id: 'manage-repo',
+      label: meta.repoSlug ? 'Manage repository' : 'Link repository',
+      primary: !meta.repoUrl,
+      run: () => onAction(meta.repoSlug ? 'repo' : 'link_repo', station),
+    });
   }
   return items;
+};
+
+const previewActions = (station, onAction) => {
+  const meta = station.meta ?? {};
+  const items = [];
+  if (meta.previewUrl) {
+    items.push({ id: 'open-preview', label: 'Open preview', href: meta.previewUrl, primary: true });
+  }
+  if (onAction) {
+    items.push({
+      id: 'manage-preview',
+      label: meta.ahead ? 'Publish & hosting' : 'Manage hosting',
+      primary: !meta.previewUrl,
+      run: () => onAction('hosting', station),
+    });
+  }
+  return items;
+};
+
+const hostingActions = (station, onAction) => {
+  const meta = station.meta ?? {};
+  const live = Boolean(meta.liveUrl) && station.state !== 'off';
+  const items = [];
+  if (live) {
+    items.push({ id: 'open-live', label: 'Open live site', href: meta.liveUrl, primary: true });
+  }
+  if (onAction) {
+    items.push({
+      id: 'manage-hosting',
+      label: station.state === 'off' ? 'Set up hosting' : 'Hosting & rollback',
+      primary: !live,
+      run: () => onAction('hosting', station),
+    });
+  }
+  return items;
+};
+
+const STATION_ACTIONS = {
+  request: requestActions,
+  agent: agentActions,
+  code: codeActions,
+  preview: previewActions,
+  hosting: hostingActions,
+};
+
+/** Real operator actions per station. Every station offers at least one real next step. */
+function actionsForStation(station, onAction) {
+  return STATION_ACTIONS[station.key]?.(station, onAction) ?? [];
 }
 
 function StationActions({ station, onAction, compact = false }) {
@@ -535,30 +529,35 @@ function ChecksList({ checks, t }) {
   );
 }
 
-/** Operator-only ticket attention counts shown on agent and request station cards. */
-function OperatorExtras({ station, inline = false }) {
-  if (station.key !== 'agent' && station.key !== 'request') return null;
-  const needsYou = station.meta?.needsYou;
-  const stalled = station.meta?.stalled;
-  if (needsYou == null && stalled == null) return null;
+/** One attention-count chip: tinted by tone when the count is above zero. */
+function OpChip({ value, tone, label }) {
+  return (
+    <span className={value > 0 ? `aw-world__op-chip aw-world__op-chip--${tone}` : 'aw-world__op-chip'}>
+      {label}: <strong>{value}</strong>
+    </span>
+  );
+}
 
+/** The needs-you / stalled chips block itself. */
+function OperatorChips({ meta, inline }) {
+  const needsYou = meta?.needsYou;
+  const stalled = meta?.stalled;
+  if (needsYou == null && stalled == null) return null;
   return (
     <div className={inline ? 'aw-world__ops aw-world__ops--inline' : 'aw-world__ops'}>
       {!inline ? <span className="aw-world__status-label">Operator</span> : null}
       <div className="aw-world__op-chips">
-        {needsYou != null ? (
-          <span className={needsYou > 0 ? 'aw-world__op-chip aw-world__op-chip--warn' : 'aw-world__op-chip'}>
-            Needs you: <strong>{needsYou}</strong>
-          </span>
-        ) : null}
-        {stalled != null ? (
-          <span className={stalled > 0 ? 'aw-world__op-chip aw-world__op-chip--bad' : 'aw-world__op-chip'}>
-            Stalled (&gt;45m): <strong>{stalled}</strong>
-          </span>
-        ) : null}
+        {needsYou != null ? <OpChip value={needsYou} tone="warn" label="Needs you" /> : null}
+        {stalled != null ? <OpChip value={stalled} tone="bad" label="Stalled (>45m)" /> : null}
       </div>
     </div>
   );
+}
+
+/** Operator-only ticket attention counts shown on agent and request station cards. */
+function OperatorExtras({ station, inline = false }) {
+  if (station.key !== 'agent' && station.key !== 'request') return null;
+  return <OperatorChips meta={station.meta} inline={inline} />;
 }
 
 /** Hosting-specific HTTPS and last-publish detail rows (absorbed from https + domain + deploy). */
@@ -592,33 +591,40 @@ function operatorSummaryText(station) {
   return parts.length ? ` Operator: ${parts.join(', ')}.` : '';
 }
 
+/** What feeds the request inbox, on the request station card. */
+function RequestLoopExtras({ meta }) {
+  const feeders = ['Chat', 'Team', 'Calls'];
+  if (meta?.watchmenEnabled) feeders.push('Watchmen');
+  const proposed = meta?.proposedCount ?? 0;
+  return (
+    <dl className="aw-world__meta">
+      <dt>Feeders</dt>
+      <dd>
+        {feeders.join(' · ')}
+        {proposed > 0 ? ` — ${proposed} proposed fix${proposed === 1 ? '' : 'es'} waiting` : ''}
+      </dd>
+    </dl>
+  );
+}
+
+/** The house rules the builder obeys, on the agent station card. */
+function AgentLoopExtras({ meta }) {
+  const count = meta?.houseRulesCount ?? 0;
+  if (count <= 0) return null;
+  return (
+    <dl className="aw-world__meta">
+      <dt>House rules</dt>
+      <dd>{count} house rule{count === 1 ? '' : 's'} active</dd>
+    </dl>
+  );
+}
+
+const LOOP_EXTRAS = { request: RequestLoopExtras, agent: AgentLoopExtras };
+
 /** Quiet loop context: what feeds the request inbox, and the house rules the builder obeys. */
 function LoopExtras({ station }) {
-  if (station.key === 'request') {
-    const feeders = ['Chat', 'Team', 'Calls'];
-    if (station.meta?.watchmenEnabled) feeders.push('Watchmen');
-    const proposed = station.meta?.proposedCount ?? 0;
-    return (
-      <dl className="aw-world__meta">
-        <dt>Feeders</dt>
-        <dd>
-          {feeders.join(' · ')}
-          {proposed > 0 ? ` — ${proposed} proposed fix${proposed === 1 ? '' : 'es'} waiting` : ''}
-        </dd>
-      </dl>
-    );
-  }
-  if (station.key === 'agent') {
-    const count = station.meta?.houseRulesCount ?? 0;
-    if (count <= 0) return null;
-    return (
-      <dl className="aw-world__meta">
-        <dt>House rules</dt>
-        <dd>{count} house rule{count === 1 ? '' : 's'} active</dd>
-      </dl>
-    );
-  }
-  return null;
+  const Extras = LOOP_EXTRAS[station.key];
+  return Extras ? <Extras meta={station.meta} /> : null;
 }
 
 /** Changes on the preview that production does not have yet; the list opens on demand. */
@@ -697,6 +703,300 @@ export function PipelineStrip({
   );
 }
 
+const ARROW_KEYS = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+
+/** The index an arrow/Home/End key moves to, or null for a key we do not handle. */
+const nextStationIndex = (key, idx, length) => {
+  if (key === 'Home') return 0;
+  if (key === 'End') return length - 1;
+  const delta = ARROW_KEYS[key];
+  return delta === undefined ? null : (idx + delta + length) % length;
+};
+
+/** The fitted plate width for one station's rendered name/status texts, or null. */
+const plateWidthFor = (refs) => {
+  if (!refs?.name || !refs?.status) return null;
+  if (typeof refs.name.getComputedTextLength !== 'function') return null;
+  const nw = refs.name.getComputedTextLength();
+  const sw = refs.status.getComputedTextLength();
+  return nw > 0 || sw > 0 ? plateWidth(nw, sw) : null;
+};
+
+/** New plate widths for every station whose rendered text changed, or null. */
+const measurePlateWidths = (stations, textRefs, measuredWidths) => {
+  const next = {};
+  let changed = false;
+  for (const s of stations) {
+    const w = plateWidthFor(textRefs[s.key]);
+    if (w === null) continue;
+    next[s.key] = w;
+    if (Math.abs((measuredWidths[s.key] ?? 0) - w) > 0.5) changed = true;
+  }
+  return changed ? next : null;
+};
+
+/** The ticket the journey follows: undefined follows the default, null follows all. */
+const followedTicket = (journeyId, defaultTicket, tickets) => {
+  if (journeyId === null) return null;
+  if (journeyId === undefined) return defaultTicket;
+  return (tickets ?? []).find((tk) => String(tk?.id) === String(journeyId)) ?? null;
+};
+
+const CABLE_CLS = {
+  lit: 'aw-world__cable-base is-lit',
+  connected: 'aw-world__cable-base is-connected',
+  plain: 'aw-world__cable-base',
+};
+
+/** One cable: the base path (lit while a journey uses it) plus its direction arrow. */
+function MapCable({ cable, journey }) {
+  const p1 = iso(cable.points[0][0], cable.points[0][1], 0);
+  const p2 = iso(cable.points[1][0], cable.points[1][1], 0);
+  const lit = journey && cable.flow === 'build' ? journey.activeCableIds.includes(cable.id) : cable.active;
+  const cls = lit ? CABLE_CLS.lit : cable.connected ? CABLE_CLS.connected : CABLE_CLS.plain;
+  return (
+    <g>
+      <path className={cls} d={`M ${p1.x} ${p1.y} L ${p2.x} ${p2.y}`} />
+      <CableArrow p1={p1} p2={p2} u={0.5} active={lit} />
+    </g>
+  );
+}
+
+/** The dashed watchmen return arc from the live site back to the inbox. */
+function WatchmanArc({ arc }) {
+  if (!arc) return null;
+  return (
+    <g aria-hidden="true">
+      <path className="aw-world__watchman-arc" d={arc.d} />
+      <polygon
+        className="aw-world__watchman-arc-arrow"
+        points="4.5,0 -3.5,-3 -2,0 -3.5,3"
+        transform={`translate(${arc.arrow.x.toFixed(1)}, ${arc.arrow.y.toFixed(1)}) rotate(${arc.arrow.angle.toFixed(1)})`}
+      />
+    </g>
+  );
+}
+
+/** The two-line label plate (name + status) pinned beside a station. */
+function StationLabel({ station, plate, textRefs }) {
+  if (!plate) return null;
+  return (
+    <g className="aw-world__label" aria-hidden="true">
+      <rect className="aw-world__tag-bg" x={plate.x} y={plate.y} width={plate.w} height={plate.h} rx={6} />
+      <circle
+        className={`aw-world__beacon aw-world__beacon--${station.state}`}
+        cx={plate.x + 13}
+        cy={plate.y + 15}
+        r={3.5}
+      />
+      <text
+        ref={(el) => {
+          textRefs.current[station.key] = { ...(textRefs.current[station.key] ?? {}), name: el };
+        }}
+        className="aw-world__tag-name"
+        x={plate.x + 23}
+        y={plate.y + 15.5}
+      >
+        {station.shortLabel}
+      </text>
+      <text
+        ref={(el) => {
+          textRefs.current[station.key] = { ...(textRefs.current[station.key] ?? {}), status: el };
+        }}
+        className="aw-world__tag-status"
+        x={plate.x + 10}
+        y={plate.y + 31.5}
+      >
+        {station.shortStatus || station.stateText}
+      </text>
+    </g>
+  );
+}
+
+const stationClass = (station, selected, journey) =>
+  [
+    'aw-world__station',
+    `aw-world__station--${station.key}`,
+    `is-${station.state}`,
+    selected ? 'is-selected' : '',
+    journey?.stations?.[station.key] ? `is-journey-${journey.stations[station.key]}` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+/** One interactive isometric station: hit target, pad, illustration, label plate. */
+function MapStation({ station, plate, selected, journey, actionCount, stationRefs, textRefs, onSelect, onContextMenu, onKeyDown }) {
+  const pos = STATION_POSITIONS[station.key];
+  const r = pos?.padHalf ?? 0.7;
+  const padPts = isoPoints([
+    [station.x - r, station.y - r, 0],
+    [station.x + r, station.y - r, 0],
+    [station.x + r, station.y + r, 0],
+    [station.x - r, station.y + r, 0],
+  ]);
+  const hitR = r + 0.16;
+  const hitPts = isoPoints([
+    [station.x - hitR, station.y - hitR, 0],
+    [station.x + hitR, station.y - hitR, 0],
+    [station.x + hitR, station.y + hitR, 0],
+    [station.x - hitR, station.y + hitR, 0],
+  ]);
+
+  return (
+    <g
+      ref={(el) => {
+        stationRefs.current[station.key] = el;
+      }}
+      className={stationClass(station, selected, journey)}
+      data-station={station.key}
+      data-state={station.state}
+      data-station-actions={actionCount}
+      role="button"
+      tabIndex={selected ? 0 : -1}
+      aria-label={`${station.title}: ${station.stateText}`}
+      aria-pressed={selected}
+      onClick={() => onSelect(station.key, true)}
+      onContextMenu={(e) => onContextMenu(e, station)}
+      onKeyDown={(e) => onKeyDown(e, station)}
+    >
+      <polygon className="aw-world__hit" points={hitPts} />
+      <polygon className="aw-world__pad" points={padPts} />
+      {plate ? (
+        <line
+          className="aw-world__leader"
+          aria-hidden="true"
+          x1={plate.leader.x1}
+          y1={plate.leader.y1}
+          x2={plate.leader.x2}
+          y2={plate.leader.y2}
+        />
+      ) : null}
+      <g className="aw-world__lift">
+        <StationGeometry station={station} />
+      </g>
+      {/* Readable-at-rest two-line label plate (name + full 1-line status) */}
+      <StationLabel station={station} plate={plate} textRefs={textRefs} />
+    </g>
+  );
+}
+
+/** One follow-a-request pill. */
+function JourneyPill({ ticket: tk, followed, onPick }) {
+  return (
+    <button
+      type="button"
+      className={`aw-world__journey-pill is-${tk.status}`}
+      aria-pressed={followed ? String(followed.id) === String(tk.id) : false}
+      onClick={() => onPick(tk.id)}
+      title={`#${tk.id} ${tk.title ?? ''}`}
+    >
+      <span className="aw-world__journey-dot" aria-hidden="true" />
+      <span className="aw-world__journey-label">{tk.title ?? `#${tk.id}`}</span>
+    </button>
+  );
+}
+
+/** The follow-a-request pills plus the unshipped-changes drift line. */
+function JourneyBar({ pillTickets, followed, drift, t, onPick }) {
+  if (!pillTickets.length && !drift) return null;
+  return (
+    <div className="aw-world__bar">
+      {pillTickets.length ? (
+        <div className="aw-world__journeys" role="group" aria-label={tx(t, 'world.journey.pills', 'Follow a request')}>
+          {pillTickets.map((tk) => (
+            <JourneyPill key={String(tk.id)} ticket={tk} followed={followed} onPick={onPick} />
+          ))}
+          <button
+            type="button"
+            className="aw-world__journey-pill is-all"
+            aria-pressed={!followed}
+            onClick={() => onPick(null)}
+          >
+            {tx(t, 'world.journey.all', 'All stations')}
+          </button>
+        </div>
+      ) : null}
+      <DriftLine drift={drift} onPick={onPick} t={t} />
+    </div>
+  );
+}
+
+/** The followed request's sentence and quick links inside the inspector. */
+function JourneyNote({ journey, followed, t }) {
+  if (!journey) return null;
+  return (
+    <div className="aw-world__journey">
+      <span className="aw-world__status-label">
+        #{followed.id} {followed.title ?? ''}
+      </span>
+      <p className="aw-world__journey-sentence">{journey.sentence}</p>
+      <div className="aw-world__journey-links">
+        {journey.status === 'review' && journey.previewUrl ? (
+          <a className="aw-world__journey-chip" href={journey.previewUrl} target="_blank" rel="noreferrer">
+            {tx(t, 'world.journey.openPreview', 'Open preview')} ↗
+          </a>
+        ) : null}
+        {journey.status === 'done' && journey.siteUrl ? (
+          <a className="aw-world__journey-chip" href={journey.siteUrl} target="_blank" rel="noreferrer">
+            {tx(t, 'world.journey.openSite', 'Open site')} ↗
+          </a>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** One row of the narrow vertical route list. */
+function RouteItem({ station: s, journey, onAction, t }) {
+  const isCurrent = journey?.currentKey === s.key;
+  const readyChecks = (s.checks ?? []).filter((c) => c.state === 'ready').length;
+  const stationActions = actionsForStation(s, onAction);
+  const httpsNote = s.key === 'hosting' && s.meta?.httpsText ? s.meta.httpsText : null;
+  return (
+    <li
+      className={`aw-world__route-item is-${s.state}${isCurrent ? ' is-journey-current' : ''}`}
+      data-station={s.key}
+      data-state={s.state}
+      data-station-actions={stationActions.length}
+    >
+      <div className="aw-world__route-head">
+        <span className={`aw-world__route-dot aw-world__route-dot--${s.state}`} aria-hidden="true" />
+        <strong className="aw-world__route-name">{s.title}</strong>
+        <StationStateIndicator state={s.state} t={t} />
+      </div>
+      <p className="aw-world__route-status">{s.stateText}</p>
+      {httpsNote ? <p className="aw-world__route-sub">HTTPS: {httpsNote}</p> : null}
+      <OperatorExtras station={s} inline />
+      {s.checks?.length ? (
+        <details className="aw-world__route-checks">
+          <summary>
+            {tx(t, 'world.check.section', 'Setup checks')} ({readyChecks}/{s.checks.length} ok)
+          </summary>
+          <ChecksList checks={s.checks} t={t} />
+        </details>
+      ) : null}
+      <StationActions station={s} onAction={onAction} compact />
+    </li>
+  );
+}
+
+/** One station's full text summary for screen readers. */
+function StationSummary({ station: s }) {
+  const checksText = s.checks?.length
+    ? ` ${s.checks
+        .map((c) => [c.label, c.detail, c.whoText, c.checkedText].filter(Boolean).join(' — '))
+        .join('; ')}`
+    : '';
+  return (
+    <li>
+      {s.title}: {s.stateText}. {s.explain}
+      {s.key === 'hosting' && s.meta?.httpsText ? ` HTTPS: ${s.meta.httpsText}.` : ''}
+      {operatorSummaryText(s)}
+      {checksText}
+    </li>
+  );
+}
+
 /**
  * Interactive functional-isometric ProjectMap for Project → Overview.
  */
@@ -747,21 +1047,8 @@ export function ProjectMap({
 
   // Measure rendered SVG text lengths so station plates fit without clipping or truncation.
   useEffect(() => {
-    const next = {};
-    let changed = false;
-    for (const s of stations) {
-      const refs = textRefs.current[s.key];
-      if (!refs?.name || !refs?.status) continue;
-      if (typeof refs.name.getComputedTextLength !== 'function') continue;
-      const nw = refs.name.getComputedTextLength();
-      const sw = refs.status.getComputedTextLength();
-      if (nw > 0 || sw > 0) {
-        const w = plateWidth(nw, sw);
-        next[s.key] = w;
-        if (Math.abs((measuredWidths[s.key] ?? 0) - w) > 0.5) changed = true;
-      }
-    }
-    if (changed) setMeasuredWidths((prev) => ({ ...prev, ...next }));
+    const next = measurePlateWidths(stations, textRefs.current, measuredWidths);
+    if (next) setMeasuredWidths((prev) => ({ ...prev, ...next }));
   }, [stations]);
 
   const layout = useMemo(() => plateLayout(stations, measuredWidths), [stations, measuredWidths]);
@@ -773,12 +1060,7 @@ export function ProjectMap({
     () => journeyPillTickets(project, tickets ?? [], { limit: 5, ensure: defaultTicket }),
     [project, tickets, defaultTicket],
   );
-  const followed =
-    journeyId === null
-      ? null
-      : journeyId === undefined
-        ? defaultTicket
-        : (tickets ?? []).find((tk) => String(tk?.id) === String(journeyId)) ?? null;
+  const followed = followedTicket(journeyId, defaultTicket, tickets);
   const journey = useMemo(() => (followed ? journeyFor(followed, { sites, t, now }) : null), [followed, sites, t, now]);
   const activeStation = stations.find((s) => s.key === selectedKey) ?? stations[0];
 
@@ -832,11 +1114,7 @@ export function ProjectMap({
   const onStationKeyDown = (e, station) => {
     const idx = orderedStations.findIndex((s) => s.key === station.key);
     if (idx === -1) return;
-    let nextIdx = null;
-    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nextIdx = (idx + 1) % orderedStations.length;
-    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') nextIdx = (idx - 1 + orderedStations.length) % orderedStations.length;
-    else if (e.key === 'Home') nextIdx = 0;
-    else if (e.key === 'End') nextIdx = orderedStations.length - 1;
+    const nextIdx = nextStationIndex(e.key, idx, orderedStations.length);
 
     if (nextIdx !== null) {
       e.preventDefault();
@@ -893,36 +1171,7 @@ export function ProjectMap({
   return (
     <div className="aw-world-wrap ui">
       <UiStyles />
-      {pillTickets.length || drift ? (
-        <div className="aw-world__bar">
-          {pillTickets.length ? (
-            <div className="aw-world__journeys" role="group" aria-label={tx(t, 'world.journey.pills', 'Follow a request')}>
-              {pillTickets.map((tk) => (
-                <button
-                  key={String(tk.id)}
-                  type="button"
-                  className={`aw-world__journey-pill is-${tk.status}`}
-                  aria-pressed={followed ? String(followed.id) === String(tk.id) : false}
-                  onClick={() => setJourneyId(tk.id)}
-                  title={`#${tk.id} ${tk.title ?? ''}`}
-                >
-                  <span className="aw-world__journey-dot" aria-hidden="true" />
-                  <span className="aw-world__journey-label">{tk.title ?? `#${tk.id}`}</span>
-                </button>
-              ))}
-              <button
-                type="button"
-                className="aw-world__journey-pill is-all"
-                aria-pressed={!followed}
-                onClick={() => setJourneyId(null)}
-              >
-                {tx(t, 'world.journey.all', 'All stations')}
-              </button>
-            </div>
-          ) : null}
-          <DriftLine drift={drift} onPick={(id) => setJourneyId(id)} t={t} />
-        </div>
-      ) : null}
+      <JourneyBar pillTickets={pillTickets} followed={followed} drift={drift} t={t} onPick={setJourneyId} />
 
       {/* Wide view: functional isometric map + shared Inspector */}
       <figure className="aw-world">
@@ -939,40 +1188,11 @@ export function ProjectMap({
 
             {/* Relationship lines — static, no idle motion */}
             <g aria-hidden="true">
-              {cables.map((c) => {
-                const p1 = iso(c.points[0][0], c.points[0][1], 0);
-                const p2 = iso(c.points[1][0], c.points[1][1], 0);
-                const dPath = `M ${p1.x} ${p1.y} L ${p2.x} ${p2.y}`;
-                const lit = journey && c.flow === 'build' ? journey.activeCableIds.includes(c.id) : c.active;
-                return (
-                  <g key={c.id}>
-                    <path
-                      className={
-                        lit
-                          ? 'aw-world__cable-base is-lit'
-                          : c.connected
-                            ? 'aw-world__cable-base is-connected'
-                            : 'aw-world__cable-base'
-                      }
-                      d={dPath}
-                    />
-                    <CableArrow p1={p1} p2={p2} u={0.5} active={lit} />
-                  </g>
-                );
-              })}
+              {cables.map((c) => <MapCable key={c.id} cable={c} journey={journey} />)}
             </g>
 
             {/* Watchmen return arc: live site → request inbox (closed loop) */}
-            {watchmanArc ? (
-              <g aria-hidden="true">
-                <path className="aw-world__watchman-arc" d={watchmanArc.d} />
-                <polygon
-                  className="aw-world__watchman-arc-arrow"
-                  points="4.5,0 -3.5,-3 -2,0 -3.5,3"
-                  transform={`translate(${watchmanArc.arrow.x.toFixed(1)}, ${watchmanArc.arrow.y.toFixed(1)}) rotate(${watchmanArc.arrow.angle.toFixed(1)})`}
-                />
-              </g>
-            ) : null}
+            <WatchmanArc arc={watchmanArc} />
 
             {/* Quiet visitor entry cue into Live site */}
             <g aria-hidden="true">
@@ -984,104 +1204,21 @@ export function ProjectMap({
             </g>
 
             {/* Interactive isometric stations (painted back-to-front) */}
-            {paintedStations.map((station) => {
-              const pos = STATION_POSITIONS[station.key];
-              const r = pos?.padHalf ?? 0.7;
-              const padPts = isoPoints([
-                [station.x - r, station.y - r, 0],
-                [station.x + r, station.y - r, 0],
-                [station.x + r, station.y + r, 0],
-                [station.x - r, station.y + r, 0],
-              ]);
-              const hitR = r + 0.16;
-              const hitPts = isoPoints([
-                [station.x - hitR, station.y - hitR, 0],
-                [station.x + hitR, station.y - hitR, 0],
-                [station.x + hitR, station.y + hitR, 0],
-                [station.x - hitR, station.y + hitR, 0],
-              ]);
-
-              const plate = layout.plates[station.key];
-              const stationActions = actionsForStation(station, onAction);
-              const isSelected = activeStation.key === station.key;
-              const cls = [
-                'aw-world__station',
-                `aw-world__station--${station.key}`,
-                `is-${station.state}`,
-                isSelected ? 'is-selected' : '',
-                journey?.stations?.[station.key] ? `is-journey-${journey.stations[station.key]}` : '',
-              ]
-                .filter(Boolean)
-                .join(' ');
-
-              return (
-                <g
-                  key={station.key}
-                  ref={(el) => {
-                    stationRefs.current[station.key] = el;
-                  }}
-                  className={cls}
-                  data-station={station.key}
-                  data-state={station.state}
-                  data-station-actions={stationActions.length}
-                  role="button"
-                  tabIndex={isSelected ? 0 : -1}
-                  aria-label={`${station.title}: ${station.stateText}`}
-                  aria-pressed={isSelected}
-                  onClick={() => selectStation(station.key, true)}
-                  onContextMenu={(e) => openContextMenu(e, station)}
-                  onKeyDown={(e) => onStationKeyDown(e, station)}
-                >
-                  <polygon className="aw-world__hit" points={hitPts} />
-                  <polygon className="aw-world__pad" points={padPts} />
-                  {plate ? (
-                    <line
-                      className="aw-world__leader"
-                      aria-hidden="true"
-                      x1={plate.leader.x1}
-                      y1={plate.leader.y1}
-                      x2={plate.leader.x2}
-                      y2={plate.leader.y2}
-                    />
-                  ) : null}
-                  <g className="aw-world__lift">
-                    <StationGeometry station={station} />
-                  </g>
-                  {/* Readable-at-rest two-line label plate (name + full 1-line status) */}
-                  {plate ? (
-                    <g className="aw-world__label" aria-hidden="true">
-                      <rect className="aw-world__tag-bg" x={plate.x} y={plate.y} width={plate.w} height={plate.h} rx={6} />
-                      <circle
-                        className={`aw-world__beacon aw-world__beacon--${station.state}`}
-                        cx={plate.x + 13}
-                        cy={plate.y + 15}
-                        r={3.5}
-                      />
-                      <text
-                        ref={(el) => {
-                          textRefs.current[station.key] = { ...(textRefs.current[station.key] ?? {}), name: el };
-                        }}
-                        className="aw-world__tag-name"
-                        x={plate.x + 23}
-                        y={plate.y + 15.5}
-                      >
-                        {station.shortLabel}
-                      </text>
-                      <text
-                        ref={(el) => {
-                          textRefs.current[station.key] = { ...(textRefs.current[station.key] ?? {}), status: el };
-                        }}
-                        className="aw-world__tag-status"
-                        x={plate.x + 10}
-                        y={plate.y + 31.5}
-                      >
-                        {station.shortStatus || station.stateText}
-                      </text>
-                    </g>
-                  ) : null}
-                </g>
-              );
-            })}
+            {paintedStations.map((station) => (
+              <MapStation
+                key={station.key}
+                station={station}
+                plate={layout.plates[station.key]}
+                selected={activeStation.key === station.key}
+                journey={journey}
+                actionCount={actionsForStation(station, onAction).length}
+                stationRefs={stationRefs}
+                textRefs={textRefs}
+                onSelect={selectStation}
+                onContextMenu={openContextMenu}
+                onKeyDown={onStationKeyDown}
+              />
+            ))}
           </svg>
         </div>
 
@@ -1097,26 +1234,7 @@ export function ProjectMap({
           maxWidth={440}
         >
           <div className="aw-world__inspector" aria-live="polite">
-            {journey ? (
-              <div className="aw-world__journey">
-                <span className="aw-world__status-label">
-                  #{followed.id} {followed.title ?? ''}
-                </span>
-                <p className="aw-world__journey-sentence">{journey.sentence}</p>
-                <div className="aw-world__journey-links">
-                  {journey.status === 'review' && journey.previewUrl ? (
-                    <a className="aw-world__journey-chip" href={journey.previewUrl} target="_blank" rel="noreferrer">
-                      {tx(t, 'world.journey.openPreview', 'Open preview')} ↗
-                    </a>
-                  ) : null}
-                  {journey.status === 'done' && journey.siteUrl ? (
-                    <a className="aw-world__journey-chip" href={journey.siteUrl} target="_blank" rel="noreferrer">
-                      {tx(t, 'world.journey.openSite', 'Open site')} ↗
-                    </a>
-                  ) : null}
-                </div>
-              </div>
-            ) : null}
+            <JourneyNote journey={journey} followed={followed} t={t} />
 
             <p className="aw-world__explain">{activeStation.explain}</p>
             <div className="aw-world__status-box">
@@ -1134,57 +1252,15 @@ export function ProjectMap({
 
         {/* Full text summary of every station and its state for screen readers */}
         <ul className="aw-world__sr-only" aria-label={tx(t, 'world.summaryLabel', 'Project health station status')}>
-          {orderedStations.map((s) => (
-            <li key={s.key}>
-              {s.title}: {s.stateText}. {s.explain}
-              {s.key === 'hosting' && s.meta?.httpsText ? ` HTTPS: ${s.meta.httpsText}.` : ''}
-              {operatorSummaryText(s)}
-              {s.checks?.length
-                ? ` ${s.checks
-                    .map((c) => [c.label, c.detail, c.whoText, c.checkedText].filter(Boolean).join(' — '))
-                    .join('; ')}`
-                : ''}
-            </li>
-          ))}
+          {orderedStations.map((s) => <StationSummary key={s.key} station={s} />)}
         </ul>
       </figure>
 
       {/* Narrow fallback (≤900px viewport or narrow container): vertical route list */}
       <ol className="aw-world__route" aria-label={tx(t, 'world.routeLabel', 'Project route')}>
-        {orderedStations.map((s) => {
-          const isCurrent = journey?.currentKey === s.key;
-          const readyChecks = (s.checks ?? []).filter((c) => c.state === 'ready').length;
-          const stationActions = actionsForStation(s, onAction);
-          return (
-            <li
-              key={s.key}
-              className={`aw-world__route-item is-${s.state}${isCurrent ? ' is-journey-current' : ''}`}
-              data-station={s.key}
-              data-state={s.state}
-              data-station-actions={stationActions.length}
-            >
-              <div className="aw-world__route-head">
-                <span className={`aw-world__route-dot aw-world__route-dot--${s.state}`} aria-hidden="true" />
-                <strong className="aw-world__route-name">{s.title}</strong>
-                <StationStateIndicator state={s.state} t={t} />
-              </div>
-              <p className="aw-world__route-status">{s.stateText}</p>
-              {s.key === 'hosting' && s.meta?.httpsText ? (
-                <p className="aw-world__route-sub">HTTPS: {s.meta.httpsText}</p>
-              ) : null}
-              <OperatorExtras station={s} inline />
-              {s.checks?.length ? (
-                <details className="aw-world__route-checks">
-                  <summary>
-                    {tx(t, 'world.check.section', 'Setup checks')} ({readyChecks}/{s.checks.length} ok)
-                  </summary>
-                  <ChecksList checks={s.checks} t={t} />
-                </details>
-              ) : null}
-              <StationActions station={s} onAction={onAction} compact />
-            </li>
-          );
-        })}
+        {orderedStations.map((s) => (
+          <RouteItem key={s.key} station={s} journey={journey} onAction={onAction} t={t} />
+        ))}
       </ol>
 
       {/* Shared station context menu (right-click or Shift+F10 / ContextMenu key) */}

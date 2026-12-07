@@ -230,32 +230,74 @@ function Chart({ w, h, metric }) {
   );
 }
 
-function Gauge({ w, h, metric, small, labels }) {
-  const value = valueOf((metric?.points ?? [])[metric?.points?.length - 1]);
-  const limit = Number(metric?.limit ?? metric?.target);
-  const unit = metric?.unit ?? '';
-  const ratio = Number.isFinite(limit) && limit > 0 ? Math.min(1, value / limit) : 0;
-  const lower = metric?.lowerIsBetter === true;
-  const bad = lower ? value > limit : ratio >= 0.9 && metric?.limit != null;
-  const bx = small ? 12 : 30;
-  const bw = w - bx * 2;
-  const by = small ? h * 0.58 : h * 0.55;
-  const bh = small ? 12 : 22;
+/** The headline figure. */
+function GaugeValue({ x, y, size, value, unit }) {
+  return (
+    <Label x={x} y={y} anchor="middle" size={size} weight={700}>
+      {fmt(value, unit)}
+    </Label>
+  );
+}
+
+/** The bar itself: the limit as a track, the value as a fill. */
+function GaugeTrack({ x, y, w, h, ratio, bad }) {
   return (
     <g>
-      <Label x={w / 2} y={small ? h * 0.42 : h * 0.38} anchor="middle" size={small ? 22 : 44} weight={700}>
-        {fmt(value, unit)}
-      </Label>
-      {Number.isFinite(limit) && limit > 0 ? (
-        <g>
-          <rect x={bx} y={by} width={bw} height={bh} rx={bh / 2} fill={PANEL} stroke={BORDER} strokeWidth="1" />
-          {ratio > 0 ? <rect x={bx} y={by} width={Math.max(bh, bw * ratio)} height={bh} rx={bh / 2} fill={bad ? BAD : OK} /> : null}
-        </g>
-      ) : null}
-      {Number.isFinite(limit) && limit > 0 ? (
-        <Label x={w / 2} y={by + bh + (small ? 16 : 26)} anchor="middle" size={small ? 11 : 13} opacity={0.72}>
-          {`${labels.of} ${fmt(limit, unit)}${metric?.name && !small ? ` · ${clip(metric.name, 40)}` : ''}`}
-        </Label>
+      <rect x={x} y={y} width={w} height={h} rx={h / 2} fill={PANEL} stroke={BORDER} strokeWidth="1" />
+      {ratio > 0 ? <rect x={x} y={y} width={Math.max(h, w * ratio)} height={h} rx={h / 2} fill={bad ? BAD : OK} /> : null}
+    </g>
+  );
+}
+
+/** What the bar is measured against. The metric's name only fits at large size. */
+function GaugeCaption({ x, y, size, labels, limit, unit, name }) {
+  return (
+    <Label x={x} y={y} anchor="middle" size={size} opacity={0.72}>
+      {`${labels.of} ${fmt(limit, unit)}${name ? ` · ${name}` : ''}`}
+    </Label>
+  );
+}
+
+/** A value reads badly only against a limit: a low-is-better metric has none. */
+function isBadGauge(metric, value, limit, ratio) {
+  if (metric?.lowerIsBetter === true) return value > limit;
+  return ratio >= 0.9 && metric?.limit != null;
+}
+
+const captionNameOf = (metric, small) => (metric?.name && !small ? clip(metric.name, 40) : null);
+
+/** A gauge sits lower and tighter in a small frame than in a large one. */
+function gaugeGeometry(w, h, small) {
+  const bx = small ? 12 : 30;
+  const by = small ? h * 0.58 : h * 0.55;
+  const bh = small ? 12 : 22;
+  return {
+    bx,
+    bw: w - bx * 2,
+    by,
+    bh,
+    valueY: small ? h * 0.42 : h * 0.38,
+    valueSize: small ? 22 : 44,
+    captionY: by + bh + (small ? 16 : 26),
+    captionSize: small ? 11 : 13,
+  };
+}
+
+function Gauge({ w, h, metric, small, labels }) {
+  const points = metric?.points ?? [];
+  const value = valueOf(points[points.length - 1]);
+  const limit = Number(metric?.limit ?? metric?.target);
+  const unit = metric?.unit ?? '';
+  const bounded = Number.isFinite(limit) && limit > 0;
+  const ratio = bounded ? Math.min(1, value / limit) : 0;
+  const bad = isBadGauge(metric, value, limit, ratio);
+  const g = gaugeGeometry(w, h, small);
+  return (
+    <g>
+      <GaugeValue x={w / 2} y={g.valueY} size={g.valueSize} value={value} unit={unit} />
+      {bounded ? <GaugeTrack x={g.bx} y={g.by} w={g.bw} h={g.bh} ratio={ratio} bad={bad} /> : null}
+      {bounded ? (
+        <GaugeCaption x={w / 2} y={g.captionY} size={g.captionSize} labels={labels} limit={limit} unit={unit} name={captionNameOf(metric, small)} />
       ) : null}
     </g>
   );
@@ -346,78 +388,123 @@ function TextDiff({ w, h, oldText, newText, labels }) {
 
 /* ——— the switch ———————————————————————————————————————————— */
 
+function ScreenshotBody({ d, w, h, small }) {
+  const phone = d.device === 'phone';
+  const fw = phone ? h * 0.48 : w - (small ? 12 : 40);
+  const fh = h - (small ? 12 : 30);
+  return <Shot shot={d.shot} device={d.device} x={(w - fw) / 2} y={(h - fh) / 2} w={fw} h={fh} />;
+}
+
+const DEFAULT_MARK = { x: 0.1, y: 0.1, w: 0.8, h: 0.3 };
+
+function AnnotatedBody({ d, w, h }) {
+  const m = d.mark ?? DEFAULT_MARK;
+  const fx = 20;
+  const fy = 15;
+  const fw = w - 40;
+  const fh = h - 30;
+  const bar = barOf(fh, d.device);
+  return (
+    <g>
+      <Shot shot={d.shot} device={d.device} x={fx} y={fy} w={fw} h={fh} />
+      <rect
+        x={fx + m.x * fw}
+        y={fy + bar + m.y * (fh - bar)}
+        width={m.w * fw}
+        height={m.h * (fh - bar)}
+        rx="6"
+        fill="none"
+        stroke={ACCENT}
+        strokeWidth="3"
+      />
+    </g>
+  );
+}
+
+function BeforeAfterBody({ d, w, h, labels }) {
+  const fw = (w - 50) / 2;
+  const fh = h - 50;
+  return (
+    <g>
+      <Label x={20} y={20} size={12} opacity={0.72}>{labels.before}</Label>
+      <Shot shot={d.before} device={d.device} x={20} y={30} w={fw} h={fh} />
+      <Label x={30 + fw} y={20} size={12} fill={ACCENT} weight={600}>{labels.after}</Label>
+      <Shot shot={d.after} device={d.device} x={30 + fw} y={30} w={fw} h={fh} />
+      <rect x={30 + fw} y={30} width={fw} height={fh} rx="6" fill="none" stroke={ACCENT} strokeWidth="2" />
+    </g>
+  );
+}
+
+function RackBody({ w, h }) {
+  return <Rack w={w} h={h} />;
+}
+
+/** Flow labels are a large-size affordance: a small frame has room for the dots only. */
+function FlowBody({ d, w, h, small }) {
+  const labels = small ? [] : d.labels ?? [];
+  return <Flow w={w} h={h} labels={labels} />;
+}
+
+function DiagramBody({ d, w, h, small }) {
+  return <Parts w={w} h={h} parts={d.parts ?? d.project?.parts ?? []} changed={d.changed ?? null} small={small} />;
+}
+
+function DeltaBody({ d, w, h, small }) {
+  return <Parts w={w} h={h} parts={d.parts ?? []} changed={d.changed ?? null} small={small} />;
+}
+
+function MonogramBody({ d, w, h }) {
+  return <Monogram w={w} h={h} text={d.initials ?? initialsOf(d.name)} />;
+}
+
+function StepperBody({ d, w, h, labels }) {
+  return <Stepper w={w} h={h} steps={d.steps ?? []} current={d.current} labels={labels} />;
+}
+
+function ChartBody({ d, w, h }) {
+  return <Chart w={w} h={h} metric={d.metric} />;
+}
+
+function GaugeBody({ d, w, h, small, labels }) {
+  return <Gauge w={w} h={h} metric={d.metric} small={small} labels={labels} />;
+}
+
+function TimelineBody({ d, w, h }) {
+  return <Timeline w={w} h={h} events={d.events ?? []} />;
+}
+
+function StatusBody({ d, w, h, labels }) {
+  return <StatusRows w={w} h={h} items={d.items ?? []} labels={labels} />;
+}
+
+function TextDiffBody({ d, w, h, labels }) {
+  return <TextDiff w={w} h={h} oldText={d.oldText} newText={d.newText} labels={labels} />;
+}
+
+/** One painter per visual, so the switch lives in a table rather than in branches. */
+const BODY_BY_VISUAL = new Map([
+  ['identity.screenshot', ScreenshotBody],
+  ['screenshot', ScreenshotBody],
+  ['screenshot.annotated', AnnotatedBody],
+  ['before_after', BeforeAfterBody],
+  ['identity.rack', RackBody],
+  ['identity.flow', FlowBody],
+  ['identity.diagram', DiagramBody],
+  ['pipeline', DiagramBody],
+  ['diagram.delta', DeltaBody],
+  ['identity.monogram', MonogramBody],
+  ['stepper', StepperBody],
+  ['chart', ChartBody],
+  ['gauge', GaugeBody],
+  ['timeline', TimelineBody],
+  ['status_list', StatusBody],
+  ['text_diff', TextDiffBody],
+]);
+
 function Body({ spec, w, h, labels }) {
-  const small = spec.size === 'small';
-  const d = spec.data ?? {};
-  switch (spec.visual) {
-    case 'identity.screenshot':
-    case 'screenshot': {
-      const phone = d.device === 'phone';
-      const fw = phone ? h * 0.48 : w - (small ? 12 : 40);
-      const fh = h - (small ? 12 : 30);
-      return <Shot shot={d.shot} device={d.device} x={(w - fw) / 2} y={(h - fh) / 2} w={fw} h={fh} />;
-    }
-    case 'screenshot.annotated': {
-      const m = d.mark ?? { x: 0.1, y: 0.1, w: 0.8, h: 0.3 };
-      const fx = 20;
-      const fy = 15;
-      const fw = w - 40;
-      const fh = h - 30;
-      return (
-        <g>
-          <Shot shot={d.shot} device={d.device} x={fx} y={fy} w={fw} h={fh} />
-          <rect
-            x={fx + m.x * fw}
-            y={fy + barOf(fh, d.device) + m.y * (fh - barOf(fh, d.device))}
-            width={m.w * fw}
-            height={m.h * (fh - barOf(fh, d.device))}
-            rx="6"
-            fill="none"
-            stroke={ACCENT}
-            strokeWidth="3"
-          />
-        </g>
-      );
-    }
-    case 'before_after': {
-      const fw = (w - 50) / 2;
-      const fh = h - 50;
-      return (
-        <g>
-          <Label x={20} y={20} size={12} opacity={0.72}>{labels.before}</Label>
-          <Shot shot={d.before} device={d.device} x={20} y={30} w={fw} h={fh} />
-          <Label x={30 + fw} y={20} size={12} fill={ACCENT} weight={600}>{labels.after}</Label>
-          <Shot shot={d.after} device={d.device} x={30 + fw} y={30} w={fw} h={fh} />
-          <rect x={30 + fw} y={30} width={fw} height={fh} rx="6" fill="none" stroke={ACCENT} strokeWidth="2" />
-        </g>
-      );
-    }
-    case 'identity.rack':
-      return <Rack w={w} h={h} />;
-    case 'identity.flow':
-      return <Flow w={w} h={h} labels={small ? [] : d.labels ?? []} />;
-    case 'identity.diagram':
-    case 'pipeline':
-      return <Parts w={w} h={h} parts={d.parts ?? d.project?.parts ?? []} changed={d.changed ?? null} small={small} />;
-    case 'diagram.delta':
-      return <Parts w={w} h={h} parts={d.parts ?? []} changed={d.changed ?? null} small={small} />;
-    case 'identity.monogram':
-      return <Monogram w={w} h={h} text={d.initials ?? initialsOf(d.name)} />;
-    case 'stepper':
-      return <Stepper w={w} h={h} steps={d.steps ?? []} current={d.current} labels={labels} />;
-    case 'chart':
-      return <Chart w={w} h={h} metric={d.metric} />;
-    case 'gauge':
-      return <Gauge w={w} h={h} metric={d.metric} small={small} labels={labels} />;
-    case 'timeline':
-      return <Timeline w={w} h={h} events={d.events ?? []} />;
-    case 'status_list':
-      return <StatusRows w={w} h={h} items={d.items ?? []} labels={labels} />;
-    case 'text_diff':
-      return <TextDiff w={w} h={h} oldText={d.oldText} newText={d.newText} labels={labels} />;
-    default:
-      return null;
-  }
+  const View = BODY_BY_VISUAL.get(spec.visual);
+  if (!View) return null;
+  return <View d={spec.data ?? {}} w={w} h={h} small={spec.size === 'small'} labels={labels} />;
 }
 
 /**

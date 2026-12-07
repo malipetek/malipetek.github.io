@@ -81,6 +81,7 @@ export default `
   display: flex;
   align-items: center;
   gap: var(--aw-space-3, 12px);
+  flex-wrap: wrap;
   min-height: var(--aw-row-h-table, 36px);
   border-bottom: 1px solid var(--aw-hairline);
   padding: var(--aw-space-2, 8px) 0;
@@ -88,7 +89,8 @@ export default `
 }
 .aw-project__work > li:last-child { border-bottom: 0; }
 .aw-project__work > li > div { min-width: 0; display: flex; flex-direction: column; gap: 2px; align-items: flex-start; }
-.aw-project__work > li > div:first-child { flex: 1; }
+/* The text column takes the line; on a narrow pane the status and buttons wrap under it instead of squeezing it. */
+.aw-project__work > li > div:first-child { flex: 1 1 220px; }
 .aw-project__worklink {
   flex: 1;
   display: flex;
@@ -107,6 +109,7 @@ export default `
 .aw-project__worklink strong { font-size: var(--aw-type-md, 13px); font-weight: 500; overflow-wrap: anywhere; }
 .aw-project__worklink > .aw-muted { margin-left: auto; font-size: var(--aw-type-xs, 11px); white-space: nowrap; }
 .aw-project__run { overflow-wrap: anywhere; }
+.aw-project__run > .aw-link { text-align: left; }
 
 /* States & feedback */
 .aw-project__error { color: var(--aw-bad); line-height: 1.5; margin-block: var(--aw-space-2, 8px); overflow-wrap: anywhere; font-size: var(--aw-type-sm, 12px); }

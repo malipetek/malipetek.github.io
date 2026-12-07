@@ -244,32 +244,46 @@ function ThreadPreview({ id }) {
   if (loading && !ticket) return <p className="ui-note" role="status">Loading the thread…</p>;
   if (!ticket) return <p className="ui-note" role="alert">Could not load the thread. Open the ticket to retry.</p>;
   const latest = [...(messages ?? [])].reverse().find((m) => m.author !== 'system' && (m.body ?? '').trim());
-  const who = (m) => (m.author === 'ali' ? 'You' : m.author === 'client' ? ticket.client_name ?? ticket.client_email ?? 'Client' : m.author === 'runner' ? 'Agent report' : m.author);
   return (
     <>
-      {review ? (
-        <div className="ui-section">
-          <h3 className="ui-section__title">Pre-review · run #{review.runId ?? 'unknown'}</h3>
-          <StateIndicator state={review.verdict === 'pass' ? 'passed' : review.verdict === 'attention' ? 'check' : 'failed'} />
-          <p className="ui-quote">{review.headline}</p>
-        </div>
-      ) : null}
-      <div className="ui-section">
-        <h3 className="ui-section__title">Latest message</h3>
-        {latest ? (
-          <>
-            <div className="ui-meta">
-              <strong>{who(latest)}</strong>
-              {latest.internal === 1 ? <MetaChip>private note</MetaChip> : null}
-              <time>{when(latest.created_at)}</time>
-            </div>
-            <p className="ui-quote">{latest.body}</p>
-          </>
-        ) : (
-          <p className="ui-note">No messages yet.</p>
-        )}
-      </div>
+      <PreviewVerdict review={review} />
+      <LatestMessage ticket={ticket} latest={latest} />
     </>
+  );
+}
+
+function PreviewVerdict({ review }) {
+  if (!review) return null;
+  return (
+    <div className="ui-section">
+      <h3 className="ui-section__title">Pre-review · run #{review.runId ?? 'unknown'}</h3>
+      <StateIndicator state={review.verdict === 'pass' ? 'passed' : review.verdict === 'attention' ? 'check' : 'failed'} />
+      <p className="ui-quote">{review.headline}</p>
+    </div>
+  );
+}
+
+/** Who wrote a previewed message, in the reader's words. */
+const previewAuthor = (m, ticket) =>
+  m.author === 'ali' ? 'You' : m.author === 'client' ? ticket.client_name ?? ticket.client_email ?? 'Client' : m.author === 'runner' ? 'Agent report' : m.author;
+
+function LatestMessage({ ticket, latest }) {
+  return (
+    <div className="ui-section">
+      <h3 className="ui-section__title">Latest message</h3>
+      {latest ? (
+        <>
+          <div className="ui-meta">
+            <strong>{previewAuthor(latest, ticket)}</strong>
+            {latest.internal === 1 ? <MetaChip>private note</MetaChip> : null}
+            <time>{when(latest.created_at)}</time>
+          </div>
+          <p className="ui-quote">{latest.body}</p>
+        </>
+      ) : (
+        <p className="ui-note">No messages yet.</p>
+      )}
+    </div>
   );
 }
 
@@ -279,47 +293,15 @@ function ThreadPreview({ id }) {
  * Mark done) is the screen's one primary; with no lead move, Open is.
  */
 function WorkInspector({ t, hit, onClose }) {
-  const { data, openTicket } = useAdmin();
-  const move = useMove();
+  const { data } = useAdmin();
   const settledId = useSettled(t.id);
   const run = data.running.find((r) => r.ticket_id === t.id);
   const queued = data.queue.find((q) => q.id === t.id);
-  const moves = ROW_MOVES[t.status] ?? [];
-  const lead = moves.find(([s]) => s === LEAD_MOVE[t.status]);
-  const rest = moves.filter((m) => m !== lead);
-  const cost = chargeOf(t).totalCents;
   return (
     <Inspector title={`#${t.id} ${t.title}`} label={`Ticket #${t.id}`} storageKey="ptech.work.inspector.w" onClose={onClose}>
       <StateIndicator state={ticketState(t, data.running)} />
-      <div className="ui-actions">
-        {lead ? (
-          <Button kind="primary" onClick={() => void move(t, lead[0])}>
-            {lead[1]}
-          </Button>
-        ) : null}
-        {rest.map(([s, label]) => (
-          <Button key={s} kind={s === 'declined' ? 'ghost' : 'default'} onClick={() => void move(t, s)}>
-            {label}
-          </Button>
-        ))}
-        <Button kind={lead ? 'default' : 'primary'} onClick={() => openTicket(t.id)} title="Open ticket  Enter">
-          Open ticket
-        </Button>
-      </div>
-      <dl className="ui-props">
-        <dt>Project</dt>
-        <dd>{t.project_name ?? 'No project'}</dd>
-        <dt>For</dt>
-        <dd title={t.kind === 'system' ? undefined : t.client_email}>{ownerOf(t)}</dd>
-        <dt>Priority</dt>
-        <dd>{t.priority ? priorityName(t.priority) : 'Normal'}</dd>
-        <dt>Agent</dt>
-        <dd>{run ? `${run.executor} on ${run.node_id ?? 'Harness'}` : t.source === 'assistant' ? 'Their assistant' : t.executor ?? 'Auto'}</dd>
-        <dt>Cost</dt>
-        <dd>{money(cost)}</dd>
-        <dt>Updated</dt>
-        <dd>{ago(t.updated_at)} ago</dd>
-      </dl>
+      <InspectorActions t={t} />
+      <InspectorProps t={t} run={run} />
       {queued && !queued.eligible.length ? (
         <div className="ui-section">
           <StateIndicator state="stuck" tone="bad" label={queued.reason || 'No node can take this'} title={queued.reason || 'No node can take this'} />
@@ -334,6 +316,59 @@ function WorkInspector({ t, hit, onClose }) {
       {settledId === t.id ? <ThreadPreview key={t.id} id={t.id} /> : <p className="ui-note" role="status">Loading the thread…</p>}
     </Inspector>
   );
+}
+
+/** The status moves, then Open: the lead move is the screen's one primary. */
+function InspectorActions({ t }) {
+  const { openTicket } = useAdmin();
+  const move = useMove();
+  const moves = ROW_MOVES[t.status] ?? [];
+  const lead = moves.find(([s]) => s === LEAD_MOVE[t.status]);
+  const rest = moves.filter((m) => m !== lead);
+  return (
+    <div className="ui-actions">
+      {lead ? (
+        <Button kind="primary" onClick={() => void move(t, lead[0])}>
+          {lead[1]}
+        </Button>
+      ) : null}
+      {rest.map(([s, label]) => (
+        <Button key={s} kind={s === 'declined' ? 'ghost' : 'default'} onClick={() => void move(t, s)}>
+          {label}
+        </Button>
+      ))}
+      <Button kind={lead ? 'default' : 'primary'} onClick={() => openTicket(t.id)} title="Open ticket  Enter">
+        Open ticket
+      </Button>
+    </div>
+  );
+}
+
+/** What the ticket is: project, owner, priority, agent, cost, age. */
+function InspectorProps({ t, run }) {
+  return (
+    <dl className="ui-props">
+      <dt>Project</dt>
+      <dd>{t.project_name ?? 'No project'}</dd>
+      <dt>For</dt>
+      <dd title={t.kind === 'system' ? undefined : t.client_email}>{ownerOf(t)}</dd>
+      <dt>Priority</dt>
+      <dd>{t.priority ? priorityName(t.priority) : 'Normal'}</dd>
+      <dt>Agent</dt>
+      <dd>{agentOf(t, run)}</dd>
+      <dt>Cost</dt>
+      <dd>{money(chargeOf(t).totalCents)}</dd>
+      <dt>Updated</dt>
+      <dd>{ago(t.updated_at)} ago</dd>
+    </dl>
+  );
+}
+
+/** Who runs it: the live run's executor, the client's assistant, or its pick. */
+function agentOf(t, run) {
+  if (run) return `${run.executor} on ${run.node_id ?? 'Harness'}`;
+  if (t.source === 'assistant') return 'Their assistant';
+  return t.executor ?? 'Auto';
 }
 
 /**
@@ -380,8 +415,6 @@ export function TicketCard({ t, draggable, cell, onKey, selected = false, onSele
   const menu = useTicketMenu(t);
   const run = data.running.find((r) => r.ticket_id === t.id);
   const queued = data.queue.find((q) => q.id === t.id);
-  const cost = chargeOf(t).totalCents;
-  const state = ticketState(t, data.running);
   return (
     <article
       ref={cell ?? undefined}
@@ -408,45 +441,86 @@ export function TicketCard({ t, draggable, cell, onKey, selected = false, onSele
       }}
       tabIndex={0}
     >
-      <div className="aw-card__top">
-        <span className="aw-card__id">#{t.id}</span>
-        {t.source === 'assistant' ? (
-          <MetaChip title="The client’s own assistant (ChatGPT, …) made this change on their subscription">their AI</MetaChip>
-        ) : null}
-        {(t.priority ?? 0) > 0 ? <MetaChip>{priorityName(t.priority)}</MetaChip> : null}
-        <span className="aw-card__age">{ago(t.updated_at)}</span>
-      </div>
+      <CardTop t={t} />
       <h4>
         <a className="aw-titlelink" href={`#ticket=${t.id}`} tabIndex={-1} onClick={titleLinkClick}>
           {t.title}
         </a>
       </h4>
-      <div className="aw-card__meta">
-        <span>{t.project_name ?? 'no project'}</span>
-        {t.kind === 'system' ? <span>{MINE_LABEL}</span> : t.client_name || t.client_email ? <span title={t.client_email}>{t.client_name || t.client_email}</span> : null}
-      </div>
-      <div className="aw-card__foot">
-        {run ? (
-          <StateIndicator state="running" label={`${run.executor} on ${run.node_id ?? 'Harness'}`} title={`${run.executor} on ${run.node_id ?? 'Harness'}`} />
-        ) : state === 'stalled' ? (
-          <StateIndicator state="stalled" />
-        ) : clientWaiting(t) ? (
-          <StateIndicator state="waiting" tone="warn" label="Awaiting reply" />
-        ) : null}
-        {!run && t.executor ? <MetaChip>{t.executor}</MetaChip> : null}
-        {listOf(t.requires).map((r) => (
-          <MetaChip key={r}>{r}</MetaChip>
-        ))}
-        <span className="aw-toolbar__fill" />
-        {cost ? <span className="aw-muted">{money(cost)}</span> : null}
-      </div>
-      {queued && !queued.eligible.length ? (
-        <p className="aw-card__warn">
-          <StateIndicator state="stuck" tone="bad" label={queued.reason || 'No node can take this'} title={queued.reason || 'No node can take this'} />
-        </p>
-      ) : null}
+      <CardMeta t={t} />
+      <CardFoot t={t} run={run} running={data.running} />
+      <StuckNote queued={queued} />
       {menu.menu}
     </article>
+  );
+}
+
+/** The card's first line: id, provenance and priority chips, age. */
+function CardTop({ t }) {
+  return (
+    <div className="aw-card__top">
+      <span className="aw-card__id">#{t.id}</span>
+      {t.source === 'assistant' ? (
+        <MetaChip title="The client’s own assistant (ChatGPT, …) made this change on their subscription">their AI</MetaChip>
+      ) : null}
+      {(t.priority ?? 0) > 0 ? <MetaChip>{priorityName(t.priority)}</MetaChip> : null}
+      <span className="aw-card__age">{ago(t.updated_at)}</span>
+    </div>
+  );
+}
+
+/** The card's second line: project, then who it is for. */
+function CardMeta({ t }) {
+  return (
+    <div className="aw-card__meta">
+      <span>{t.project_name ?? 'no project'}</span>
+      <CardOwner t={t} />
+    </div>
+  );
+}
+
+function CardOwner({ t }) {
+  if (t.kind === 'system') return <span>{MINE_LABEL}</span>;
+  const who = t.client_name || t.client_email;
+  if (!who) return null;
+  return <span title={t.client_email}>{who}</span>;
+}
+
+/** The card's last line: live state, agent, capability chips, cost. */
+function CardFoot({ t, run, running }) {
+  const cost = chargeOf(t).totalCents;
+  const state = ticketState(t, running);
+  return (
+    <div className="aw-card__foot">
+      <CardState t={t} run={run} state={state} />
+      {!run && t.executor ? <MetaChip>{t.executor}</MetaChip> : null}
+      {listOf(t.requires).map((r) => (
+        <MetaChip key={r}>{r}</MetaChip>
+      ))}
+      <span className="aw-toolbar__fill" />
+      {cost ? <span className="aw-muted">{money(cost)}</span> : null}
+    </div>
+  );
+}
+
+/** The card's one state indicator: a live run first, then stalled, then waiting. */
+function CardState({ t, run, state }) {
+  if (run) {
+    const who = `${run.executor} on ${run.node_id ?? 'Harness'}`;
+    return <StateIndicator state="running" label={who} title={who} />;
+  }
+  if (state === 'stalled') return <StateIndicator state="stalled" />;
+  if (clientWaiting(t)) return <StateIndicator state="waiting" tone="warn" label="Awaiting reply" />;
+  return null;
+}
+
+/** Approved but nothing eligible to run it — the card's one warning. */
+function StuckNote({ queued }) {
+  if (!queued || queued.eligible.length) return null;
+  return (
+    <p className="aw-card__warn">
+      <StateIndicator state="stuck" tone="bad" label={queued.reason || 'No node can take this'} title={queued.reason || 'No node can take this'} />
+    </p>
   );
 }
 
@@ -538,6 +612,22 @@ const SORTS = {
   cost: (t) => chargeOf(t).totalCents,
 };
 
+/** What the table shows when the filters leave no rows. */
+function listEmpty(data, f, reset) {
+  if (data.tickets.length) {
+    return {
+      title: 'Nothing matches these filters.',
+      hint: 'Clear the filters, or choose Everything in the status filter.',
+      action: <Button onClick={reset}>Clear filters</Button>,
+    };
+  }
+  return {
+    title: 'No requests yet.',
+    hint: 'Requests from clients and your own tasks appear here.',
+    action: <NewTaskButton f={f} quiet />,
+  };
+}
+
 export function ListView() {
   const { data, openTicket, platform } = useAdmin();
   const f = useFilters();
@@ -610,11 +700,7 @@ export function ListView() {
             menu={(t) => ticketMenuItems(t, { openTicket, platform, move })}
             sort={sort}
             onSort={(key) => setSort((s) => ({ key, dir: s.key === key ? -s.dir : key === 'age' || key === 'cost' ? -1 : 1 }))}
-            empty={{
-              title: data.tickets.length ? 'Nothing matches these filters.' : 'No requests yet.',
-              hint: data.tickets.length ? 'Clear the filters, or choose Everything in the status filter.' : 'Requests from clients and your own tasks appear here.',
-              action: data.tickets.length ? <Button onClick={() => { clearFilters(f); setStatusFilter('all'); }}>Clear filters</Button> : <NewTaskButton f={f} quiet />,
-            }}
+            empty={listEmpty(data, f, () => { clearFilters(f); setStatusFilter('all'); })}
           />
         </div>
         {selected ? <WorkInspector t={selected} hit={f.hits.get(selected.id)} onClose={close} /> : null}
@@ -708,14 +794,7 @@ export function InboxView() {
         title="Needs you"
         subtitle={empty ? 'Nothing is waiting on you. Agents are on it.' : `${total} ${total === 1 ? 'item needs' : 'items need'} you.`}
       />
-      {data.access?.superAdmin && n.offline.length ? (
-        <div className="aw-inbox__offline">
-          <Dot state="warn" /> Offline: {n.offline.map((x) => x.id).join(', ')}.{' '}
-          <button type="button" className="aw-link" onClick={() => open('fleet')}>
-            Fleet →
-          </button>
-        </div>
-      ) : null}
+      <OfflineNote offline={n.offline} />
       {groups.map((g) =>
         g.items.length ? (
           <section key={g.key} className="aw-group">
@@ -740,30 +819,51 @@ export function InboxView() {
           action={<Button onClick={() => open('board')}>Open the board</Button>}
         />
       ) : null}
-      {failed.length ? (
-        <section className="aw-group">
-          <h3>Failed runs, last 24h <span className="aw-count">{failed.length}</span></h3>
-          <ul className="aw-rows">
-            {failed.map((r) => {
-              const i = at.get(r);
-              return (
-                <li key={r.id} className="aw-row" tabIndex={0} ref={nav.cell(i)} onKeyDown={(e) => nav.onKey(e, i)} onClick={() => openTicket(r.ticket_id)}>
-                  <Dot state="bad" />
-                  <span className="aw-mono aw-muted">#{r.ticket_id}</span>
-                  <a className="aw-titlelink aw-row__title" href={`#ticket=${r.ticket_id}`} tabIndex={-1} onClick={titleLinkClick}>
-                    {r.title}
-                  </a>
-                  <span className="aw-row__meta">
-                    {r.executor} on {r.node_id ?? 'Harness'} · {usd(r.cost_micro_usd)}
-                  </span>
-                  <span className="aw-toolbar__fill" />
-                  <span className="aw-muted">{ago(r.finished_at)} ago</span>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      ) : null}
+      <FailedRuns failed={failed} at={at} nav={nav} />
     </div>
+  );
+}
+
+/** Offline nodes, flagged for a super-admin, with the fleet one click away. */
+function OfflineNote({ offline }) {
+  const { data, open } = useAdmin();
+  if (!data.access?.superAdmin || !offline.length) return null;
+  return (
+    <div className="aw-inbox__offline">
+      <Dot state="warn" /> Offline: {offline.map((x) => x.id).join(', ')}.{' '}
+      <button type="button" className="aw-link" onClick={() => open('fleet')}>
+        Fleet →
+      </button>
+    </div>
+  );
+}
+
+/** Runs that failed in the last day, in the same row order as the groups. */
+function FailedRuns({ failed, at, nav }) {
+  const { openTicket } = useAdmin();
+  if (!failed.length) return null;
+  return (
+    <section className="aw-group">
+      <h3>Failed runs, last 24h <span className="aw-count">{failed.length}</span></h3>
+      <ul className="aw-rows">
+        {failed.map((r) => {
+          const i = at.get(r);
+          return (
+            <li key={r.id} className="aw-row" tabIndex={0} ref={nav.cell(i)} onKeyDown={(e) => nav.onKey(e, i)} onClick={() => openTicket(r.ticket_id)}>
+              <Dot state="bad" />
+              <span className="aw-mono aw-muted">#{r.ticket_id}</span>
+              <a className="aw-titlelink aw-row__title" href={`#ticket=${r.ticket_id}`} tabIndex={-1} onClick={titleLinkClick}>
+                {r.title}
+              </a>
+              <span className="aw-row__meta">
+                {r.executor} on {r.node_id ?? 'Harness'} · {usd(r.cost_micro_usd)}
+              </span>
+              <span className="aw-toolbar__fill" />
+              <span className="aw-muted">{ago(r.finished_at)} ago</span>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }

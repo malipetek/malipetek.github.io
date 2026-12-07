@@ -197,14 +197,30 @@ function BrowserFrame({ url, children }) {
   );
 }
 
-export function OnboardingVisual({ visual, projectName = 'Your project' }) {
-  const name = fit(String(projectName || '').trim() || 'Your project', 400, 12);
-  let label = 'Onboarding step illustration';
+/**
+ * Every diagram's accessible name, so the SVG says in words what it draws.
+ * An unknown step reads as the choice of project type.
+ */
+const LABEL_BY_VISUAL = {
+  'app-store-connect': 'Visual guide: App Store Connect API Individual Key vs Team Key and .p8 file drop',
+  'xcode-cloud': 'Visual guide: Enable Xcode Cloud once and let PTech create your TestFlight workflow',
+  'github': 'Visual guide: Install the PTech GitHub App on just this repository',
+  'cloudflare': 'Visual guide: Adopt an existing Cloudflare Pages or Workers site via OAuth',
+  'github-actions': 'Visual guide: Automated GitHub Actions build pipeline',
+  'eas': 'Visual guide: Expo EAS cloud builds for iOS and Android',
+  'google-play': 'Visual guide: Google Cloud service account JSON and Play Console invite',
+  'shopify': 'Visual guide: Create a Shopify custom app and copy the Admin API token',
+  'owner': 'Visual guide: Assign the project owner so their OAuth connections carry the project',
+  'ready': 'Visual guide: Project fully onboarded and ready for changes',
+  'solutions': 'Visual guide: Choose your project type to load the tailored onboarding steps',
+};
+
+/** One diagram per onboarding step; an unknown step shows the project-type choice. */
+function onboardingContent(visual, name) {
   let content = null;
 
   switch (visual) {
     case 'app-store-connect':
-      label = 'Visual guide: App Store Connect API Individual Key vs Team Key and .p8 file drop';
       content = (
         <BrowserFrame url="appstoreconnect.apple.com/access/integrations/api">
           <T x={26} y={70} muted>Users and Access › Integrations › App Store Connect API</T>
@@ -238,7 +254,6 @@ export function OnboardingVisual({ visual, projectName = 'Your project' }) {
       break;
 
     case 'xcode-cloud':
-      label = 'Visual guide: Enable Xcode Cloud once and let PTech create your TestFlight workflow';
       content = (
         <BrowserFrame url="appstoreconnect.apple.com/apps › Xcode Cloud">
           <Card x={26} y={84} w={268} h={164} tone={ACCENT} stroke={1.5} badge="1">
@@ -266,7 +281,6 @@ export function OnboardingVisual({ visual, projectName = 'Your project' }) {
       break;
 
     case 'github':
-      label = 'Visual guide: Install the PTech GitHub App on just this repository';
       content = (
         <BrowserFrame url="github.com/apps/malipetek-dev/installations/new">
           <T x={26} y={76} size={14} weight={700}>Install PTech GitHub App</T>
@@ -298,7 +312,6 @@ export function OnboardingVisual({ visual, projectName = 'Your project' }) {
       break;
 
     case 'cloudflare':
-      label = 'Visual guide: Adopt an existing Cloudflare Pages or Workers site via OAuth';
       content = (
         <BrowserFrame url="dash.cloudflare.com/oauth2/auth · Ptech Solutions">
           <Card x={26} y={84} w={268} h={164} tone={ACCENT} stroke={1.5} badge="1">
@@ -325,7 +338,6 @@ export function OnboardingVisual({ visual, projectName = 'Your project' }) {
 
     case 'github-actions':
     case 'eas':
-      label = visual === 'eas' ? 'Visual guide: Expo EAS cloud builds for iOS and Android' : 'Visual guide: Automated GitHub Actions build pipeline';
       content = (
         <BrowserFrame url={visual === 'eas' ? 'expo.dev/settings/access-tokens' : 'github.com › .github/workflows/ci-release.yml'}>
           <T x={26} y={76} size={14} weight={700}>Automatic build pipeline</T>
@@ -351,7 +363,6 @@ export function OnboardingVisual({ visual, projectName = 'Your project' }) {
       break;
 
     case 'google-play':
-      label = 'Visual guide: Google Cloud service account JSON and Play Console invite';
       content = (
         <BrowserFrame url="play.google.com/console › Users and permissions">
           <Card x={26} y={98} w={176} h={144} badgeAt="top" badge="1">
@@ -384,7 +395,6 @@ export function OnboardingVisual({ visual, projectName = 'Your project' }) {
       break;
 
     case 'shopify':
-      label = 'Visual guide: Create a Shopify custom app and copy the Admin API token';
       content = (
         <BrowserFrame url="admin.shopify.com › Settings › Apps › Develop apps">
           <Card x={26} y={84} w={256} h={156} tone={ACCENT} stroke={1.5} badge="1">
@@ -408,7 +418,6 @@ export function OnboardingVisual({ visual, projectName = 'Your project' }) {
       break;
 
     case 'owner':
-      label = 'Visual guide: Assign the project owner so their OAuth connections carry the project';
       content = (
         <BrowserFrame url="ptechsolutions.net/portal/admin › Setup › People">
           <Card x={26} y={84} w={236} h={154} tone={ACCENT} stroke={1.6} badge="1">
@@ -436,7 +445,6 @@ export function OnboardingVisual({ visual, projectName = 'Your project' }) {
       break;
 
     case 'ready':
-      label = 'Visual guide: Project fully onboarded and ready for changes';
       content = (
         <BrowserFrame url={`ptechsolutions.net/portal · ${name}`}>
           <Check x={36} y={74} />
@@ -466,7 +474,6 @@ export function OnboardingVisual({ visual, projectName = 'Your project' }) {
 
     case 'solutions':
     default:
-      label = 'Visual guide: Choose your project type to load the tailored onboarding steps';
       content = (
         <BrowserFrame url={`ptechsolutions.net · ${name}`}>
           <T x={26} y={78} size={14} weight={700}>Choose a project type</T>
@@ -502,9 +509,15 @@ export function OnboardingVisual({ visual, projectName = 'Your project' }) {
       break;
   }
 
+  return content;
+}
+
+export function OnboardingVisual({ visual, projectName = 'Your project' }) {
+  const name = fit(String(projectName || '').trim() || 'Your project', 400, 12);
+  const key = Object.hasOwn(LABEL_BY_VISUAL, visual) ? visual : 'solutions';
   return (
-    <svg viewBox="0 0 600 280" role="img" aria-label={label} className="aw-onb__svg">
-      {content}
+    <svg viewBox="0 0 600 280" role="img" aria-label={LABEL_BY_VISUAL[key]} className="aw-onb__svg">
+      {onboardingContent(key, name)}
     </svg>
   );
 }

@@ -36,6 +36,53 @@ export function usePoll(fn, ms, deps = []) {
   }, deps);
 }
 
+/** Cached project data belongs to the resolved principal and scope only. */
+const scopeOf = (value) =>
+  JSON.stringify([value?.user?.id, value?.access?.superAdmin, [...(value?.access?.developerProjectIds ?? [])].sort()]);
+
+const mergePrevious = (previous, identity) => (scopeOf(previous.identity) === scopeOf(identity) ? previous : EMPTY);
+
+/** Read one response: its value when it was fulfilled, else the cached fallback. */
+const fieldReader = (results) => (path, fallback) =>
+  results[path]?.status === 'fulfilled' ? results[path].value : fallback;
+
+const firstFailure = (results) => Object.values(results).find((result) => result.status === 'rejected');
+
+const ticketFields = (read, previous) => ({
+  tickets: read('/admin/tickets', { tickets: previous.tickets }).tickets ?? [],
+  projects: read('/admin/projects', { projects: previous.projects }).projects ?? [],
+  running: read('/admin/runs', { running: previous.running }).running ?? [],
+  recent: read('/admin/runs', { recent: previous.recent }).recent ?? [],
+});
+
+/** The fleet and settings only reach a super admin. */
+const adminFields = (read, previous) => ({
+  clients: read('/admin/clients', { clients: previous.clients }).clients ?? [],
+  usageTotal: read('/admin/clients', { total: previous.usageTotal }).total ?? null,
+  nodes: read('/admin/nodes', { nodes: previous.nodes }).nodes ?? [],
+  queue: read('/admin/queue', { queue: previous.queue }).queue ?? [],
+  settings: read('/admin/settings', { settings: previous.settings }).settings ?? null,
+  catalog: read('/admin/settings', { catalog: previous.catalog }).catalog ?? null,
+});
+
+/** The board after one poll: fresh fields where the poll answered, cached ones where it failed. */
+function boardFrom(previous, { access, identity, results }) {
+  const read = fieldReader(results);
+  const failed = firstFailure(results);
+  const prev = mergePrevious(previous, identity);
+  return {
+    ...EMPTY,
+    loaded: true,
+    access,
+    identity,
+    user: identity.user,
+    error: failed?.reason ?? null,
+    fetchedAt: failed ? prev.fetchedAt : Date.now(),
+    ...ticketFields(read, prev),
+    ...(access.superAdmin ? adminFields(read, prev) : {}),
+  };
+}
+
 /** The whole board: tickets, directory, fleet and settings, kept fresh. */
 export function useAdminData(api) {
   const [data, setData] = useState(EMPTY);
@@ -44,33 +91,10 @@ export function useAdminData(api) {
   const load = useCallback(() => {
     if (inflight.current) return inflight.current;
     inflight.current = workbenchRequests(api)
-      .then(({access, identity, results}) => {
-        const get = path => results[path];
-        const v = (path, fallback) => get(path)?.status === 'fulfilled' ? get(path).value : fallback;
-        const failed = Object.values(results).find(r => r.status === 'rejected');
-        setData(previous => {
-          // Cached project data belongs to the resolved principal and scope only.
-          const scope = value => JSON.stringify([value?.user?.id, value?.access?.superAdmin, [...(value?.access?.developerProjectIds ?? [])].sort()]);
-          const prev = scope(previous.identity) === scope(identity) ? previous : EMPTY;
-          return ({
-          ...EMPTY, loaded: true, access, identity, user: identity.user, error: failed?.reason ?? null,
-          fetchedAt: failed ? prev.fetchedAt : Date.now(),
-          tickets: v('/admin/tickets', {tickets:prev.tickets}).tickets ?? [],
-          projects: v('/admin/projects', {projects:prev.projects}).projects ?? [],
-          running: v('/admin/runs', {running:prev.running}).running ?? [],
-          recent: v('/admin/runs', {recent:prev.recent}).recent ?? [],
-          ...(access.superAdmin ? {
-            clients: v('/admin/clients', {clients:prev.clients}).clients ?? [],
-            usageTotal: v('/admin/clients', {total:prev.usageTotal}).total ?? null,
-            nodes: v('/admin/nodes', {nodes:prev.nodes}).nodes ?? [],
-            queue: v('/admin/queue', {queue:prev.queue}).queue ?? [],
-            settings: v('/admin/settings', {settings:prev.settings}).settings ?? null,
-            catalog: v('/admin/settings', {catalog:prev.catalog}).catalog ?? null,
-          } : {}),
-          });
-        });
-      })
-      .catch(error => setData({...EMPTY, loaded:true, error, access:{superAdmin:false,canUseWorkbench:false,developerProjectIds:[]}}))
+      .then((payload) => setData((previous) => boardFrom(previous, payload)))
+      .catch((error) =>
+        setData({ ...EMPTY, loaded: true, error, access: { superAdmin: false, canUseWorkbench: false, developerProjectIds: [] } }),
+      )
       .finally(() => {
         inflight.current = null;
       });

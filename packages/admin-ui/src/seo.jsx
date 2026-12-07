@@ -308,113 +308,149 @@ export function SeoView() {
   if (!overview) return <div className="aw-view"><Loading label="Loading the SEO desk…" /></div>;
 
   const hosts = overview.hostsAvailable ?? overview.hosts.map((h) => h.host);
-  const state = overview.state ?? {};
-  const cadence = RUN_CADENCE.map((entry) => ({ ...entry, at: state[entry.stateKey] ?? null }));
-  const late = cadence.filter((entry) => runLate(entry.at, entry.days));
+  const { cadence, late } = cadenceRows(overview.state ?? {});
   const waitReason = busy ? `Wait for the ${RUN_BUSY[busy] ?? busy} to finish.` : undefined;
 
   const desk = { api, ask, notify, openTicket, refresh, run, busy, tick, hosts, overview, writeGuide, guideBusy };
+  const Tab = SEO_TABS[tab];
 
   return (
     <div className="ui-workspace aw-seo">
       <UiStyles />
-      <PageHeader
-        title="SEO"
-        subtitle={cadence.map((entry) => `${entry.label} ${entry.at ? `${ago(entry.at)} ago` : 'not run yet'}`).join(' · ')}
-        meta={
-          late.length ? (
-            <StateIndicator
-              state="late"
-              tone="warn"
-              label={late.length === 1 ? `${late[0].label} overdue` : `${late.length} runs overdue`}
-              title={late.map((entry) => `${entry.label}: due every ${plural(entry.days, 'day', 'days')}`).join('; ')}
-            />
-          ) : (
-            <StateIndicator state="on_schedule" tone="ok" label="On schedule" />
-          )
-        }
-        actions={
-          <Button
-            kind={primaryClaimed ? 'default' : 'primary'}
-            busy={busy === 'audit'}
-            disabled={Boolean(busy)}
-            disabledReason={waitReason}
-            onClick={() => run('audit')}
-          >
-            Run audit
-          </Button>
-        }
-        secondary={[
-          { label: busy === 'geo' ? 'Running GEO probe…' : 'Run GEO probe', run: () => run('geo'), disabled: Boolean(busy), disabledReason: waitReason },
-          { label: busy === 'citations' ? 'Checking citations…' : 'Check citations', run: () => run('citations'), disabled: Boolean(busy), disabledReason: waitReason },
-        ]}
-        overflow={[
-          { label: busy === 'ranks' ? 'Checking rankings…' : 'Check rankings now…', run: () => run('ranks'), disabled: Boolean(busy), disabledReason: waitReason },
-          { label: busy === 'cycle' ? 'Filing the fix cycle…' : 'Run a fix cycle now…', run: () => run('cycle'), disabled: Boolean(busy), disabledReason: waitReason },
-          { label: guideBusy ? 'Filing the guide cycle…' : 'Write a guide now…', run: writeGuide, disabled: guideBusy },
-          { separator: true },
-          { label: 'SEO settings…', run: () => openSettings(open, 'seo') },
-        ]}
+      <SeoHeader
+        cadence={cadence}
+        late={late}
+        busy={busy}
+        guideBusy={guideBusy}
+        primaryClaimed={primaryClaimed}
+        waitReason={waitReason}
+        run={run}
+        writeGuide={writeGuide}
+        onOpenSettings={() => openSettings(open, 'seo')}
       />
 
       {error ? <ErrorNote error={error} onRetry={load} /> : null}
 
-      <PageTabs
-        ariaLabel="SEO desk section"
-        value={tab}
-        onChange={switchTab}
-        items={[
-          { value: 'overview', label: 'Overview' },
-          { value: 'audit', label: 'Audit' },
-          { value: 'answers', label: 'AI answers' },
-          { value: 'ranks', label: 'Rankings' },
-          { value: 'citations', label: 'Citations' },
-        ]}
-      />
+      <PageTabs ariaLabel="SEO desk section" value={tab} onChange={switchTab} items={SEO_TAB_ITEMS} />
 
-      {tab === 'overview' ? <OverviewTab desk={desk} cadence={cadence} /> : null}
-      {tab === 'audit' ? <AuditTab desk={desk} /> : null}
-      {tab === 'answers' ? <GeoTab desk={desk} /> : null}
-      {tab === 'ranks' ? <RankingsTab desk={desk} /> : null}
-      {tab === 'citations' ? <CitationsTab desk={desk} onClaimPrimary={setPrimaryClaimed} /> : null}
+      {Tab ? <Tab desk={desk} cadence={cadence} onClaimPrimary={setPrimaryClaimed} /> : null}
     </div>
+  );
+}
+
+const SEO_TAB_ITEMS = [
+  { value: 'overview', label: 'Overview' },
+  { value: 'audit', label: 'Audit' },
+  { value: 'answers', label: 'AI answers' },
+  { value: 'ranks', label: 'Rankings' },
+  { value: 'citations', label: 'Citations' },
+];
+const SEO_TABS = { overview: OverviewTab, audit: AuditTab, answers: GeoTab, ranks: RankingsTab, citations: CitationsTab };
+
+/** Cadence entries stamped with their last run, plus the subset that is overdue. */
+function cadenceRows(state) {
+  const cadence = RUN_CADENCE.map((entry) => ({ ...entry, at: state[entry.stateKey] ?? null }));
+  return { cadence, late: cadence.filter((entry) => runLate(entry.at, entry.days)) };
+}
+
+/** Header meta: which cadence runs are overdue, or that everything is on schedule. */
+function ScheduleIndicator({ late }) {
+  if (!late.length) return <StateIndicator state="on_schedule" tone="ok" label="On schedule" />;
+  return (
+    <StateIndicator
+      state="late"
+      tone="warn"
+      label={late.length === 1 ? `${late[0].label} overdue` : `${late.length} runs overdue`}
+      title={late.map((entry) => `${entry.label}: due every ${plural(entry.days, 'day', 'days')}`).join('; ')}
+    />
+  );
+}
+
+/** Secondary and overflow menu entries for the desk's runs; a running one shows its busy label. */
+function runMenuItems({ busy, waitReason, run, guideBusy, writeGuide, onOpenSettings }) {
+  const item = (what, label, busyLabel) => ({
+    label: busy === what ? busyLabel : label,
+    run: () => run(what),
+    disabled: Boolean(busy),
+    disabledReason: waitReason,
+  });
+  return {
+    secondary: [item('geo', 'Run GEO probe', 'Running GEO probe…'), item('citations', 'Check citations', 'Checking citations…')],
+    overflow: [
+      item('ranks', 'Check rankings now…', 'Checking rankings…'),
+      item('cycle', 'Run a fix cycle now…', 'Filing the fix cycle…'),
+      { label: guideBusy ? 'Filing the guide cycle…' : 'Write a guide now…', run: writeGuide, disabled: guideBusy },
+      { separator: true },
+      { label: 'SEO settings…', run: onOpenSettings },
+    ],
+  };
+}
+
+function SeoHeader({ cadence, late, busy, guideBusy, primaryClaimed, waitReason, run, writeGuide, onOpenSettings }) {
+  const { secondary, overflow } = runMenuItems({ busy, waitReason, run, guideBusy, writeGuide, onOpenSettings });
+  return (
+    <PageHeader
+      title="SEO"
+      subtitle={cadence.map((entry) => `${entry.label} ${entry.at ? `${ago(entry.at)} ago` : 'not run yet'}`).join(' · ')}
+      meta={<ScheduleIndicator late={late} />}
+      actions={
+        <Button kind={primaryClaimed ? 'default' : 'primary'} busy={busy === 'audit'} disabled={Boolean(busy)} disabledReason={waitReason} onClick={() => run('audit')}>
+          Run audit
+        </Button>
+      }
+      secondary={secondary}
+      overflow={overflow}
+    />
   );
 }
 
 /* ——————————————————————— run outcomes ——————————————————————— */
 
+function auditRunText(result) {
+  const hosts = result.hosts ?? [];
+  if (!hosts.length) return 'The audit ran but no host answered.';
+  return hosts
+    .map((h) => `${h.host}: ${h.pages ?? 0} pages, average ${h.averageScore ?? 0}, ${h.opened ?? 0} opened, ${h.resolved ?? 0} resolved`)
+    .join('. ')
+    .concat('.');
+}
+
+function geoRunText(result) {
+  if (result.skipped === 'no_key') return 'Skipped: the Worker has no DEEPSEEK_API_KEY.';
+  return `Asked ${result.questions ?? 0} questions, kept ${result.runs ?? 0} answers, ${result.mentions ?? 0} named us.`;
+}
+
+function citationsRunText(result) {
+  return `Checked ${result.checked ?? 0} profiles: ${result.verified ?? 0} verified, ${result.dropped ?? 0} dropped.`;
+}
+
+const RANK_SKIP_TEXT = {
+  no_key: 'Skipped: the Worker has no DATAFORSEO_API_KEY.',
+  no_keywords: 'No keywords tracked. Add some in Settings first.',
+  api_failed: 'DataForSEO did not answer; nothing was queued or charged.',
+};
+
+function ranksRunText(result) {
+  if (RANK_SKIP_TEXT[result.skipped]) return RANK_SKIP_TEXT[result.skipped];
+  if (result.posted) {
+    return `Queued ${plural(result.posted, 'keyword', 'keywords')} on the standard queue (~$${(result.cost ?? 0).toFixed(4)}). Results land on later cron ticks.`;
+  }
+  return `Collected ${plural(result.collected ?? 0, 'keyword', 'keywords')}; ${result.pending ?? 0} still queued.`;
+}
+
+function cycleRunText(result) {
+  if (result.filed) return `Filed #${result.id}. An agent takes the worst findings next.`;
+  const reason = CYCLE_REASON[result.reason] ?? result.reason ?? 'unknown reason';
+  return `Nothing filed: ${reason}${result.id ? ` (#${result.id})` : ''}.`;
+}
+
+/** The toast text for a run outcome, one small formatter per run kind. */
+const RUN_TEXT = { audit: auditRunText, geo: geoRunText, citations: citationsRunText, ranks: ranksRunText, cycle: cycleRunText };
+const doneText = () => 'Done.';
+
 function runText(result) {
   if (!result || typeof result !== 'object') return 'Done.';
-  if (result.what === 'audit') {
-    const hosts = result.hosts ?? [];
-    if (!hosts.length) return 'The audit ran but no host answered.';
-    return hosts
-      .map((h) => `${h.host}: ${h.pages ?? 0} pages, average ${h.averageScore ?? 0}, ${h.opened ?? 0} opened, ${h.resolved ?? 0} resolved`)
-      .join('. ')
-      .concat('.');
-  }
-  if (result.what === 'geo') {
-    if (result.skipped === 'no_key') return 'Skipped: the Worker has no DEEPSEEK_API_KEY.';
-    return `Asked ${result.questions ?? 0} questions, kept ${result.runs ?? 0} answers, ${result.mentions ?? 0} named us.`;
-  }
-  if (result.what === 'citations') {
-    return `Checked ${result.checked ?? 0} profiles: ${result.verified ?? 0} verified, ${result.dropped ?? 0} dropped.`;
-  }
-  if (result.what === 'ranks') {
-    if (result.skipped === 'no_key') return 'Skipped: the Worker has no DATAFORSEO_API_KEY.';
-    if (result.skipped === 'no_keywords') return 'No keywords tracked. Add some in Settings first.';
-    if (result.skipped === 'api_failed') return 'DataForSEO did not answer; nothing was queued or charged.';
-    if (result.posted) {
-      return `Queued ${plural(result.posted, 'keyword', 'keywords')} on the standard queue (~$${(result.cost ?? 0).toFixed(4)}). Results land on later cron ticks.`;
-    }
-    return `Collected ${plural(result.collected ?? 0, 'keyword', 'keywords')}; ${result.pending ?? 0} still queued.`;
-  }
-  if (result.what === 'cycle') {
-    if (result.filed) return `Filed #${result.id}. An agent takes the worst findings next.`;
-    const reason = CYCLE_REASON[result.reason] ?? result.reason ?? 'unknown reason';
-    return `Nothing filed: ${reason}${result.id ? ` (#${result.id})` : ''}.`;
-  }
-  return 'Done.';
+  return (RUN_TEXT[result.what] ?? doneText)(result);
 }
 
 function guideCycleText(result) {
@@ -435,198 +471,261 @@ const coverageState = (entry) =>
         ? { state: 'guide_attempted', tone: 'warn', label: 'Attempted' }
         : { state: 'guide_none', tone: 'neutral', label: 'No page yet' };
 
+/** The counts and lookups the overview cards share. */
+function overviewSummary(overview) {
+  const coverage = overview.coverage ?? [];
+  const citations = overview.citations ?? {};
+  return {
+    held: overview.cycle?.held,
+    coverage,
+    covered: coverage.filter((entry) => entry.guide).length,
+    rank: overview.rank ?? {},
+    citations,
+    citationTotal: CITATION_STATUSES.reduce((sum, status) => sum + (citations[status] ?? 0), 0),
+    openFindings: overview.hosts.reduce((sum, host) => sum + (host.findings?.open ?? 0), 0),
+  };
+}
+
 function OverviewTab({ desk, cadence }) {
   const { overview, openTicket, writeGuide, guideBusy } = desk;
-  const [showAllGuides, setShowAllGuides] = useState(false);
-  const held = overview.cycle?.held;
-  const coverage = overview.coverage ?? [];
-  const covered = coverage.filter((entry) => entry.guide).length;
-  const guideShown = showAllGuides ? coverage : coverage.slice(0, 5);
-  const rank = overview.rank ?? {};
-  const citations = overview.citations ?? {};
-  const citationTotal = CITATION_STATUSES.reduce((sum, status) => sum + (citations[status] ?? 0), 0);
-  const openFindings = overview.hosts.reduce((sum, host) => sum + (host.findings?.open ?? 0), 0);
+  const { held, coverage, covered, rank, citations, citationTotal, openFindings } = overviewSummary(overview);
 
   return (
     <div className="ui-split">
       <div className="ui-split__main">
-        {held?.held ? (
-          <div className="aw-banner aw-banner--warn">
-            Google core update in progress: content rewrites paused until {longDay(held.until)}.
-            {held.since ? <span className="aw-muted"> Started {longDay(held.since)}.</span> : null}
-          </div>
-        ) : null}
+        <HeldBanner held={held} />
 
         <div className="aw-seo-strip">
-          <StatRow
-            items={[
-              ...overview.hosts.map((host) => ({ label: `${host.host} score`, value: host.averageScore, hint: plural(host.pages, 'page', 'pages') })),
-              { label: 'open findings', value: openFindings },
-              { label: 'assistant mention rate', value: pct(overview.geo.rate), hint: `${overview.geo.mentions} of ${overview.geo.runs} answers named us` },
-              { label: 'average Google position', value: hasValue(rank.avgPosition) ? rank.avgPosition : '—' },
-              { label: 'citations verified', value: `${citations.verified ?? 0} of ${citationTotal}` },
-              { label: 'targets with a guide', value: `${covered} of ${coverage.length}` },
-            ]}
-          />
+          <OverviewStats overview={overview} rank={rank} citations={citations} citationTotal={citationTotal} covered={covered} coverage={coverage} openFindings={openFindings} />
         </div>
 
         <div className="aw-seo-grid">
           {overview.hosts.map((host) => (
-            <section key={host.host} className="aw-seo-section">
-              <h3 className="aw-seo-section__title">
-                {host.host}
-                <span className="ui-note">{host.day ? `Audited ${shortDay(host.day)}` : 'No audit yet'}</span>
-              </h3>
-              <ScoreChart series={host.series ?? []} events={overview.events ?? []} today={overview.day} />
-              <p className="ui-meta">
-                <span><strong>{host.findings.high}</strong> high</span>
-                <span><strong>{host.findings.medium}</strong> medium</span>
-                <span><strong>{host.findings.low}</strong> low</span>
-                <span><strong>{host.findings.open}</strong> open</span>
-                <span><strong>{host.pages}</strong> {host.pages === 1 ? 'page' : 'pages'}</span>
-              </p>
-            </section>
+            <HostScoreSection key={host.host} host={host} events={overview.events ?? []} today={overview.day} />
           ))}
-          <section className="aw-seo-section">
-            <h3 className="aw-seo-section__title">
-              Assistant mentions
-              <span className="ui-note">Whether the assistants name us when buyers ask</span>
-            </h3>
-            <GeoChart weeks={overview.geo.weeks ?? []} />
-            <p className="ui-meta">
-              <span><strong>{overview.geo.mentions}</strong> mentions</span>
-              <span><strong>{overview.geo.runs}</strong> answers</span>
-              <span><strong>{pct(overview.geo.rate)}</strong> mention rate</span>
-            </p>
-          </section>
+          <GeoMentionSection geo={overview.geo} />
         </div>
 
         <div className="aw-seo-grid">
-          <section className="aw-seo-section">
-            <h3 className="aw-seo-section__title">Runs</h3>
-            <dl className="ui-props">
-              {cadence.map((entry) => (
-                <RunProp key={entry.key} entry={entry} />
-              ))}
-            </dl>
-          </section>
-
-          <section className="aw-seo-section">
-            <h3 className="aw-seo-section__title">Google rankings</h3>
-            <dl className="ui-props">
-              <dt>Tracking</dt>
-              <dd>{rank.rankReady ? <StateIndicator state="tracking_on" tone="ok" label="On" /> : <StateIndicator state="no_key" tone="bad" label="No API key" />}</dd>
-              <dt>Average position</dt>
-              <dd>{hasValue(rank.avgPosition) ? rank.avgPosition : '—'}</dd>
-              <dt>In the top 10</dt>
-              <dd>{rank.inTop10 ?? 0}</dd>
-              <dt>In the top 100</dt>
-              <dd>{rank.inTop100 ?? 0}</dd>
-              <dt>Swing</dt>
-              <dd title="Week over week; a few positions is normal">{swingText(rank.swing)}</dd>
-              <dt>Keywords</dt>
-              <dd>{plural(rank.keywords ?? 0, 'keyword', 'keywords')}</dd>
-              {rank.pending ? (
-                <>
-                  <dt>Queued</dt>
-                  <dd>{plural(rank.pending, 'task', 'tasks')}</dd>
-                </>
-              ) : null}
-            </dl>
-            <p className="ui-note aw-seo-gap">
-              {rank.rankReady
-                ? `Weekly Google positions for the keywords we sell against, last checked ${rank.latestDay ? shortDay(rank.latestDay) : 'never'}.`
-                : 'Add the DATAFORSEO_API_KEY secret to the intercom Worker to turn rank tracking on.'}
-            </p>
-          </section>
-
-          <section className="aw-seo-section">
-            <h3 className="aw-seo-section__title">
-              Citations
-              <span className="ui-note">Profile placements that can link back</span>
-            </h3>
-            <dl className="ui-props">
-              {CITATION_STATUSES.map((status) => (
-                <PropPair key={status} label={CITATION_OPTION[status]} value={citations[status] ?? 0} />
-              ))}
-            </dl>
-            <p className="ui-note aw-seo-gap">A weekly check keeps the verified ones honest.</p>
-          </section>
-
-          <section className="aw-seo-section">
-            <h3 className="aw-seo-section__title">Fix cycle</h3>
-            <dl className="ui-props">
-              <dt>Auto cycle</dt>
-              <dd>{overview.cycle.auto ? <StateIndicator state="cycle_on" tone="ok" label="On" /> : <StateIndicator state="cycle_off" tone="neutral" label="Off" />}</dd>
-              <dt>Open at medium or above</dt>
-              <dd>{overview.cycle.openFindings}</dd>
-              <dt>Due</dt>
-              <dd>{overview.cycle.wouldFile ? <StateIndicator state="cycle_due" tone="warn" label="A cycle would file" /> : 'No cycle due'}</dd>
-              <dt>Open ticket</dt>
-              <dd>{overview.cycle.openTicketId ? <TicketLink id={overview.cycle.openTicketId} openTicket={openTicket} /> : <span className="ui-note">None</span>}</dd>
-              {held?.held ? (
-                <>
-                  <dt>Rewrites</dt>
-                  <dd>Paused until {longDay(held.until)}</dd>
-                </>
-              ) : null}
-            </dl>
-          </section>
+          <RunsSection cadence={cadence} />
+          <RankSection rank={rank} />
+          <CitationsSection citations={citations} />
+          <CycleSection cycle={overview.cycle} held={held} openTicket={openTicket} />
         </div>
 
-        <section className="aw-seo-section">
-          <div className="aw-seo-section__head">
-            <h3 className="aw-seo-section__title">
-              Guide coverage
-              <span className="ui-note">
-                {covered} of {coverage.length} targets have a page
-              </span>
-            </h3>
-            <Button size="sm" disabled={guideBusy} onClick={writeGuide}>
-              {guideBusy ? 'Filing…' : 'Write a guide now'}
-            </Button>
-          </div>
-          <p className="ui-note">
-            Every rank keyword and buyer question gets a guide on ptechsolutions.net.{' '}
-            {overview.guidesAt ? `guides.json was read ${ago(overview.guidesAt)} ago.` : 'The site has not been read for guides yet.'}
-          </p>
-          <DataTable
-            label="Guide coverage"
-            rows={guideShown}
-            rowKey={(entry) => `${entry.kind}:${entry.target}`}
-            empty={{ title: 'No guide targets yet', hint: 'Add rank keywords or buyer questions in Settings and the desk starts filing guide cycles.' }}
-            columns={[
-              { key: 'target', header: 'Target', render: (entry) => <span title={entry.target}>{entry.target}</span> },
-              { key: 'kind', header: 'Kind', fit: true, render: (entry) => <MetaChip>{entry.kind === 'keyword' ? 'Keyword' : 'Question'}</MetaChip> },
-              { key: 'state', header: 'State', fit: true, render: (entry) => <StateIndicator {...coverageState(entry)} /> },
-              {
-                key: 'guide',
-                header: 'Guide',
-                render: (entry) =>
-                  entry.guide ? (
-                    <OutLink href={entry.guide.url}>{entry.guide.title}</OutLink>
-                  ) : entry.inProgress ? (
-                    <span className="ui-note">
-                      Writing in <TicketLink id={entry.inProgress} openTicket={openTicket} />
-                    </span>
-                  ) : entry.lastAttemptAt ? (
-                    <span className="ui-note">Attempted {instantDay(entry.lastAttemptAt)}</span>
-                  ) : (
-                    <span className="ui-note">—</span>
-                  ),
-              },
-            ]}
-          />
-          {coverage.length > 5 ? (
-            <div className="ui-actions">
-              <Button size="sm" kind="ghost" aria-expanded={showAllGuides} onClick={() => setShowAllGuides((shown) => !shown)}>
-                {showAllGuides ? 'Show fewer' : `Show all (${coverage.length})`}
-              </Button>
-            </div>
-          ) : null}
-        </section>
+        <GuideCoverage coverage={coverage} covered={covered} guidesAt={overview.guidesAt} openTicket={openTicket} writeGuide={writeGuide} guideBusy={guideBusy} />
       </div>
     </div>
+  );
+}
+
+/** Core-update hold banner: content rewrites stay paused until it ends. */
+function HeldBanner({ held }) {
+  if (!held?.held) return null;
+  return (
+    <div className="aw-banner aw-banner--warn">
+      Google core update in progress: content rewrites paused until {longDay(held.until)}.
+      {held.since ? <span className="aw-muted"> Started {longDay(held.since)}.</span> : null}
+    </div>
+  );
+}
+
+function OverviewStats({ overview, rank, citations, citationTotal, covered, coverage, openFindings }) {
+  return (
+    <StatRow
+      items={[
+        ...overview.hosts.map((host) => ({ label: `${host.host} score`, value: host.averageScore, hint: plural(host.pages, 'page', 'pages') })),
+        { label: 'open findings', value: openFindings },
+        { label: 'assistant mention rate', value: pct(overview.geo.rate), hint: `${overview.geo.mentions} of ${overview.geo.runs} answers named us` },
+        { label: 'average Google position', value: hasValue(rank.avgPosition) ? rank.avgPosition : '—' },
+        { label: 'citations verified', value: `${citations.verified ?? 0} of ${citationTotal}` },
+        { label: 'targets with a guide', value: `${covered} of ${coverage.length}` },
+      ]}
+    />
+  );
+}
+
+/** One host's score line, finding counts and page count. */
+function HostScoreSection({ host, events, today }) {
+  return (
+    <section className="aw-seo-section">
+      <h3 className="aw-seo-section__title">
+        {host.host}
+        <span className="ui-note">{host.day ? `Audited ${shortDay(host.day)}` : 'No audit yet'}</span>
+      </h3>
+      <ScoreChart series={host.series ?? []} events={events} today={today} />
+      <p className="ui-meta">
+        <span><strong>{host.findings.high}</strong> high</span>
+        <span><strong>{host.findings.medium}</strong> medium</span>
+        <span><strong>{host.findings.low}</strong> low</span>
+        <span><strong>{host.findings.open}</strong> open</span>
+        <span><strong>{host.pages}</strong> {host.pages === 1 ? 'page' : 'pages'}</span>
+      </p>
+    </section>
+  );
+}
+
+function GeoMentionSection({ geo }) {
+  return (
+    <section className="aw-seo-section">
+      <h3 className="aw-seo-section__title">
+        Assistant mentions
+        <span className="ui-note">Whether the assistants name us when buyers ask</span>
+      </h3>
+      <GeoChart weeks={geo.weeks ?? []} />
+      <p className="ui-meta">
+        <span><strong>{geo.mentions}</strong> mentions</span>
+        <span><strong>{geo.runs}</strong> answers</span>
+        <span><strong>{pct(geo.rate)}</strong> mention rate</span>
+      </p>
+    </section>
+  );
+}
+
+function RunsSection({ cadence }) {
+  return (
+    <section className="aw-seo-section">
+      <h3 className="aw-seo-section__title">Runs</h3>
+      <dl className="ui-props">
+        {cadence.map((entry) => (
+          <RunProp key={entry.key} entry={entry} />
+        ))}
+      </dl>
+    </section>
+  );
+}
+
+function RankSection({ rank }) {
+  return (
+    <section className="aw-seo-section">
+      <h3 className="aw-seo-section__title">Google rankings</h3>
+      <dl className="ui-props">
+        <dt>Tracking</dt>
+        <dd>{rank.rankReady ? <StateIndicator state="tracking_on" tone="ok" label="On" /> : <StateIndicator state="no_key" tone="bad" label="No API key" />}</dd>
+        <dt>Average position</dt>
+        <dd>{hasValue(rank.avgPosition) ? rank.avgPosition : '—'}</dd>
+        <dt>In the top 10</dt>
+        <dd>{rank.inTop10 ?? 0}</dd>
+        <dt>In the top 100</dt>
+        <dd>{rank.inTop100 ?? 0}</dd>
+        <dt>Swing</dt>
+        <dd title="Week over week; a few positions is normal">{swingText(rank.swing)}</dd>
+        <dt>Keywords</dt>
+        <dd>{plural(rank.keywords ?? 0, 'keyword', 'keywords')}</dd>
+        {rank.pending ? (
+          <>
+            <dt>Queued</dt>
+            <dd>{plural(rank.pending, 'task', 'tasks')}</dd>
+          </>
+        ) : null}
+      </dl>
+      <p className="ui-note aw-seo-gap">
+        {rank.rankReady
+          ? `Weekly Google positions for the keywords we sell against, last checked ${rank.latestDay ? shortDay(rank.latestDay) : 'never'}.`
+          : 'Add the DATAFORSEO_API_KEY secret to the intercom Worker to turn rank tracking on.'}
+      </p>
+    </section>
+  );
+}
+
+function CitationsSection({ citations }) {
+  return (
+    <section className="aw-seo-section">
+      <h3 className="aw-seo-section__title">
+        Citations
+        <span className="ui-note">Profile placements that can link back</span>
+      </h3>
+      <dl className="ui-props">
+        {CITATION_STATUSES.map((status) => (
+          <PropPair key={status} label={CITATION_OPTION[status]} value={citations[status] ?? 0} />
+        ))}
+      </dl>
+      <p className="ui-note aw-seo-gap">A weekly check keeps the verified ones honest.</p>
+    </section>
+  );
+}
+
+function CycleSection({ cycle, held, openTicket }) {
+  return (
+    <section className="aw-seo-section">
+      <h3 className="aw-seo-section__title">Fix cycle</h3>
+      <dl className="ui-props">
+        <dt>Auto cycle</dt>
+        <dd>{cycle.auto ? <StateIndicator state="cycle_on" tone="ok" label="On" /> : <StateIndicator state="cycle_off" tone="neutral" label="Off" />}</dd>
+        <dt>Open at medium or above</dt>
+        <dd>{cycle.openFindings}</dd>
+        <dt>Due</dt>
+        <dd>{cycle.wouldFile ? <StateIndicator state="cycle_due" tone="warn" label="A cycle would file" /> : 'No cycle due'}</dd>
+        <dt>Open ticket</dt>
+        <dd>{cycle.openTicketId ? <TicketLink id={cycle.openTicketId} openTicket={openTicket} /> : <span className="ui-note">None</span>}</dd>
+        {held?.held ? (
+          <>
+            <dt>Rewrites</dt>
+            <dd>Paused until {longDay(held.until)}</dd>
+          </>
+        ) : null}
+      </dl>
+    </section>
+  );
+}
+
+/** The guide cell: a live page, a ticket writing one, a past attempt, or nothing. */
+function GuideCell({ entry, openTicket }) {
+  if (entry.guide) return <OutLink href={entry.guide.url}>{entry.guide.title}</OutLink>;
+  if (entry.inProgress) {
+    return (
+      <span className="ui-note">
+        Writing in <TicketLink id={entry.inProgress} openTicket={openTicket} />
+      </span>
+    );
+  }
+  if (entry.lastAttemptAt) return <span className="ui-note">Attempted {instantDay(entry.lastAttemptAt)}</span>;
+  return <span className="ui-note">—</span>;
+}
+
+const guideColumns = (openTicket) => [
+  { key: 'target', header: 'Target', render: (entry) => <span title={entry.target}>{entry.target}</span> },
+  { key: 'kind', header: 'Kind', fit: true, render: (entry) => <MetaChip>{entry.kind === 'keyword' ? 'Keyword' : 'Question'}</MetaChip> },
+  { key: 'state', header: 'State', fit: true, render: (entry) => <StateIndicator {...coverageState(entry)} /> },
+  { key: 'guide', header: 'Guide', render: (entry) => <GuideCell entry={entry} openTicket={openTicket} /> },
+];
+
+/** Guide coverage: every keyword and question target, capped at five rows until expanded. */
+function GuideCoverage({ coverage, covered, guidesAt, openTicket, writeGuide, guideBusy }) {
+  const [showAll, setShowAll] = useState(false);
+  const shown = showAll ? coverage : coverage.slice(0, 5);
+  return (
+    <section className="aw-seo-section">
+      <div className="aw-seo-section__head">
+        <h3 className="aw-seo-section__title">
+          Guide coverage
+          <span className="ui-note">
+            {covered} of {coverage.length} targets have a page
+          </span>
+        </h3>
+        <Button size="sm" disabled={guideBusy} onClick={writeGuide}>
+          {guideBusy ? 'Filing…' : 'Write a guide now'}
+        </Button>
+      </div>
+      <p className="ui-note">
+        Every rank keyword and buyer question gets a guide on ptechsolutions.net.{' '}
+        {guidesAt ? `guides.json was read ${ago(guidesAt)} ago.` : 'The site has not been read for guides yet.'}
+      </p>
+      <DataTable
+        label="Guide coverage"
+        rows={shown}
+        rowKey={(entry) => `${entry.kind}:${entry.target}`}
+        empty={{ title: 'No guide targets yet', hint: 'Add rank keywords or buyer questions in Settings and the desk starts filing guide cycles.' }}
+        columns={guideColumns(openTicket)}
+      />
+      {coverage.length > 5 ? (
+        <div className="ui-actions">
+          <Button size="sm" kind="ghost" aria-expanded={showAll} onClick={() => setShowAll((value) => !value)}>
+            {showAll ? 'Show fewer' : `Show all (${coverage.length})`}
+          </Button>
+        </div>
+      ) : null}
+    </section>
   );
 }
 
@@ -900,6 +999,87 @@ const PAGE_SORTS = {
   issues: (page) => (page.issues ?? []).length,
 };
 
+/** DataTable state from a {data, error} pair: rows win, else error, else loading. */
+const tableState = (data, error) => (data ? 'ready' : error ? 'error' : 'loading');
+
+/** Page rows in the chosen sort, with path as the stable tiebreak. */
+function sortPages(pages, sort) {
+  const get = PAGE_SORTS[sort.key] ?? PAGE_SORTS.score;
+  return [...pages].sort((a, b) => (get(a) > get(b) ? 1 : get(a) < get(b) ? -1 : 0) * sort.dir || a.path.localeCompare(b.path));
+}
+
+/** Audit days the picker offers: every loaded day, plus the data's own day if missing. */
+function dayOptionsFor(data) {
+  const options = [...(data?.days ?? [])];
+  if (data?.day && !options.includes(data.day)) options.push(data.day);
+  return options;
+}
+
+/** Next sort state: the same column flips direction; a new 'issues' column starts descending. */
+const nextSort = (current, column) => ({ key: column, dir: current.key === column ? -current.dir : column === 'issues' ? -1 : 1 });
+
+const PAGES_COLUMNS = [
+  { key: 'n', header: '#', numeric: true, render: (_, i) => i + 1 },
+  {
+    key: 'path',
+    header: 'Page',
+    sortable: true,
+    render: (page) => (
+      <span title={pageUrl(page)}>
+        {page.path}
+        {page.status !== 200 ? (
+          <>
+            {' '}
+            <StateIndicator state="http_error" tone="bad" label={`HTTP ${page.status}`} />
+          </>
+        ) : null}
+      </span>
+    ),
+  },
+  { key: 'score', header: 'Score', numeric: true, sortable: true, render: (page) => page.score },
+  { key: 'canonical', header: 'Canonical', fit: true, render: (page) => <StateIndicator {...canonicalProps(page)} /> },
+  { key: 'issues', header: 'Issues', numeric: true, sortable: true, render: (page) => (page.issues ?? []).length },
+];
+
+/** Host pick: a Segmented for two or three hosts, a select for more. */
+function HostPicker({ hosts, value, onPick }) {
+  if (hosts.length > 1 && hosts.length <= 3) {
+    return <Segmented label="Host" value={value} options={hosts.map((name) => ({ value: name, label: name }))} onChange={onPick} />;
+  }
+  return (
+    <select value={value} aria-label="Host" onChange={(event) => onPick(event.target.value)}>
+      {hosts.map((name) => (
+        <option key={name} value={name}>
+          {name}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+/** The loaded day's average score and page count, shown beside the filters. */
+function PagesMeta({ data }) {
+  if (!data) return null;
+  return (
+    <span className="aw-seo-filters__meta">
+      {data.averageScore} average · {plural(data.pages?.length ?? 0, 'page', 'pages')}
+    </span>
+  );
+}
+
+/** Audit day pick from the days the data covers. */
+function DayPicker({ options, value, onChange }) {
+  return (
+    <select value={value} aria-label="Day" onChange={(event) => onChange(event.target.value)}>
+      {options.map((day) => (
+        <option key={day} value={day}>
+          {longDay(day)}
+        </option>
+      ))}
+    </select>
+  );
+}
+
 function PagesView({ desk, switcher }) {
   const { api, hosts, tick, run, busy, writeGuide, guideBusy } = desk;
   const [host, setHost] = useState(hosts[0] ?? 'ptechsolutions.net');
@@ -923,15 +1103,14 @@ function PagesView({ desk, switcher }) {
     void load();
   }, [load, tick]);
 
-  const rows = useMemo(() => {
-    const get = PAGE_SORTS[sort.key] ?? PAGE_SORTS.score;
-    return [...(data?.pages ?? [])].sort((a, b) => (get(a) > get(b) ? 1 : get(a) < get(b) ? -1 : 0) * sort.dir || a.path.localeCompare(b.path));
-  }, [data, sort]);
+  const rows = useMemo(() => sortPages(data?.pages ?? [], sort), [data, sort]);
   const { key, selected, select, close } = useSelection(rows, (page) => page.id);
 
-  const selectedDay = day || data?.day || '';
-  const dayOptions = [...(data?.days ?? [])];
-  if (data?.day && !dayOptions.includes(data.day)) dayOptions.push(data.day);
+  const pickHost = (name) => {
+    setHost(name);
+    setDay('');
+    close();
+  };
 
   return (
     <SeoSplit
@@ -944,53 +1123,16 @@ function PagesView({ desk, switcher }) {
     >
       <div className="aw-seo-filters" role="toolbar" aria-label="Audit filters">
         {switcher}
-        {hosts.length > 1 && hosts.length <= 3 ? (
-          <Segmented
-            label="Host"
-            value={host}
-            options={hosts.map((name) => ({ value: name, label: name }))}
-            onChange={(value) => {
-              setHost(value);
-              setDay('');
-              close();
-            }}
-          />
-        ) : (
-          <select
-            value={host}
-            aria-label="Host"
-            onChange={(event) => {
-              setHost(event.target.value);
-              setDay('');
-              close();
-            }}
-          >
-            {hosts.map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </select>
-        )}
-        <select value={selectedDay} aria-label="Day" onChange={(event) => setDay(event.target.value)}>
-          {dayOptions.map((value) => (
-            <option key={value} value={value}>
-              {longDay(value)}
-            </option>
-          ))}
-        </select>
-        {data ? (
-          <span className="aw-seo-filters__meta">
-            {data.averageScore} average · {plural(data.pages?.length ?? 0, 'page', 'pages')}
-          </span>
-        ) : null}
+        <HostPicker hosts={hosts} value={host} onPick={pickHost} />
+        <DayPicker options={dayOptionsFor(data)} value={day || data?.day || ''} onChange={setDay} />
+        <PagesMeta data={data} />
       </div>
 
       {error && data ? <ErrorNote error={error} onRetry={load} /> : null}
 
       <DataTable
         label="Audited pages"
-        state={!data && !error ? 'loading' : !data && error ? 'error' : 'ready'}
+        state={tableState(data, error)}
         error={error}
         onRetry={load}
         rows={rows}
@@ -999,39 +1141,119 @@ function PagesView({ desk, switcher }) {
         onSelect={select}
         onOpen={select}
         sort={sort}
-        onSort={(column) => setSort((s) => ({ key: column, dir: s.key === column ? -s.dir : column === 'issues' ? -1 : 1 }))}
+        onSort={(column) => setSort((s) => nextSort(s, column))}
         empty={{ title: 'No audit for this day', hint: 'Pick another day, or run an audit from the page header.' }}
-        columns={[
-          { key: 'n', header: '#', numeric: true, render: (_, i) => i + 1 },
-          {
-            key: 'path',
-            header: 'Page',
-            sortable: true,
-            render: (page) => (
-              <span title={pageUrl(page)}>
-                {page.path}
-                {page.status !== 200 ? (
-                  <>
-                    {' '}
-                    <StateIndicator state="http_error" tone="bad" label={`HTTP ${page.status}`} />
-                  </>
-                ) : null}
-              </span>
-            ),
-          },
-          { key: 'score', header: 'Score', numeric: true, sortable: true, render: (page) => page.score },
-          { key: 'canonical', header: 'Canonical', fit: true, render: (page) => <StateIndicator {...canonicalProps(page)} /> },
-          { key: 'issues', header: 'Issues', numeric: true, sortable: true, render: (page) => (page.issues ?? []).length },
-        ]}
+        columns={PAGES_COLUMNS}
       />
     </SeoSplit>
+  );
+}
+
+/** A page's findings, worst first. */
+function PageFindingsSection({ issues }) {
+  return (
+    <section className="ui-section">
+      <SectionTitle>Findings · {issues.length}</SectionTitle>
+      {issues.length ? (
+        <ul className="aw-seo-list">
+          {issues.map((issue) => (
+            <li key={issue.code}>
+              <StateIndicator {...severityProps(issue.severity)} />
+              <span className="aw-mono">{issue.code}</span>
+              <span className="aw-seo-list__text">{issue.detail}</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="ui-note">No issues on this page.</p>
+      )}
+    </section>
+  );
+}
+
+function JsonLdSection({ types }) {
+  return (
+    <section className="ui-section">
+      <SectionTitle>JSON-LD</SectionTitle>
+      {types.length ? (
+        <div className="ui-meta">
+          {types.map((type) => (
+            <MetaChip key={type} mono>
+              {type}
+            </MetaChip>
+          ))}
+        </div>
+      ) : (
+        <p className="ui-note">No structured data on this page.</p>
+      )}
+    </section>
+  );
+}
+
+/** Title and description rows, with their length notes. */
+function PageTextProps({ page }) {
+  const titleOff = page.titleLen > 65 || page.titleLen < 15;
+  return (
+    <>
+      <dt>Title</dt>
+      <dd title={page.title ?? ''}>
+        {page.title || <span className="ui-note">No title</span>}
+        <span className="ui-note">
+          {' '}
+          · {page.titleLen} characters{titleOff ? ', outside 15–65' : ''}
+        </span>
+      </dd>
+      <dt>Description</dt>
+      <dd>
+        {page.description || <span className="ui-note">No description</span>}
+        <span className="ui-note">
+          {' '}
+          · {page.descLen} characters{page.descLen > 160 ? ', over 160' : ''}
+        </span>
+      </dd>
+    </>
+  );
+}
+
+/** Canonical, indexing and performance rows for one audited page. */
+function PageTechProps({ page, day }) {
+  return (
+    <>
+      <dt>Canonical</dt>
+      <dd>
+        <StateIndicator {...canonicalProps(page)} />
+        {page.canonical ? <span className="ui-note"> {page.canonical}</span> : null}
+      </dd>
+      <dt>Hreflang</dt>
+      <dd>{page.hreflangCount}</dd>
+      <dt>H1</dt>
+      <dd>
+        {page.h1Count}
+        {page.h1Count === 1 ? null : <span className="ui-note"> · expected 1</span>}
+      </dd>
+      <dt>Load</dt>
+      <dd>
+        {page.ms} ms{page.ms > 1500 ? <span className="ui-note"> · slow</span> : null}
+      </dd>
+      <dt>Sitemap</dt>
+      <dd>{page.inSitemap ? 'Listed' : 'Not listed'}</dd>
+      <dt>llms.txt</dt>
+      <dd>{page.inLlms ? 'Listed' : 'Not listed'}</dd>
+      <dt>HTTP</dt>
+      <dd>{page.status}</dd>
+      {day ? (
+        <>
+          <dt>Audited</dt>
+          <dd>{longDay(day)}</dd>
+        </>
+      ) : null}
+    </>
   );
 }
 
 function PageInspector({ page, day, onClose, onReaudit, busy, onWriteGuide, guideBusy }) {
   const issues = [...(page.issues ?? [])].sort(bySeverity);
   const types = page.jsonldTypes ?? [];
-  const titleOff = page.titleLen > 65 || page.titleLen < 15;
   return (
     <Inspector title={page.path} label={`Page ${page.path}`} storageKey="ptech.seo.inspector.w" defaultWidth={SEO_INSPECTOR_W} onClose={onClose}>
       <div className="ui-meta">
@@ -1058,85 +1280,14 @@ function PageInspector({ page, day, onClose, onReaudit, busy, onWriteGuide, guid
         </OutLink>
       </div>
 
-      <section className="ui-section">
-        <SectionTitle>Findings · {issues.length}</SectionTitle>
-        {issues.length ? (
-          <ul className="aw-seo-list">
-            {issues.map((issue) => (
-              <li key={issue.code}>
-                <StateIndicator {...severityProps(issue.severity)} />
-                <span className="aw-mono">{issue.code}</span>
-                <span className="aw-seo-list__text">{issue.detail}</span>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="ui-note">No issues on this page.</p>
-        )}
-      </section>
-
-      <section className="ui-section">
-        <SectionTitle>JSON-LD</SectionTitle>
-        {types.length ? (
-          <div className="ui-meta">
-            {types.map((type) => (
-              <MetaChip key={type} mono>
-                {type}
-              </MetaChip>
-            ))}
-          </div>
-        ) : (
-          <p className="ui-note">No structured data on this page.</p>
-        )}
-      </section>
+      <PageFindingsSection issues={issues} />
+      <JsonLdSection types={types} />
 
       <section className="ui-section">
         <SectionTitle>Page</SectionTitle>
         <dl className="ui-props">
-          <dt>Title</dt>
-          <dd title={page.title ?? ''}>
-            {page.title || <span className="ui-note">No title</span>}
-            <span className="ui-note">
-              {' '}
-              · {page.titleLen} characters{titleOff ? ', outside 15–65' : ''}
-            </span>
-          </dd>
-          <dt>Description</dt>
-          <dd>
-            {page.description || <span className="ui-note">No description</span>}
-            <span className="ui-note">
-              {' '}
-              · {page.descLen} characters{page.descLen > 160 ? ', over 160' : ''}
-            </span>
-          </dd>
-          <dt>Canonical</dt>
-          <dd>
-            <StateIndicator {...canonicalProps(page)} />
-            {page.canonical ? <span className="ui-note"> {page.canonical}</span> : null}
-          </dd>
-          <dt>Hreflang</dt>
-          <dd>{page.hreflangCount}</dd>
-          <dt>H1</dt>
-          <dd>
-            {page.h1Count}
-            {page.h1Count === 1 ? null : <span className="ui-note"> · expected 1</span>}
-          </dd>
-          <dt>Load</dt>
-          <dd>
-            {page.ms} ms{page.ms > 1500 ? <span className="ui-note"> · slow</span> : null}
-          </dd>
-          <dt>Sitemap</dt>
-          <dd>{page.inSitemap ? 'Listed' : 'Not listed'}</dd>
-          <dt>llms.txt</dt>
-          <dd>{page.inLlms ? 'Listed' : 'Not listed'}</dd>
-          <dt>HTTP</dt>
-          <dd>{page.status}</dd>
-          {day ? (
-            <>
-              <dt>Audited</dt>
-              <dd>{longDay(day)}</dd>
-            </>
-          ) : null}
+          <PageTextProps page={page} />
+          <PageTechProps page={page} day={day} />
         </dl>
       </section>
     </Inspector>
@@ -1203,46 +1354,28 @@ function FindingsView({ desk, switcher }) {
         ) : null
       }
     >
-      <div className="aw-seo-filters" role="toolbar" aria-label="Finding filters">
-        {switcher}
-        <Segmented
-          label="Finding status"
-          value={status}
-          options={[
-            { value: 'open', label: 'Open' },
-            { value: 'resolved', label: 'Resolved' },
-          ]}
-          onChange={(value) => {
-            setStatus(value);
-            setError(null);
-            close();
-          }}
-        />
-        <select
-          value={host}
-          aria-label="Host"
-          onChange={(event) => {
-            setHost(event.target.value);
-            close();
-          }}
-        >
-          <option value="">All hosts</option>
-          {hosts.map((name) => (
-            <option key={name} value={name}>
-              {name}
-            </option>
-          ))}
-        </select>
-        <span className="aw-seo-filters__meta">
-          {counts.high} high · {counts.medium} medium · {counts.low} low · {counts.open} open · {counts.resolved} resolved
-        </span>
-      </div>
+      <FindingsFilters
+        switcher={switcher}
+        status={status}
+        onStatus={(value) => {
+          setStatus(value);
+          setError(null);
+          close();
+        }}
+        host={host}
+        onHost={(value) => {
+          setHost(value);
+          close();
+        }}
+        hosts={hosts}
+        counts={counts}
+      />
 
       {error && data ? <ErrorNote error={error} onRetry={load} /> : null}
 
       <DataTable
         label="Findings"
-        state={!data && !error ? 'loading' : !data && error ? 'error' : 'ready'}
+        state={tableState(data, error)}
         error={error}
         onRetry={load}
         rows={rows}
@@ -1250,28 +1383,68 @@ function FindingsView({ desk, switcher }) {
         selected={key}
         onSelect={select}
         onOpen={select}
-        empty={{
-          title: resolved ? 'No resolved findings for this filter' : 'No open findings for this filter',
-          hint: resolved ? 'Findings land here once a later audit no longer sees them.' : 'A clean host: the next audit opens new findings as they appear.',
-        }}
-        columns={[
-          { key: 'severity', header: 'Severity', fit: true, render: (finding) => <StateIndicator {...severityProps(finding.severity)} /> },
-          { key: 'detail', header: 'Finding', render: (finding) => <span title={finding.detail}>{finding.detail}</span> },
-          { key: 'page', header: 'Page', render: (finding) => <span title={`https://${finding.host}${finding.path}`}>{finding.path}</span> },
-          { key: 'host', header: 'Host', fit: true, render: (finding) => finding.host },
-          {
-            key: 'seen',
-            header: resolved ? 'Resolved' : 'First seen',
-            fit: true,
-            render: (finding) =>
-              resolved ? (finding.resolvedAt ? `${ago(finding.resolvedAt)} ago` : '—') : <span title={when(finding.firstSeen)}>{ago(finding.firstSeen)} ago</span>,
-          },
-          { key: 'ticket', header: 'Ticket', fit: true, render: (finding) => <TicketLink id={finding.ticketId} openTicket={openTicket} /> },
-        ]}
+        empty={resolved ? FINDING_EMPTY.resolved : FINDING_EMPTY.open}
+        columns={findingColumns(resolved, openTicket)}
       />
     </SeoSplit>
   );
 }
+
+/** The finding list's status segmented and host select, with live counts. */
+function FindingsFilters({ switcher, status, onStatus, host, onHost, hosts, counts }) {
+  return (
+    <div className="aw-seo-filters" role="toolbar" aria-label="Finding filters">
+      {switcher}
+      <Segmented
+        label="Finding status"
+        value={status}
+        options={[
+          { value: 'open', label: 'Open' },
+          { value: 'resolved', label: 'Resolved' },
+        ]}
+        onChange={onStatus}
+      />
+      <select value={host} aria-label="Host" onChange={(event) => onHost(event.target.value)}>
+        <option value="">All hosts</option>
+        {hosts.map((name) => (
+          <option key={name} value={name}>
+            {name}
+          </option>
+        ))}
+      </select>
+      <span className="aw-seo-filters__meta">
+        {counts.high} high · {counts.medium} medium · {counts.low} low · {counts.open} open · {counts.resolved} resolved
+      </span>
+    </div>
+  );
+}
+
+const FINDING_EMPTY = {
+  open: {
+    title: 'No open findings for this filter',
+    hint: 'A clean host: the next audit opens new findings as they appear.',
+  },
+  resolved: {
+    title: 'No resolved findings for this filter',
+    hint: 'Findings land here once a later audit no longer sees them.',
+  },
+};
+
+/** Finding columns; the 'seen' column means resolved-at on the resolved list. */
+const findingColumns = (resolved, openTicket) => [
+  { key: 'severity', header: 'Severity', fit: true, render: (finding) => <StateIndicator {...severityProps(finding.severity)} /> },
+  { key: 'detail', header: 'Finding', render: (finding) => <span title={finding.detail}>{finding.detail}</span> },
+  { key: 'page', header: 'Page', render: (finding) => <span title={`https://${finding.host}${finding.path}`}>{finding.path}</span> },
+  { key: 'host', header: 'Host', fit: true, render: (finding) => finding.host },
+  {
+    key: 'seen',
+    header: resolved ? 'Resolved' : 'First seen',
+    fit: true,
+    render: (finding) =>
+      resolved ? (finding.resolvedAt ? `${ago(finding.resolvedAt)} ago` : '—') : <span title={when(finding.firstSeen)}>{ago(finding.firstSeen)} ago</span>,
+  },
+  { key: 'ticket', header: 'Ticket', fit: true, render: (finding) => <TicketLink id={finding.ticketId} openTicket={openTicket} /> },
+];
 
 function FindingInspector({ finding, resolved, onClose, openTicket, onDismiss, dismissing }) {
   const url = `https://${finding.host}${finding.path}`;
@@ -1418,112 +1591,152 @@ function GeoTab({ desk }) {
       select(row);
     }
   };
+  const pickMode = (next) => {
+    setMode(next);
+    close();
+  };
 
   return (
     <SeoSplit
       onClose={close}
-      inspector={selected ? (mode === 'sources'
-        ? <SourceInspector entry={selected} onClose={close} onQuestion={openQuestion} />
-        : <AnswerInspector entry={selected} onClose={close} onProbe={() => run('geo')} busy={busy} engineReady={data?.engineReady !== false} />) : null}
+      inspector={selected ? <GeoInspector mode={mode} entry={selected} onClose={close} onQuestion={openQuestion} onProbe={() => run('geo')} busy={busy} engineReady={data?.engineReady !== false} /> : null}
     >
-      {data?.engineReady === false ? (
-        <div className="aw-banner aw-banner--warn">
-          The probe is off: the Worker has no DEEPSEEK_API_KEY. The desk keeps the questions, and the probe runs once the key is set.
-        </div>
-      ) : null}
+      <GeoKeyBanner data={data} />
+      <GeoStats data={data} />
 
-      {data ? (
-        <div className="aw-seo-strip">
-          <StatRow
-            items={[
-              { label: 'mention rate', value: pct(data.summary.rate) },
-              { label: 'mentions', value: data.summary.mentions },
-              { label: 'answers', value: data.summary.runs },
-              { label: 'questions asked weekly', value: data.questions.length },
-            ]}
-          />
-        </div>
-      ) : null}
-
-      <div className="aw-seo-modes">
-        <Segmented
-          aria-label="AI answers view"
-          value={mode}
-          onChange={(next) => { setMode(next); close(); }}
-          options={[
-            { value: 'questions', label: `Questions · ${rows.length}` },
-            { value: 'sources', label: `Sources · ${sources.length}` },
-          ]}
-        />
-        {mode === 'sources' ? <span className="ui-note">Domains AI answers cited instead of us; open a question to act on it.</span> : null}
-      </div>
+      <GeoModePicker mode={mode} questionCount={rows.length} sourceCount={sources.length} onChange={pickMode} />
 
       {error && data ? <ErrorNote error={error} onRetry={retry} /> : null}
 
-      {data ? (
-        <details className="ui-disclosure">
-          <summary>
-            Last 12 weeks
-            <span className="ui-disclosure__hint">{pct(data.summary.rate)} of answers named us</span>
-          </summary>
-          <div className="ui-disclosure__body">
-            <GeoChart weeks={data.weeks ?? []} />
-          </div>
-        </details>
-      ) : null}
+      <GeoWeeks data={data} />
 
-      {mode === 'questions' ? (
-      <DataTable
-        label="Buyer questions"
-        state={!data && !error ? 'loading' : !data && error ? 'error' : 'ready'}
-        error={error}
-        onRetry={retry}
-        rows={rows}
-        rowKey={(entry) => entry.question}
-        selected={key}
-        onSelect={select}
-        onOpen={select}
-        empty={{ title: 'No questions set', hint: 'Add buyer questions in Settings and the weekly probe asks them.' }}
-        columns={[
-          {
-            key: 'question',
-            header: 'Question',
-            render: (entry) => (
-              <span title={entry.question}>
-                {entry.question}
-                {!entry.tracked ? <span className="ui-note"> · no longer asked</span> : null}
-              </span>
-            ),
-          },
-          { key: 'asked', header: 'Asked', numeric: true, render: (entry) => entry.runs.length },
-          { key: 'coverage', header: 'Coverage', fit: true, render: (entry) => <StateIndicator {...coverageProps(entry)} title={entry.runs.length ? `${entry.named} of ${entry.runs.length} answers named us` : undefined} /> },
-          { key: 'checked', header: 'Last checked', fit: true, render: (entry) => (entry.latest ? shortDay(entry.latest.day) : '—') },
-        ]}
-      />
-      ) : (
-        <DataTable
-          label="Cited sources"
-          state={!data && !error ? 'loading' : !data && error ? 'error' : 'ready'}
-          error={error}
-          onRetry={retry}
-          rows={sources}
-          rowKey={(entry) => entry.domain}
-          selected={key}
-          onSelect={select}
-          onOpen={select}
-          empty={{ title: 'No cited sources yet', hint: 'Run the GEO probe; it keeps the URLs each answer cited.' }}
-          columns={[
-            { key: 'domain', header: 'Source', render: (entry) => <span title={entry.urls.join('\n')}>{entry.domain}</span> },
-            { key: 'count', header: 'Cited in', numeric: true, fit: true, render: (entry) => entry.count },
-            { key: 'questions', header: 'Questions', render: (entry) => entry.questions.join(' · ') },
-            { key: 'latest', header: 'Last seen', fit: true, render: (entry) => (entry.latest ? shortDay(entry.latest) : '—') },
-          ]}
-        />
-      )}
+      <GeoTable mode={mode} data={data} error={error} rows={rows} sources={sources} selected={key} select={select} onRetry={retry} />
       <p className="ui-note aw-seo-gap">
         Each weekly probe asks every question once and keeps whether the answer named us, the URLs it cited and the companies it named instead.
       </p>
     </SeoSplit>
+  );
+}
+
+/** The right Inspector for the selected row: a cited domain or a buyer question. */
+function GeoInspector({ mode, entry, onClose, onQuestion, onProbe, busy, engineReady }) {
+  if (mode === 'sources') return <SourceInspector entry={entry} onClose={onClose} onQuestion={onQuestion} />;
+  return <AnswerInspector entry={entry} onClose={onClose} onProbe={onProbe} busy={busy} engineReady={engineReady} />;
+}
+
+/** The GEO probe needs DEEPSEEK_API_KEY; warn until it is set. */
+function GeoKeyBanner({ data }) {
+  if (data?.engineReady !== false) return null;
+  return (
+    <div className="aw-banner aw-banner--warn">
+      The probe is off: the Worker has no DEEPSEEK_API_KEY. The desk keeps the questions, and the probe runs once the key is set.
+    </div>
+  );
+}
+
+function GeoStats({ data }) {
+  if (!data) return null;
+  return (
+    <div className="aw-seo-strip">
+      <StatRow
+        items={[
+          { label: 'mention rate', value: pct(data.summary.rate) },
+          { label: 'mentions', value: data.summary.mentions },
+          { label: 'answers', value: data.summary.runs },
+          { label: 'questions asked weekly', value: data.questions.length },
+        ]}
+      />
+    </div>
+  );
+}
+
+/** Questions vs cited-sources mode switch. */
+function GeoModePicker({ mode, questionCount, sourceCount, onChange }) {
+  return (
+    <div className="aw-seo-modes">
+      <Segmented
+        aria-label="AI answers view"
+        value={mode}
+        onChange={onChange}
+        options={[
+          { value: 'questions', label: `Questions · ${questionCount}` },
+          { value: 'sources', label: `Sources · ${sourceCount}` },
+        ]}
+      />
+      {mode === 'sources' ? <span className="ui-note">Domains AI answers cited instead of us; open a question to act on it.</span> : null}
+    </div>
+  );
+}
+
+/** The 12-week mention chart, collapsed under a disclosure. */
+function GeoWeeks({ data }) {
+  if (!data) return null;
+  return (
+    <details className="ui-disclosure">
+      <summary>
+        Last 12 weeks
+        <span className="ui-disclosure__hint">{pct(data.summary.rate)} of answers named us</span>
+      </summary>
+      <div className="ui-disclosure__body">
+        <GeoChart weeks={data.weeks ?? []} />
+      </div>
+    </details>
+  );
+}
+
+const QUESTION_COLUMNS = [
+  {
+    key: 'question',
+    header: 'Question',
+    render: (entry) => (
+      <span title={entry.question}>
+        {entry.question}
+        {!entry.tracked ? <span className="ui-note"> · no longer asked</span> : null}
+      </span>
+    ),
+  },
+  { key: 'asked', header: 'Asked', numeric: true, render: (entry) => entry.runs.length },
+  { key: 'coverage', header: 'Coverage', fit: true, render: (entry) => <StateIndicator {...coverageProps(entry)} title={entry.runs.length ? `${entry.named} of ${entry.runs.length} answers named us` : undefined} /> },
+  { key: 'checked', header: 'Last checked', fit: true, render: (entry) => (entry.latest ? shortDay(entry.latest.day) : '—') },
+];
+
+const SOURCE_COLUMNS = [
+  { key: 'domain', header: 'Source', render: (entry) => <span title={entry.urls.join('\n')}>{entry.domain}</span> },
+  { key: 'count', header: 'Cited in', numeric: true, fit: true, render: (entry) => entry.count },
+  { key: 'questions', header: 'Questions', render: (entry) => entry.questions.join(' · ') },
+  { key: 'latest', header: 'Last seen', fit: true, render: (entry) => (entry.latest ? shortDay(entry.latest) : '—') },
+];
+
+const QUESTION_TABLE = {
+  label: 'Buyer questions',
+  rowKey: (entry) => entry.question,
+  empty: { title: 'No questions set', hint: 'Add buyer questions in Settings and the weekly probe asks them.' },
+  columns: QUESTION_COLUMNS,
+};
+const SOURCE_TABLE = {
+  label: 'Cited sources',
+  rowKey: (entry) => entry.domain,
+  empty: { title: 'No cited sources yet', hint: 'Run the GEO probe; it keeps the URLs each answer cited.' },
+  columns: SOURCE_COLUMNS,
+};
+
+/** The object list for the active mode: buyer questions or cited sources. */
+function GeoTable({ mode, data, error, rows, sources, selected, select, onRetry }) {
+  const spec = mode === 'sources' ? SOURCE_TABLE : QUESTION_TABLE;
+  return (
+    <DataTable
+      label={spec.label}
+      state={tableState(data, error)}
+      error={error}
+      onRetry={onRetry}
+      rows={mode === 'sources' ? sources : rows}
+      rowKey={spec.rowKey}
+      selected={selected}
+      onSelect={select}
+      onOpen={select}
+      empty={spec.empty}
+      columns={spec.columns}
+    />
   );
 }
 
@@ -1553,12 +1766,81 @@ function SourceInspector({ entry, onClose, onQuestion }) {
   );
 }
 
+/** Every answer to this question, so an older run can be picked. */
+function AllAnswers({ runs, shownId, onPick }) {
+  return (
+    <section className="ui-section">
+      <SectionTitle>Every answer</SectionTitle>
+      <DataTable
+        label="Answers to this question"
+        rows={runs}
+        selected={shownId}
+        onSelect={onPick}
+        onOpen={onPick}
+        columns={[
+          { key: 'day', header: 'Day', render: (run) => longDay(run.day) },
+          {
+            key: 'named',
+            header: 'Named us',
+            fit: true,
+            render: (run) => (run.mentionsUs ? <StateIndicator state="named" tone="ok" label="Named" /> : <StateIndicator state="not_named" tone="neutral" label="Not named" />),
+          },
+        ]}
+      />
+    </section>
+  );
+}
+
+/** The shown run: its excerpt, the URLs it cited, the companies it named instead. */
+function AnswerRunDetail({ entry, shown, onPick }) {
+  const cited = shown.citedUrls ?? [];
+  const competitors = shown.competitors ?? [];
+  return (
+    <>
+      <section className="ui-section">
+        <SectionTitle>
+          {shown.engine ?? 'Engine'} answer · {longDay(shown.day)}
+        </SectionTitle>
+        <div className="ui-meta">
+          {shown.mentionsUs ? <StateIndicator state="named" tone="ok" label="Named us" /> : <StateIndicator state="not_named" tone="neutral" label="Did not name us" />}
+        </div>
+        <p className="ui-quote">{shown.answerExcerpt || 'No answer kept.'}</p>
+      </section>
+      <section className="ui-section">
+        <SectionTitle>Cited URLs · {cited.length}</SectionTitle>
+        {cited.length ? (
+          <ul className="aw-seo-list">
+            {cited.map((url) => (
+              <li key={url}>
+                <OutLink href={url}>{url}</OutLink>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="ui-note">No URLs cited.</p>
+        )}
+      </section>
+      <section className="ui-section">
+        <SectionTitle>Named instead · {competitors.length}</SectionTitle>
+        {competitors.length ? (
+          <div className="ui-meta">
+            {competitors.map((name) => (
+              <MetaChip key={name}>{name}</MetaChip>
+            ))}
+          </div>
+        ) : (
+          <p className="ui-note">No other companies named.</p>
+        )}
+      </section>
+      {entry.runs.length > 1 ? <AllAnswers runs={entry.runs} shownId={shown.id} onPick={onPick} /> : null}
+    </>
+  );
+}
+
 function AnswerInspector({ entry, onClose, onProbe, busy, engineReady }) {
   const [runId, setRunId] = useState(entry.latest?.id ?? null);
   useEffect(() => setRunId(entry.latest?.id ?? null), [entry.question, entry.latest?.id]);
   const shown = entry.runs.find((run) => run.id === runId) ?? entry.latest;
-  const cited = shown?.citedUrls ?? [];
-  const competitors = shown?.competitors ?? [];
   return (
     <Inspector title={entry.question} label="Buyer question" storageKey="ptech.seo.inspector.w" defaultWidth={SEO_INSPECTOR_W} onClose={onClose}>
       <p className="aw-seo-detail">{entry.question}</p>
@@ -1588,64 +1870,7 @@ function AnswerInspector({ entry, onClose, onProbe, busy, engineReady }) {
       </dl>
 
       {shown ? (
-        <>
-          <section className="ui-section">
-            <SectionTitle>
-              {shown.engine ?? 'Engine'} answer · {longDay(shown.day)}
-            </SectionTitle>
-            <div className="ui-meta">
-              {shown.mentionsUs ? <StateIndicator state="named" tone="ok" label="Named us" /> : <StateIndicator state="not_named" tone="neutral" label="Did not name us" />}
-            </div>
-            <p className="ui-quote">{shown.answerExcerpt || 'No answer kept.'}</p>
-          </section>
-          <section className="ui-section">
-            <SectionTitle>Cited URLs · {cited.length}</SectionTitle>
-            {cited.length ? (
-              <ul className="aw-seo-list">
-                {cited.map((url) => (
-                  <li key={url}>
-                    <OutLink href={url}>{url}</OutLink>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="ui-note">No URLs cited.</p>
-            )}
-          </section>
-          <section className="ui-section">
-            <SectionTitle>Named instead · {competitors.length}</SectionTitle>
-            {competitors.length ? (
-              <div className="ui-meta">
-                {competitors.map((name) => (
-                  <MetaChip key={name}>{name}</MetaChip>
-                ))}
-              </div>
-            ) : (
-              <p className="ui-note">No other companies named.</p>
-            )}
-          </section>
-          {entry.runs.length > 1 ? (
-            <section className="ui-section">
-              <SectionTitle>Every answer</SectionTitle>
-              <DataTable
-                label="Answers to this question"
-                rows={entry.runs}
-                selected={shown.id}
-                onSelect={(run) => setRunId(run.id)}
-                onOpen={(run) => setRunId(run.id)}
-                columns={[
-                  { key: 'day', header: 'Day', render: (run) => longDay(run.day) },
-                  {
-                    key: 'named',
-                    header: 'Named us',
-                    fit: true,
-                    render: (run) => (run.mentionsUs ? <StateIndicator state="named" tone="ok" label="Named" /> : <StateIndicator state="not_named" tone="neutral" label="Not named" />),
-                  },
-                ]}
-              />
-            </section>
-          ) : null}
-        </>
+        <AnswerRunDetail entry={entry} shown={shown} onPick={(run) => setRunId(run.id)} />
       ) : (
         <p className="ui-note aw-seo-gap">No answers yet. Run the GEO probe from the header; its answers land here.</p>
       )}
@@ -1697,61 +1922,24 @@ function RankingsTab({ desk }) {
   const rows = data?.rows ?? [];
   const { key, selected, select, close } = useSelection(rows, (row) => row.keyword);
   const location = data?.location ?? { locationCode: 2840, languageCode: 'en' };
-  const checkButton = (
-    <Button disabled={busy || Boolean(desk.busy)} busy={busy} title="DataForSEO charges about $0.006 per keyword at depth 100." onClick={check}>
-      {busy ? 'Checking…' : 'Check rankings…'}
-    </Button>
-  );
+  const latestDay = data?.latestDay;
+  const checkButton = <CheckRanksButton busy={busy} deskBusy={desk.busy} onClick={check} />;
 
   return (
     <SeoSplit
       onClose={close}
-      inspector={selected ? <RankInspector row={selected} day={data?.latestDay} location={location} onClose={close} checkButton={checkButton} /> : null}
+      inspector={selected ? <RankInspector row={selected} day={latestDay} location={location} onClose={close} checkButton={checkButton} /> : null}
     >
-      {data && !data.rankReady ? (
-        <div className="aw-banner aw-banner--warn">
-          Rank tracking is off. Add the DATAFORSEO_API_KEY secret to the intercom Worker (
-          <span className="aw-mono">npx wrangler secret put DATAFORSEO_API_KEY</span>, run in <span className="aw-mono">worker/</span>) and the
-          weekly check starts on the next cron tick.
-        </div>
-      ) : null}
-
-      {data ? (
-        <div className="aw-seo-strip">
-          <StatRow
-            items={[
-              { label: 'average position', value: hasValue(data.avgPosition) ? data.avgPosition : '—' },
-              { label: 'in the top 10', value: data.inTop10 ?? 0 },
-              { label: 'in the top 100', value: data.inTop100 ?? 0 },
-              { label: 'swing', value: swingText(data.swing), hint: 'Week over week; a few positions is normal' },
-              {
-                label: 'keywords',
-                value: plural((data.keywords ?? []).length, 'keyword', 'keywords'),
-                hint: `DataForSEO location ${location.locationCode}/${location.languageCode}`,
-              },
-              ...(data.pending ? [{ label: 'queued', value: plural(data.pending, 'task', 'tasks') }] : []),
-            ]}
-          />
-        </div>
-      ) : null}
+      <RankKeyBanner data={data} />
+      <RankStats data={data} location={location} />
 
       {error && data ? <ErrorNote error={error} onRetry={load} /> : null}
 
-      {data ? (
-        <details className="ui-disclosure">
-          <summary>
-            Average position, last 90 days
-            <span className="ui-disclosure__hint">{data.latestDay ? `Checked ${longDay(data.latestDay)}` : 'Not checked yet'} · lower is better</span>
-          </summary>
-          <div className="ui-disclosure__body">
-            <RankChart series={data.series ?? []} events={overview.events ?? []} today={overview.day} />
-          </div>
-        </details>
-      ) : null}
+      <RankChartDetails data={data} events={overview.events} today={overview.day} />
 
       <DataTable
         label="Tracked keywords"
-        state={!data && !error ? 'loading' : !data && error ? 'error' : 'ready'}
+        state={tableState(data, error)}
         error={error}
         onRetry={load}
         rows={rows}
@@ -1759,27 +1947,8 @@ function RankingsTab({ desk }) {
         selected={key}
         onSelect={select}
         onOpen={select}
-        empty={{
-          title: 'No rank check yet',
-          hint: data?.rankReady ? 'Check rankings now or wait for the weekly cron.' : 'Add the DATAFORSEO_API_KEY secret, then check rankings.',
-          action: data?.rankReady ? checkButton : null,
-        }}
-        columns={[
-          { key: 'keyword', header: 'Keyword', render: (row) => <span title={row.keyword}>{row.keyword}</span> },
-          {
-            key: 'position',
-            header: 'Position',
-            numeric: true,
-            render: (row) => (row.position === null ? <span title="Not in the top 100">—</span> : row.position),
-          },
-          {
-            key: 'change',
-            header: 'Change',
-            numeric: true,
-            render: (row) => <span title={row.prevPosition === null || row.prevPosition === undefined ? 'No check last week' : `Was #${row.prevPosition} last week`}>{changeText(row.change)}</span>,
-          },
-          { key: 'checked', header: 'Last checked', fit: true, render: () => (data?.latestDay ? shortDay(data.latestDay) : '—') },
-        ]}
+        empty={rankEmpty(data, checkButton)}
+        columns={rankColumns(latestDay)}
       />
       <p className="ui-note aw-seo-gap">
         The weekly check asks Google Organic for every tracked keyword (United States, English, top 100). A keyword we are not in the top 100 for is
@@ -1789,10 +1958,148 @@ function RankingsTab({ desk }) {
   );
 }
 
+/** The paid DataForSEO check; disabled while it or any desk run is busy. */
+function CheckRanksButton({ busy, deskBusy, onClick }) {
+  return (
+    <Button disabled={busy || Boolean(deskBusy)} busy={busy} title="DataForSEO charges about $0.006 per keyword at depth 100." onClick={onClick}>
+      {busy ? 'Checking…' : 'Check rankings…'}
+    </Button>
+  );
+}
+
+/** The empty state: the check button is the action only once tracking works. */
+const rankEmpty = (data, action) => ({
+  title: 'No rank check yet',
+  hint: data?.rankReady ? 'Check rankings now or wait for the weekly cron.' : 'Add the DATAFORSEO_API_KEY secret, then check rankings.',
+  action: data?.rankReady ? action : null,
+});
+
+/** Rank tracking needs DATAFORSEO_API_KEY; warn until it is set. */
+function RankKeyBanner({ data }) {
+  if (!data || data.rankReady) return null;
+  return (
+    <div className="aw-banner aw-banner--warn">
+      Rank tracking is off. Add the DATAFORSEO_API_KEY secret to the intercom Worker (
+      <span className="aw-mono">npx wrangler secret put DATAFORSEO_API_KEY</span>, run in <span className="aw-mono">worker/</span>) and the
+      weekly check starts on the next cron tick.
+    </div>
+  );
+}
+
+function RankStats({ data, location }) {
+  if (!data) return null;
+  return (
+    <div className="aw-seo-strip">
+      <StatRow
+        items={[
+          { label: 'average position', value: hasValue(data.avgPosition) ? data.avgPosition : '—' },
+          { label: 'in the top 10', value: data.inTop10 ?? 0 },
+          { label: 'in the top 100', value: data.inTop100 ?? 0 },
+          { label: 'swing', value: swingText(data.swing), hint: 'Week over week; a few positions is normal' },
+          {
+            label: 'keywords',
+            value: plural((data.keywords ?? []).length, 'keyword', 'keywords'),
+            hint: `DataForSEO location ${location.locationCode}/${location.languageCode}`,
+          },
+          ...(data.pending ? [{ label: 'queued', value: plural(data.pending, 'task', 'tasks') }] : []),
+        ]}
+      />
+    </div>
+  );
+}
+
+/** The 90-day average-position chart, collapsed under a disclosure. */
+function RankChartDetails({ data, events, today }) {
+  if (!data) return null;
+  return (
+    <details className="ui-disclosure">
+      <summary>
+        Average position, last 90 days
+        <span className="ui-disclosure__hint">{data.latestDay ? `Checked ${longDay(data.latestDay)}` : 'Not checked yet'} · lower is better</span>
+      </summary>
+      <div className="ui-disclosure__body">
+        <RankChart series={data.series ?? []} events={events ?? []} today={today} />
+      </div>
+    </details>
+  );
+}
+
+/** Keyword rows; the change column's title keeps last week's position. */
+const rankColumns = (latestDay) => [
+  { key: 'keyword', header: 'Keyword', render: (row) => <span title={row.keyword}>{row.keyword}</span> },
+  {
+    key: 'position',
+    header: 'Position',
+    numeric: true,
+    render: (row) => (row.position === null ? <span title="Not in the top 100">—</span> : row.position),
+  },
+  {
+    key: 'change',
+    header: 'Change',
+    numeric: true,
+    render: (row) => <span title={row.prevPosition === null || row.prevPosition === undefined ? 'No check last week' : `Was #${row.prevPosition} last week`}>{changeText(row.change)}</span>,
+  },
+  { key: 'checked', header: 'Last checked', fit: true, render: () => (latestDay ? shortDay(latestDay) : '—') },
+];
+
+/** A position as '#12', or the fallback when there was no check or no rank. */
+const positionText = (value, fallback) => (value === null || value === undefined ? fallback : `#${value}`);
+
+/** Change row text: '—' without a baseline, 'No change' at zero, else the arrow. */
+const changeNote = (change) => (change === null || change === undefined ? '—' : change === 0 ? 'No change' : changeText(change));
+
+/** This check against last week's, plus where the rank landed and for which locale. */
+function RankHistory({ row, day, position, previous, location }) {
+  return (
+    <section className="ui-section">
+      <SectionTitle>History</SectionTitle>
+      <dl className="ui-props">
+        <dt>This check</dt>
+        <dd>
+          {position}
+          {day ? <span className="ui-note"> · {longDay(day)}</span> : null}
+        </dd>
+        <dt>Last week</dt>
+        <dd>{previous}</dd>
+        <dt>Change</dt>
+        <dd>{changeNote(row.change)}</dd>
+        <dt>Ranking URL</dt>
+        <dd>{row.url ? <OutLink href={row.url}>{row.url}</OutLink> : <span className="ui-note">—</span>}</dd>
+        <dt>Location</dt>
+        <dd>
+          {location.locationCode}/{location.languageCode}
+        </dd>
+      </dl>
+      <p className="ui-note aw-seo-gap">The desk keeps this check and last week’s per keyword; the 90-day line on this tab averages every keyword.</p>
+    </section>
+  );
+}
+
+/** The domains that outrank us for this keyword; ours are flagged. */
+function TopDomains({ top }) {
+  return (
+    <section className="ui-section">
+      <SectionTitle>Top competitors · {top.length}</SectionTitle>
+      {top.length ? (
+        <ol className="aw-seo-list aw-seo-list--ranked">
+          {top.map((domain) => (
+            <li key={domain}>
+              <span className="aw-mono">{domain}</span>
+              {isOurDomain(domain) ? <MetaChip>Us</MetaChip> : null}
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <p className="ui-note">No organic results were in the top 100.</p>
+      )}
+    </section>
+  );
+}
+
 function RankInspector({ row, day, location, onClose, checkButton }) {
   const top = row.topDomains ?? [];
-  const position = row.position === null || row.position === undefined ? 'Not in the top 100' : `#${row.position}`;
-  const previous = row.prevPosition === null || row.prevPosition === undefined ? 'No check' : `#${row.prevPosition}`;
+  const position = positionText(row.position, 'Not in the top 100');
+  const previous = positionText(row.prevPosition, 'No check');
   return (
     <Inspector title={row.keyword} label={`Keyword ${row.keyword}`} storageKey="ptech.seo.inspector.w" defaultWidth={SEO_INSPECTOR_W} onClose={onClose}>
       <div className="ui-meta">
@@ -1802,42 +2109,8 @@ function RankInspector({ row, day, location, onClose, checkButton }) {
         {row.change ? <span>{changeText(row.change)} since last week</span> : null}
       </div>
       <div className="ui-actions">{checkButton}</div>
-      <section className="ui-section">
-        <SectionTitle>History</SectionTitle>
-        <dl className="ui-props">
-          <dt>This check</dt>
-          <dd>
-            {position}
-            {day ? <span className="ui-note"> · {longDay(day)}</span> : null}
-          </dd>
-          <dt>Last week</dt>
-          <dd>{previous}</dd>
-          <dt>Change</dt>
-          <dd>{row.change === null || row.change === undefined ? '—' : row.change === 0 ? 'No change' : changeText(row.change)}</dd>
-          <dt>Ranking URL</dt>
-          <dd>{row.url ? <OutLink href={row.url}>{row.url}</OutLink> : <span className="ui-note">—</span>}</dd>
-          <dt>Location</dt>
-          <dd>
-            {location.locationCode}/{location.languageCode}
-          </dd>
-        </dl>
-        <p className="ui-note aw-seo-gap">The desk keeps this check and last week’s per keyword; the 90-day line on this tab averages every keyword.</p>
-      </section>
-      <section className="ui-section">
-        <SectionTitle>Top competitors · {top.length}</SectionTitle>
-        {top.length ? (
-          <ol className="aw-seo-list aw-seo-list--ranked">
-            {top.map((domain) => (
-              <li key={domain}>
-                <span className="aw-mono">{domain}</span>
-                {isOurDomain(domain) ? <MetaChip>Us</MetaChip> : null}
-              </li>
-            ))}
-          </ol>
-        ) : (
-          <p className="ui-note">No organic results were in the top 100.</p>
-        )}
-      </section>
+      <RankHistory row={row} day={day} position={position} previous={previous} location={location} />
+      <TopDomains top={top} />
     </Inspector>
   );
 }
@@ -1948,26 +2221,13 @@ function CitationsTab({ desk, onClaimPrimary }) {
         ) : null
       }
     >
-      {data ? (
-        <div className="aw-seo-strip">
-          <StatRow
-            items={[
-              { label: 'to do', value: counts.todo },
-              { label: 'drafted', value: counts.drafted },
-              { label: 'live', value: counts.live },
-              { label: 'verified', value: counts.verified },
-              { label: 'skipped', value: counts.skipped },
-              { label: 'placements', value: counts.total ?? ordered.length },
-            ]}
-          />
-        </div>
-      ) : null}
+      {data ? <CitationStats counts={counts} total={ordered.length} /> : null}
 
       {error && data ? <ErrorNote error={error} onRetry={load} /> : null}
 
       <DataTable
         label="Citations"
-        state={!data && !error ? 'loading' : !data && error ? 'error' : 'ready'}
+        state={tableState(data, error)}
         error={error}
         onRetry={load}
         rows={ordered}
@@ -1976,40 +2236,7 @@ function CitationsTab({ desk, onClaimPrimary }) {
         onSelect={select}
         onOpen={select}
         empty={{ title: 'No placements seeded', hint: 'The desk seeds its own profile placements; nothing to show yet.' }}
-        columns={[
-          {
-            key: 'platform',
-            header: 'Profile',
-            render: (citation) => (
-              <span title={citation.domain}>
-                {citation.platform}
-                <span className="ui-note"> {citation.domain}</span>
-              </span>
-            ),
-          },
-          { key: 'dr', header: 'DR', numeric: true, render: (citation) => citation.dr ?? '—' },
-          {
-            key: 'state',
-            header: 'State',
-            fit: true,
-            render: (citation) => (
-              <>
-                <StateIndicator {...citationProps(citation.status)} />
-                {dirty(citation) ? <span className="ui-note"> · unsaved</span> : null}
-              </>
-            ),
-          },
-          {
-            key: 'verified',
-            header: 'Link verified',
-            fit: true,
-            render: (citation) => (
-              <span title={citation.lastChecked ? `Last checked ${when(citation.lastChecked)}` : 'Not checked yet'}>
-                {citation.linkVerifiedAt ? instantDay(citation.linkVerifiedAt) : '—'}
-              </span>
-            ),
-          },
-        ]}
+        columns={citationColumns(dirty)}
       />
       <p className="ui-note aw-seo-gap">
         To do and drafted rows come first, then the higher DR. The weekly check reads each profile URL; a page that no longer links back loses its
@@ -2018,6 +2245,59 @@ function CitationsTab({ desk, onClaimPrimary }) {
     </SeoSplit>
   );
 }
+
+function CitationStats({ counts, total }) {
+  return (
+    <div className="aw-seo-strip">
+      <StatRow
+        items={[
+          { label: 'to do', value: counts.todo },
+          { label: 'drafted', value: counts.drafted },
+          { label: 'live', value: counts.live },
+          { label: 'verified', value: counts.verified },
+          { label: 'skipped', value: counts.skipped },
+          { label: 'placements', value: counts.total ?? total },
+        ]}
+      />
+    </div>
+  );
+}
+
+/** Citation columns; the state column flags rows whose draft is unsaved. */
+const citationColumns = (dirty) => [
+  {
+    key: 'platform',
+    header: 'Profile',
+    render: (citation) => (
+      <span title={citation.domain}>
+        {citation.platform}
+        <span className="ui-note"> {citation.domain}</span>
+      </span>
+    ),
+  },
+  { key: 'dr', header: 'DR', numeric: true, render: (citation) => citation.dr ?? '—' },
+  {
+    key: 'state',
+    header: 'State',
+    fit: true,
+    render: (citation) => (
+      <>
+        <StateIndicator {...citationProps(citation.status)} />
+        {dirty(citation) ? <span className="ui-note"> · unsaved</span> : null}
+      </>
+    ),
+  },
+  {
+    key: 'verified',
+    header: 'Link verified',
+    fit: true,
+    render: (citation) => (
+      <span title={citation.lastChecked ? `Last checked ${when(citation.lastChecked)}` : 'Not checked yet'}>
+        {citation.linkVerifiedAt ? instantDay(citation.linkVerifiedAt) : '—'}
+      </span>
+    ),
+  },
+];
 
 function CitationInspector({ citation, draft, statuses, changed, saving, onEdit, onSave, onDiscard, onCopy, onClose }) {
   return (
@@ -2137,16 +2417,7 @@ function SeoSettingsForm({ api, overview, refresh, notify, onDirtyChange }) {
   const usedQuestions = questions.filter((question) => question.trim()).length;
   const keywords = draft.rankKeywords ?? [];
   const location = draft.rankLocation ?? { locationCode: 2840, languageCode: 'en' };
-  const changed =
-    draft.autoCycle !== overview.settings.autoCycle ||
-    draft.volatilityHold !== overview.settings.volatilityHold ||
-    Boolean(draft.guidesAuto) !== Boolean(overview.settings.guidesAuto) ||
-    Number(draft.guidesPerWeek) !== Number(overview.settings.guidesPerWeek) ||
-    Boolean(draft.guidesAutoMerge) !== Boolean(overview.settings.guidesAutoMerge) ||
-    (draft.geoQuestions ?? []).join('\n') !== (overview.settings.geoQuestions ?? []).join('\n') ||
-    keywords.join('\n') !== (overview.settings.rankKeywords ?? []).join('\n') ||
-    location.locationCode !== overview.settings.rankLocation?.locationCode ||
-    location.languageCode !== overview.settings.rankLocation?.languageCode;
+  const changed = settingsChanged(draft, overview.settings);
 
   useEffect(() => {
     onDirtyChange?.(changed);
@@ -2220,148 +2491,12 @@ function SeoSettingsForm({ api, overview, refresh, notify, onDirtyChange }) {
   return (
     <>
       <FormPane className="aw-settings-form">
-      {message ? (
-        <p className={message.tone === 'ok' ? 'aw-muted' : 'aw-warn'} role="status">
-          {message.text}
-        </p>
-      ) : null}
-      <Panel title="Cycle" subtitle="What the desk does on its own, and when it holds off.">
-          <Field label="Automatic cycles" hint="On: the desk files a ticket for the worst open findings when none is open.">
-            <Segmented
-              label="Automatic cycles"
-              value={Boolean(draft.autoCycle)}
-              options={[
-                { value: true, label: 'On' },
-                { value: false, label: 'Off' },
-              ]}
-              onChange={(value) => set('autoCycle', value)}
-            />
-          </Field>
-          <Field
-            label="Volatility hold"
-            hint="On: after a Google core update the agent only does technical fixes, because rankings swing during the update and a rewrite hides what worked."
-          >
-            <Segmented
-              label="Volatility hold"
-              value={Boolean(draft.volatilityHold)}
-              options={[
-                { value: true, label: 'On' },
-                { value: false, label: 'Off' },
-              ]}
-              onChange={(value) => set('volatilityHold', value)}
-            />
-          </Field>
-      </Panel>
-
-      <Panel title="Guides" subtitle="One guide per rank keyword and buyer question, filed within the weekly limit.">
-          <Field label="Automatic guide cycles" hint="On: the desk files a ticket for the first target no guide answers, within the weekly limit below.">
-            <Segmented
-              label="Automatic guide cycles"
-              value={Boolean(draft.guidesAuto)}
-              options={[
-                { value: true, label: 'On' },
-                { value: false, label: 'Off' },
-              ]}
-              onChange={(value) => set('guidesAuto', value)}
-            />
-          </Field>
-          <Field label="Guides per week" hint="How many guide cycles a week at most, 0 to 7. A target waits three weeks between attempts.">
-            <input inputMode="numeric" className="aw-settings-num" min="0" max="7" value={draft.guidesPerWeek ?? 2} onChange={(event) => set('guidesPerWeek', Number(event.target.value))} />
-          </Field>
-          <Field label="Auto-merge guide PRs" hint="On: a guide PR that passes the checks and the content gate merges itself and pings IndexNow. Off: it waits for you on GitHub.">
-            <Segmented
-              label="Auto-merge guide PRs"
-              value={Boolean(draft.guidesAutoMerge)}
-              options={[
-                { value: true, label: 'On' },
-                { value: false, label: 'Off' },
-              ]}
-              onChange={(value) => set('guidesAutoMerge', value)}
-            />
-          </Field>
-      </Panel>
-
-      <Panel title="Buyer questions">
-        <Field label="Questions for the weekly GEO probe" hint={`One per line, at most 20. ${usedQuestions} used.`}>
-          <textarea rows={10} value={questions.join('\n')} onChange={(event) => set('geoQuestions', event.target.value.split('\n').slice(0, 20))} />
-        </Field>
-      </Panel>
-
-      <Panel
-        title="Google ranks"
-        actions={overview.rank?.rankReady ? <StateIndicator state="tracking_on" tone="ok" label="Tracking on" /> : <StateIndicator state="no_key" tone="bad" label="No API key" />}
-      >
-        {!overview.rank?.rankReady ? (
-          <p className="aw-muted">
-            Rank tracking is off. Add the DATAFORSEO_API_KEY secret to the intercom Worker (
-            <span className="aw-mono">npx wrangler secret put DATAFORSEO_API_KEY</span>, run in <span className="aw-mono">worker/</span>).
-          </p>
-        ) : null}
-        <Field
-          label="Keywords to track on Google"
-          hint={`One per line, at most 25. ${keywords.filter((keyword) => keyword.trim()).length} used. DataForSEO charges about $0.006 per keyword at depth 100.`}
-        >
-          <textarea rows={10} value={keywords.join('\n')} onChange={(event) => set('rankKeywords', event.target.value.split('\n').slice(0, 25))} />
-        </Field>
-          <Field label="Location code" hint="DataForSEO's Google location: 2840 is the United States.">
-            <input
-              type="number"
-              className="aw-settings-num"
-              min="1"
-              value={location.locationCode ?? 2840}
-              onChange={(event) => set('rankLocation', { ...location, locationCode: Number(event.target.value) })}
-            />
-          </Field>
-          <Field label="Language code" hint="The search language, for example en.">
-            <input className="aw-settings-num" value={location.languageCode ?? 'en'} onChange={(event) => set('rankLocation', { ...location, languageCode: event.target.value })} />
-          </Field>
-      </Panel>
-
-      <Panel
-        title="Events"
-        subtitle="Core updates, algorithm updates, fixes and notes. The score line marks them, and a core update in the last 14 days holds content rewrites."
-      >
-        <div className="aw-inline aw-seo-events-form">
-          <select value={eventForm.kind} aria-label="Event kind" onChange={(event) => setEventForm((form) => ({ ...form, kind: event.target.value }))}>
-            {EVENT_KINDS.map((kind) => (
-              <option key={kind.value} value={kind.value}>
-                {kind.label}
-              </option>
-            ))}
-          </select>
-          <input
-            value={eventForm.label}
-            placeholder="Label, for example Google core update started"
-            aria-label="Event label"
-            onChange={(event) => setEventForm((form) => ({ ...form, label: event.target.value }))}
-          />
-          <input type="date" value={eventForm.day} aria-label="Event day" onChange={(event) => setEventForm((form) => ({ ...form, day: event.target.value }))} />
-          <Button disabled={eventBusy} onClick={addEvent}>
-            {eventBusy ? 'Adding…' : 'Add event'}
-          </Button>
-        </div>
-        {(overview.events ?? []).length ? (
-          <ul className="aw-rows">
-            {overview.events.map((event) => (
-              <li key={event.id} className="aw-seo-row">
-                <MetaChip>{EVENT_LABEL[event.kind] ?? event.kind}</MetaChip>
-                <span className="aw-row__title">{event.label}</span>
-                <span className="aw-muted">
-                  {longDay(event.day)}
-                  {event.source ? ` · ${event.source}` : ''}
-                </span>
-                <span className="aw-toolbar__fill" />
-                <Button size="sm" kind="ghost" onClick={() => removeEvent(event)}>
-                  Delete
-                </Button>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <Empty title="No events yet" hint="Add a core update so the score chart shows when the SERP was moving." />
-        )}
-      </Panel>
-
+        <FormMessage message={message} />
+        <CycleSettingsPanel draft={draft} set={set} />
+        <GuideSettingsPanel draft={draft} set={set} />
+        <QuestionsSettingsPanel questions={questions} usedQuestions={usedQuestions} set={set} />
+        <RankSettingsPanel rankReady={Boolean(overview.rank?.rankReady)} keywords={keywords} location={location} set={set} />
+        <EventsSettingsPanel events={overview.events ?? []} eventForm={eventForm} setEventForm={setEventForm} eventBusy={eventBusy} onAdd={addEvent} onRemove={removeEvent} />
       </FormPane>
       <SaveBar
         dirty={changed}
@@ -2373,5 +2508,165 @@ function SeoSettingsForm({ api, overview, refresh, notify, onDirtyChange }) {
         discardLabel="Discard"
       />
     </>
+  );
+}
+
+const ON_OFF = [
+  { value: true, label: 'On' },
+  { value: false, label: 'Off' },
+];
+
+const FormMessage = ({ message }) =>
+  message ? (
+    <p className={message.tone === 'ok' ? 'aw-muted' : 'aw-warn'} role="status">
+      {message.text}
+    </p>
+  ) : null;
+
+/** Whether the cycle and guide toggles differ from what is saved. */
+const cycleSettingsChanged = (draft, saved) =>
+  draft.autoCycle !== saved.autoCycle ||
+  draft.volatilityHold !== saved.volatilityHold ||
+  Boolean(draft.guidesAuto) !== Boolean(saved.guidesAuto) ||
+  Number(draft.guidesPerWeek) !== Number(saved.guidesPerWeek) ||
+  Boolean(draft.guidesAutoMerge) !== Boolean(saved.guidesAutoMerge);
+
+/** Whether the question or keyword lists differ from what is saved. */
+const listSettingsChanged = (draft, saved) =>
+  (draft.geoQuestions ?? []).join('\n') !== (saved.geoQuestions ?? []).join('\n') ||
+  (draft.rankKeywords ?? []).join('\n') !== (saved.rankKeywords ?? []).join('\n') ||
+  locationSettingsChanged(draft.rankLocation, saved.rankLocation);
+
+/** Whether the DataForSEO location or language differs from what is saved. */
+const locationSettingsChanged = (draftLocation, savedLocation) => {
+  const location = draftLocation ?? { locationCode: 2840, languageCode: 'en' };
+  return location.locationCode !== savedLocation?.locationCode || location.languageCode !== savedLocation?.languageCode;
+};
+
+/** Whether the draft differs from the saved settings; drives the SaveBar. */
+const settingsChanged = (draft, saved) => cycleSettingsChanged(draft, saved) || listSettingsChanged(draft, saved);
+
+function CycleSettingsPanel({ draft, set }) {
+  return (
+    <Panel title="Cycle" subtitle="What the desk does on its own, and when it holds off.">
+      <Field label="Automatic cycles" hint="On: the desk files a ticket for the worst open findings when none is open.">
+        <Segmented label="Automatic cycles" value={Boolean(draft.autoCycle)} options={ON_OFF} onChange={(value) => set('autoCycle', value)} />
+      </Field>
+      <Field
+        label="Volatility hold"
+        hint="On: after a Google core update the agent only does technical fixes, because rankings swing during the update and a rewrite hides what worked."
+      >
+        <Segmented label="Volatility hold" value={Boolean(draft.volatilityHold)} options={ON_OFF} onChange={(value) => set('volatilityHold', value)} />
+      </Field>
+    </Panel>
+  );
+}
+
+function GuideSettingsPanel({ draft, set }) {
+  return (
+    <Panel title="Guides" subtitle="One guide per rank keyword and buyer question, filed within the weekly limit.">
+      <Field label="Automatic guide cycles" hint="On: the desk files a ticket for the first target no guide answers, within the weekly limit below.">
+        <Segmented label="Automatic guide cycles" value={Boolean(draft.guidesAuto)} options={ON_OFF} onChange={(value) => set('guidesAuto', value)} />
+      </Field>
+      <Field label="Guides per week" hint="How many guide cycles a week at most, 0 to 7. A target waits three weeks between attempts.">
+        <input inputMode="numeric" className="aw-settings-num" min="0" max="7" value={draft.guidesPerWeek ?? 2} onChange={(event) => set('guidesPerWeek', Number(event.target.value))} />
+      </Field>
+      <Field label="Auto-merge guide PRs" hint="On: a guide PR that passes the checks and the content gate merges itself and pings IndexNow. Off: it waits for you on GitHub.">
+        <Segmented label="Auto-merge guide PRs" value={Boolean(draft.guidesAutoMerge)} options={ON_OFF} onChange={(value) => set('guidesAutoMerge', value)} />
+      </Field>
+    </Panel>
+  );
+}
+
+function QuestionsSettingsPanel({ questions, usedQuestions, set }) {
+  return (
+    <Panel title="Buyer questions">
+      <Field label="Questions for the weekly GEO probe" hint={`One per line, at most 20. ${usedQuestions} used.`}>
+        <textarea rows={10} value={questions.join('\n')} onChange={(event) => set('geoQuestions', event.target.value.split('\n').slice(0, 20))} />
+      </Field>
+    </Panel>
+  );
+}
+
+function RankSettingsPanel({ rankReady, keywords, location, set }) {
+  return (
+    <Panel
+      title="Google ranks"
+      actions={rankReady ? <StateIndicator state="tracking_on" tone="ok" label="Tracking on" /> : <StateIndicator state="no_key" tone="bad" label="No API key" />}
+    >
+      {rankReady ? null : (
+        <p className="aw-muted">
+          Rank tracking is off. Add the DATAFORSEO_API_KEY secret to the intercom Worker (
+          <span className="aw-mono">npx wrangler secret put DATAFORSEO_API_KEY</span>, run in <span className="aw-mono">worker/</span>).
+        </p>
+      )}
+      <Field
+        label="Keywords to track on Google"
+        hint={`One per line, at most 25. ${keywords.filter((keyword) => keyword.trim()).length} used. DataForSEO charges about $0.006 per keyword at depth 100.`}
+      >
+        <textarea rows={10} value={keywords.join('\n')} onChange={(event) => set('rankKeywords', event.target.value.split('\n').slice(0, 25))} />
+      </Field>
+        <Field label="Location code" hint="DataForSEO's Google location: 2840 is the United States.">
+          <input
+            type="number"
+            className="aw-settings-num"
+            min="1"
+            value={location.locationCode ?? 2840}
+            onChange={(event) => set('rankLocation', { ...location, locationCode: Number(event.target.value) })}
+          />
+        </Field>
+        <Field label="Language code" hint="The search language, for example en.">
+          <input className="aw-settings-num" value={location.languageCode ?? 'en'} onChange={(event) => set('rankLocation', { ...location, languageCode: event.target.value })} />
+        </Field>
+    </Panel>
+  );
+}
+
+function EventsSettingsPanel({ events, eventForm, setEventForm, eventBusy, onAdd, onRemove }) {
+  return (
+    <Panel
+      title="Events"
+      subtitle="Core updates, algorithm updates, fixes and notes. The score line marks them, and a core update in the last 14 days holds content rewrites."
+    >
+      <div className="aw-inline aw-seo-events-form">
+        <select value={eventForm.kind} aria-label="Event kind" onChange={(event) => setEventForm((form) => ({ ...form, kind: event.target.value }))}>
+          {EVENT_KINDS.map((kind) => (
+            <option key={kind.value} value={kind.value}>
+              {kind.label}
+            </option>
+          ))}
+        </select>
+        <input
+          value={eventForm.label}
+          placeholder="Label, for example Google core update started"
+          aria-label="Event label"
+          onChange={(event) => setEventForm((form) => ({ ...form, label: event.target.value }))}
+        />
+        <input type="date" value={eventForm.day} aria-label="Event day" onChange={(event) => setEventForm((form) => ({ ...form, day: event.target.value }))} />
+        <Button disabled={eventBusy} onClick={onAdd}>
+          {eventBusy ? 'Adding…' : 'Add event'}
+        </Button>
+      </div>
+      {events.length ? (
+        <ul className="aw-rows">
+          {events.map((event) => (
+            <li key={event.id} className="aw-seo-row">
+              <MetaChip>{EVENT_LABEL[event.kind] ?? event.kind}</MetaChip>
+              <span className="aw-row__title">{event.label}</span>
+              <span className="aw-muted">
+                {longDay(event.day)}
+                {event.source ? ` · ${event.source}` : ''}
+              </span>
+              <span className="aw-toolbar__fill" />
+              <Button size="sm" kind="ghost" onClick={() => onRemove(event)}>
+                Delete
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <Empty title="No events yet" hint="Add a core update so the score chart shows when the SERP was moving." />
+      )}
+    </Panel>
   );
 }

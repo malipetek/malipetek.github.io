@@ -28,6 +28,24 @@ export function useMedia(query) {
   return match;
 }
 
+const buttonClass = (kind, size, iconOnly, className) =>
+  cx('aw-btn', `aw-btn--${kind}`, size && `aw-btn--${size}`, iconOnly && 'aw-btn--icon', className);
+
+/** The tooltip text: an explicit tip, else the icon button's label plus its shortcut. */
+function tipTextFor({ tip, iconOnly, label, shortcut }) {
+  if (tip != null) return tip;
+  if (iconOnly) return [label, shortcut].filter(Boolean).join('  ');
+  if (!shortcut) return undefined;
+  return `${label ?? ''}  ${shortcut}`.trim();
+}
+
+/** The tooltip attribute, unless the button already explains itself another way. */
+const dataTip = (tipText, suppressed, title) => (suppressed || !tipText || title ? undefined : tipText);
+
+const isButtonDisabled = (disabled, busy) => Boolean(disabled || busy);
+const ariaBusy = (busy, extra) => busy || extra || undefined;
+const dataPrimary = (kind) => (kind === 'primary' ? 'true' : undefined);
+
 /**
  * The one button. `kind`: default (= secondary) · secondary · primary · ghost ·
  * danger. `busy` disables it and shows a spinner in place of the label (the
@@ -38,25 +56,25 @@ export function useMedia(query) {
  */
 export function Button({ kind = 'default', size, className, busy = false, disabledReason, icon, iconOnly = false, shortcut, tip, children, disabled, ...props }) {
   const reasonId = useUid('aw-why');
-  const isDisabled = Boolean(disabled || busy);
+  const showReason = Boolean(disabled && disabledReason);
   const label = props['aria-label'] ?? (typeof children === 'string' ? children : undefined);
-  const tipText = tip ?? (iconOnly ? [label, shortcut].filter(Boolean).join('  ') : shortcut ? `${label ?? ''}  ${shortcut}`.trim() : undefined);
+  const tipText = tipTextFor({ tip, iconOnly, label, shortcut });
   const button = (
     <button
       type="button"
-      className={cx('aw-btn', `aw-btn--${kind}`, size && `aw-btn--${size}`, iconOnly && 'aw-btn--icon', className)}
-      disabled={isDisabled}
-      aria-busy={busy || props['aria-busy'] || undefined}
-      data-primary={kind === 'primary' ? 'true' : undefined}
-      aria-describedby={disabled && disabledReason ? reasonId : props['aria-describedby']}
-      data-tip={!(disabled && disabledReason) && tipText && !props.title ? tipText : undefined}
+      className={buttonClass(kind, size, iconOnly, className)}
+      disabled={isButtonDisabled(disabled, busy)}
+      aria-busy={ariaBusy(busy, props['aria-busy'])}
+      data-primary={dataPrimary(kind)}
+      aria-describedby={showReason ? reasonId : props['aria-describedby']}
+      data-tip={dataTip(tipText, showReason, props.title)}
       {...props}
     >
       {icon ? <Icon name={icon} size={size === 'sm' ? 14 : 16} /> : null}
       {iconOnly ? null : children}
     </button>
   );
-  if (!(disabled && disabledReason)) return button;
+  if (!showReason) return button;
   return (
     <span className="aw-btnwrap" data-tip={disabledReason}>
       {button}
@@ -185,6 +203,33 @@ export function Panel({ title, subtitle, actions, children }) {
   );
 }
 
+/** The secondary actions as buttons: they only fit on a wide pane. */
+function SecondaryActions({ items }) {
+  return (
+    <div className="aw-pagehead__actions aw-pagehead__secondary">
+      {items.map((item) => (
+        <Button key={item.label} disabled={item.disabled} disabledReason={item.disabledReason} busy={item.busy} kind={item.danger ? 'danger' : 'default'} onClick={item.run} title={item.hint}>
+          {item.label}
+        </Button>
+      ))}
+    </div>
+  );
+}
+
+/** The left half: a way back, the title and its one-line context. */
+function PageHeaderTitles({ title, subtitle, back }) {
+  return (
+    <div className="aw-pagehead__titles">
+      {back ? <Button kind="ghost" size="sm" icon="chevronLeft" onClick={back.run}>{back.label}</Button> : null}
+      <h2>{title}</h2>
+      {subtitle ? <p title={typeof subtitle === 'string' ? subtitle : undefined}>{subtitle}</p> : null}
+    </div>
+  );
+}
+
+/** A side region exists when there is something in it. */
+const hasPageHeaderSide = (meta, actions, extra, menu) => Boolean(meta || actions || extra.length || menu.length);
+
 /**
  * The one pane header: title and a one-line context on the left; meta (status
  * pills), actions (at most one primary) and the overflow menu on the right.
@@ -198,23 +243,11 @@ export function PageHeader({ title, subtitle, meta, actions, secondary, overflow
   const menu = [...(narrow ? extra : []), ...(overflow?.filter(Boolean) ?? [])];
   return (
     <header className="aw-pagehead">
-      <div className="aw-pagehead__titles">
-        {back ? <Button kind="ghost" size="sm" icon="chevronLeft" onClick={back.run}>{back.label}</Button> : null}
-        <h2>{title}</h2>
-        {subtitle ? <p title={typeof subtitle === 'string' ? subtitle : undefined}>{subtitle}</p> : null}
-      </div>
-      {meta || actions || extra.length || menu.length ? (
+      <PageHeaderTitles title={title} subtitle={subtitle} back={back} />
+      {hasPageHeaderSide(meta, actions, extra, menu) ? (
         <div className="aw-pagehead__side">
           {meta ? <div className="aw-pagehead__meta">{meta}</div> : null}
-          {extra.length && !narrow ? (
-            <div className="aw-pagehead__actions aw-pagehead__secondary">
-              {extra.map((item) => (
-                <Button key={item.label} disabled={item.disabled} disabledReason={item.disabledReason} busy={item.busy} kind={item.danger ? 'danger' : 'default'} onClick={item.run} title={item.hint}>
-                  {item.label}
-                </Button>
-              ))}
-            </div>
-          ) : null}
+          {extra.length && !narrow ? <SecondaryActions items={extra} /> : null}
           {actions ? <div className="aw-pagehead__actions">{actions}</div> : null}
           {menu.length ? <OverflowMenu items={menu} /> : null}
         </div>
@@ -222,7 +255,6 @@ export function PageHeader({ title, subtitle, meta, actions, secondary, overflow
     </header>
   );
 }
-
 
 /** Figures in a line; `tone` colours the value and is always beside its label. */
 export function StatRow({ items }) {

@@ -172,6 +172,179 @@ function RunsTable({ runs, label, empty }) {
   );
 }
 
+/** The This Mac worker's buttons: Pause/Resume, Restart, Stop now, Start or Install. */
+function MachineActions({ m }) {
+  return (
+    <>
+      {m.state === 'working' || m.state === 'ready' ? <Button title="What is running finishes, nothing new starts" onClick={() => void m.pause()}>Pause</Button> : null}
+      {m.consented && (m.state === 'pausing' || m.state === 'paused') ? <Button title="This Mac takes work again" onClick={() => void m.resume()}>Resume</Button> : null}
+      {m.serviceUp ? (
+        <>
+          <Button kind="ghost" title="Restart the worker service" onClick={() => void m.restart()}>Restart</Button>
+          <Button kind="ghost" onClick={() => m.stopNow()}>Stop now</Button>
+        </>
+      ) : m.consented ? (
+        <Button kind="primary" onClick={() => void m.start()}>{m.svc?.loaded ? 'Start worker' : 'Install worker'}</Button>
+      ) : null}
+    </>
+  );
+}
+
+/** The remote node's one action: take work again, or finish what it has and drain. */
+function DrainButton({ n }) {
+  const { api, act } = useAdmin();
+  return (
+    <Button
+      onClick={() => act(() => api('PATCH', `/admin/nodes/${n.id}`, { draining: !n.draining }), n.draining ? `${n.id} takes work again.` : `${n.id} finishes what it has, then takes nothing new.`)}
+    >
+      {n.draining ? 'Resume' : 'Drain'}
+    </Button>
+  );
+}
+
+/** Forget an offline remote node; it re-registers on its next heartbeat if it is still alive. */
+function ForgetButton({ n }) {
+  const { api, act, ask } = useAdmin();
+  if (n.local || n.online) return null;
+  return (
+    <Button
+      kind="ghost"
+      onClick={() => ask({ title: `Forget ${n.id}?`, text: 'It re-registers on its next heartbeat if it is still alive.', confirm: 'Forget', danger: true, run: () => act(() => api('DELETE', `/admin/nodes/${n.id}`), `Forgot ${n.id}.`) })}
+    >
+      Forget…
+    </Button>
+  );
+}
+
+/** One node's actions: the worker controls on This Mac, Drain/Resume on the others, then Edit and Forget. */
+function NodeActions({ n, m, onEdit }) {
+  const machineReady = n.local && m.loaded && !m.consentError;
+  return (
+    <div className="ui-actions">
+      {n.local ? (machineReady ? <MachineActions m={m} /> : null) : <DrainButton n={n} />}
+      {!n.unregistered ? <Button kind="ghost" onClick={onEdit}>Edit…</Button> : null}
+      <ForgetButton n={n} />
+    </div>
+  );
+}
+
+/** The worker row this Mac shows: its service state and pid. */
+function WorkerProps({ m }) {
+  return (
+    <>
+      <dt>Worker</dt>
+      <dd>{m.svc?.state ?? 'unknown'}{m.svc?.pid ? ` · pid ${m.svc.pid}` : ''}</dd>
+    </>
+  );
+}
+
+/** The rows a registered node shows: platform, last seen, workload. */
+function RegisteredProps({ n }) {
+  return (
+    <>
+      <dt>Platform</dt>
+      <dd>{osLabel(n.os)} · v{n.version}</dd>
+      <dt>Last seen</dt>
+      <dd>{ago(n.lastSeenAt)} ago</dd>
+      <dt>Workload</dt>
+      <dd>{n.running.length} of {n.slots} runs busy</dd>
+    </>
+  );
+}
+
+/** The telemetry rows, when the node reports its system: load, memory, disk, battery, uptime. */
+function NodeSystemProps({ sys }) {
+  return (
+    <>
+      <dt>Load</dt>
+      <dd>{sys.load?.[0]?.toFixed?.(2) ?? '—'} on {sys.cpus} CPUs</dd>
+      {sys.memFreePct != null ? (<><dt>Memory</dt><dd>{100 - sys.memFreePct}% used</dd></>) : null}
+      {sys.disk ? (<><dt>Disk</dt><dd>{pct(sys.disk.totalGb - sys.disk.freeGb, sys.disk.totalGb)}% used · {sys.disk.freeGb} GB free</dd></>) : null}
+      {sys.battery ? (<><dt>Battery</dt><dd>{sys.battery.percent}% · {sys.battery.onPower ? 'on power' : 'on battery'}</dd></>) : null}
+      {sys.uptimeSec != null ? (<><dt>Up</dt><dd>{span(sys.uptimeSec)}</dd></>) : null}
+    </>
+  );
+}
+
+/** A node's `ui-props` list: worker on This Mac, platform rows once registered, telemetry when present. */
+function NodeProps({ n, m }) {
+  const sys = n.health?.system;
+  return (
+    <dl className="ui-props">
+      {n.local ? <WorkerProps m={m} /> : null}
+      {!n.unregistered ? <RegisteredProps n={n} /> : null}
+      {sys ? <NodeSystemProps sys={sys} /> : null}
+    </dl>
+  );
+}
+
+/** The worker's last logged error, when it kept one. */
+function NodeLastErrorSection({ n }) {
+  const error = n.health?.process?.lastError;
+  if (!error) return null;
+  return (
+    <div className="ui-section">
+      <StateIndicator state="failed" label="Last error" />
+      <p className="ui-quote">{error}</p>
+    </div>
+  );
+}
+
+/** One offered agent, with its health if the node reported one. */
+function ExecutorHealth({ n, executor }) {
+  const ex = n.health?.executors?.[executor];
+  if (!ex) return <StateIndicator state="unchecked" label={executor} title="No health report yet" />;
+  return (
+    <StateIndicator
+      state={ex.ok ? 'ok' : 'failed'}
+      label={`${executor}${ex.version ? ` ${ex.version}` : ''}`}
+      title={ex.ok ? undefined : ex.error ?? 'not healthy'}
+    />
+  );
+}
+
+/** The agents a registered remote node offers, healthy or not. */
+function NodeAgentsSection({ n }) {
+  return (
+    <div className="ui-section">
+      <h3 className="ui-section__title">Agents</h3>
+      <div className="ui-meta">
+        {n.executors.length ? n.executors.map((e) => <ExecutorHealth key={e} n={n} executor={e} />) : <span className="ui-note">None</span>}
+      </div>
+    </div>
+  );
+}
+
+/** What a registered node can do, which projects it holds, and what it runs. */
+function NodeWorkSections({ n, caps }) {
+  return (
+    <>
+      <div className="ui-section">
+        <h3 className="ui-section__title">Can do</h3>
+        <div className="ui-meta">
+          {n.capabilities.length ? n.capabilities.map((c) => <MetaChip key={c}>{capabilityLabel(c, caps)}</MetaChip>) : <span className="ui-note">—</span>}
+        </div>
+      </div>
+      <div className="ui-section">
+        <h3 className="ui-section__title">Projects · {n.slugs.length}</h3>
+        <div className="ui-meta">
+          {n.slugs.length ? n.slugs.map((s) => <MetaChip key={s} mono>{s}</MetaChip>) : <span className="ui-note">No projects yet</span>}
+        </div>
+      </div>
+      <div className="ui-section">
+        <h3 className="ui-section__title">Running · {n.running.length} of {n.slots}</h3>
+        <RunsTable runs={n.running} label={`Runs on ${n.id}`} empty={{ title: 'Nothing running.', hint: `${n.slots} free ${n.slots === 1 ? 'slot' : 'slots'}.` }} />
+      </div>
+    </>
+  );
+}
+
+/** The catalog's capabilities, for the Can do chips. */
+const catalogCaps = (data) => data.catalog?.capabilities ?? [];
+
+/** A registered remote node: the ones that show the Agents section. */
+const registeredRemote = (n) => !n.local && !n.unregistered;
+
 /**
  * The node Inspector: its state, its actions (Drain/Resume, Edit, Forget; on
  * This Mac the worker's Pause/Resume, Restart, Stop now, Start), telemetry,
@@ -179,119 +352,19 @@ function RunsTable({ runs, label, empty }) {
  * panel (subscriptions it lends, the consent record, the worker log).
  */
 function NodeInspector({ n, m, onClose }) {
-  const { api, act, ask, data, setModal } = useAdmin();
-  const caps = data.catalog?.capabilities ?? [];
-  const sys = n.health?.system;
+  const { data, setModal } = useAdmin();
   const edit = () => setModal({ kind: 'custom', render: (close) => <NodeModal node={n} local={n.local} onClose={close} /> });
-  const machineReady = n.local && m.loaded && !m.consentError;
   return (
     <Inspector title={n.id} label={`Node ${n.id}`} storageKey="ptech.fleet.inspector.w" onClose={onClose} className="aw-fleet__inspector">
       <div className="ui-meta">
         <StateIndicator {...nodeStateProps(n, m)} />
         {n.local ? <MetaChip>This Mac</MetaChip> : null}
       </div>
-      <div className="ui-actions">
-        {n.local ? (
-          machineReady ? (
-            <>
-              {m.state === 'working' || m.state === 'ready' ? <Button title="What is running finishes, nothing new starts" onClick={() => void m.pause()}>Pause</Button> : null}
-              {m.consented && (m.state === 'pausing' || m.state === 'paused') ? <Button title="This Mac takes work again" onClick={() => void m.resume()}>Resume</Button> : null}
-              {m.serviceUp ? (
-                <>
-                  <Button kind="ghost" title="Restart the worker service" onClick={() => void m.restart()}>Restart</Button>
-                  <Button kind="ghost" onClick={() => m.stopNow()}>Stop now</Button>
-                </>
-              ) : m.consented ? (
-                <Button kind="primary" onClick={() => void m.start()}>{m.svc?.loaded ? 'Start worker' : 'Install worker'}</Button>
-              ) : null}
-            </>
-          ) : null
-        ) : (
-          <Button
-            onClick={() => act(() => api('PATCH', `/admin/nodes/${n.id}`, { draining: !n.draining }), n.draining ? `${n.id} takes work again.` : `${n.id} finishes what it has, then takes nothing new.`)}
-          >
-            {n.draining ? 'Resume' : 'Drain'}
-          </Button>
-        )}
-        {!n.unregistered ? <Button kind="ghost" onClick={edit}>Edit…</Button> : null}
-        {!n.local && !n.online ? (
-          <Button
-            kind="ghost"
-            onClick={() => ask({ title: `Forget ${n.id}?`, text: 'It re-registers on its next heartbeat if it is still alive.', confirm: 'Forget', danger: true, run: () => act(() => api('DELETE', `/admin/nodes/${n.id}`), `Forgot ${n.id}.`) })}
-          >
-            Forget…
-          </Button>
-        ) : null}
-      </div>
-      <dl className="ui-props">
-        {n.local ? (
-          <>
-            <dt>Worker</dt>
-            <dd>{m.svc?.state ?? 'unknown'}{m.svc?.pid ? ` · pid ${m.svc.pid}` : ''}</dd>
-          </>
-        ) : null}
-        {!n.unregistered ? (
-          <>
-            <dt>Platform</dt>
-            <dd>{osLabel(n.os)} · v{n.version}</dd>
-            <dt>Last seen</dt>
-            <dd>{ago(n.lastSeenAt)} ago</dd>
-            <dt>Workload</dt>
-            <dd>{n.running.length} of {n.slots} runs busy</dd>
-          </>
-        ) : null}
-        {sys ? (
-          <>
-            <dt>Load</dt>
-            <dd>{sys.load?.[0]?.toFixed?.(2) ?? '—'} on {sys.cpus} CPUs</dd>
-            {sys.memFreePct != null ? (<><dt>Memory</dt><dd>{100 - sys.memFreePct}% used</dd></>) : null}
-            {sys.disk ? (<><dt>Disk</dt><dd>{pct(sys.disk.totalGb - sys.disk.freeGb, sys.disk.totalGb)}% used · {sys.disk.freeGb} GB free</dd></>) : null}
-            {sys.battery ? (<><dt>Battery</dt><dd>{sys.battery.percent}% · {sys.battery.onPower ? 'on power' : 'on battery'}</dd></>) : null}
-            {sys.uptimeSec != null ? (<><dt>Up</dt><dd>{span(sys.uptimeSec)}</dd></>) : null}
-          </>
-        ) : null}
-      </dl>
-      {n.health?.process?.lastError ? (
-        <div className="ui-section">
-          <StateIndicator state="failed" label="Last error" />
-          <p className="ui-quote">{n.health.process.lastError}</p>
-        </div>
-      ) : null}
-      {!n.local && !n.unregistered ? (
-        <div className="ui-section">
-          <h3 className="ui-section__title">Agents</h3>
-          <div className="ui-meta">
-            {n.executors.length ? n.executors.map((e) => {
-              const ex = n.health?.executors?.[e];
-              return ex ? (
-                <StateIndicator key={e} state={ex.ok ? 'ok' : 'failed'} label={`${e}${ex.version ? ` ${ex.version}` : ''}`} title={ex.ok ? undefined : ex.error ?? 'not healthy'} />
-              ) : (
-                <StateIndicator key={e} state="unchecked" label={e} title="No health report yet" />
-              );
-            }) : <span className="ui-note">None</span>}
-          </div>
-        </div>
-      ) : null}
-      {!n.unregistered ? (
-        <>
-          <div className="ui-section">
-            <h3 className="ui-section__title">Can do</h3>
-            <div className="ui-meta">
-              {n.capabilities.length ? n.capabilities.map((c) => <MetaChip key={c}>{capabilityLabel(c, caps)}</MetaChip>) : <span className="ui-note">—</span>}
-            </div>
-          </div>
-          <div className="ui-section">
-            <h3 className="ui-section__title">Projects · {n.slugs.length}</h3>
-            <div className="ui-meta">
-              {n.slugs.length ? n.slugs.map((s) => <MetaChip key={s} mono>{s}</MetaChip>) : <span className="ui-note">No projects yet</span>}
-            </div>
-          </div>
-          <div className="ui-section">
-            <h3 className="ui-section__title">Running · {n.running.length} of {n.slots}</h3>
-            <RunsTable runs={n.running} label={`Runs on ${n.id}`} empty={{ title: 'Nothing running.', hint: `${n.slots} free ${n.slots === 1 ? 'slot' : 'slots'}.` }} />
-          </div>
-        </>
-      ) : null}
+      <NodeActions n={n} m={m} onEdit={edit} />
+      <NodeProps n={n} m={m} />
+      <NodeLastErrorSection n={n} />
+      {registeredRemote(n) ? <NodeAgentsSection n={n} /> : null}
+      {!n.unregistered ? <NodeWorkSections n={n} caps={catalogCaps(data)} /> : null}
       {n.local ? (
         <div className="ui-section aw-fleet-machine">
           <h3 className="ui-section__title">Lending</h3>
@@ -616,13 +689,36 @@ function InviteControls({ c }) {
   );
 }
 
+/** The invite modal's title: adding an existing client, or inviting someone new. */
+const inviteTitle = (client) => (client ? `Add ${client.name || client.email} to projects` : 'Invite a client');
+
+/** An existing client's details pre-fill the invite form. */
+function inviteDefaults(client) {
+  return {
+    email: client?.email ?? '',
+    name: client?.name ?? '',
+    locale: client?.locale ?? 'en-US',
+  };
+}
+
+/** With exactly one project, the invite starts with it already picked. */
+const initialProjectIds = (data) => (data.projects.length === 1 ? [data.projects[0].id] : []);
+
+/** What the toast says after an invite: sent but unmailed, delivered, or plain sent. */
+function inviteMessage(out, email, projectIds) {
+  if (out.invite?.sent === false) return `Added ${email}, but the email could not be sent. Use Resend on their row in Clients.`;
+  if (out.user?.verified_at) return `${email} now has ${projectIds.length} more project${projectIds.length === 1 ? '' : 's'} and a new link.`;
+  return `Invited ${email}.`;
+}
+
 /** Invite a client to existing projects: email, who, language, which projects, a note. */
 function InviteClientModal({ onClose, client }) {
   const { api, act, data } = useAdmin();
-  const [email, setEmail] = useState(client?.email ?? '');
-  const [name, setName] = useState(client?.name ?? '');
-  const [locale, setLocale] = useState(client?.locale ?? 'en-US');
-  const [projectIds, setProjectIds] = useState(data.projects.length === 1 ? [data.projects[0].id] : []);
+  const initial = inviteDefaults(client);
+  const [email, setEmail] = useState(initial.email);
+  const [name, setName] = useState(initial.name);
+  const [locale, setLocale] = useState(initial.locale);
+  const [projectIds, setProjectIds] = useState(initialProjectIds(data));
   const [note, setNote] = useState('');
   const ready = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) && projectIds.length > 0;
   const send = () =>
@@ -635,16 +731,11 @@ function InviteClientModal({ onClose, client }) {
           projectIds,
           note: note.trim() || undefined,
         }),
-      (out) =>
-        out.invite?.sent === false
-          ? `Added ${email.trim()}, but the email could not be sent. Use Resend on their row in Clients.`
-          : out.user?.verified_at
-            ? `${email.trim()} now has ${projectIds.length} more project${projectIds.length === 1 ? '' : 's'} and a new link.`
-            : `Invited ${email.trim()}.`,
+      (out) => inviteMessage(out, email.trim(), projectIds),
     ).then(onClose, () => undefined);
   return (
     <Modal
-      title={client ? `Add ${client.name || client.email} to projects` : 'Invite a client'}
+      title={inviteTitle(client)}
       kind="create"
       subtitle="They get a link that signs them in for the projects you pick. No sign-up needed; the link works once and lasts 7 days."
       onClose={onClose}
@@ -1093,17 +1184,116 @@ const clientMenu = (c, open) => [
   { label: 'Copy email address', run: () => void navigator.clipboard?.writeText(c.email) },
 ];
 
+/** The client's projects table in the Inspector, each with Open and Remove actions. */
+function ClientInspectorProjects({ c, projects, data, open, onRemove }) {
+  return (
+    <div className="ui-section">
+      <h3 className="ui-section__title">Projects · {projects.length}</h3>
+      <DataTable
+        label={`Projects of ${c.name || c.email}`}
+        rows={projects}
+        onOpen={(p) => open(`p:${p.id}`)}
+        empty={{ title: 'No projects.', hint: 'Add them to a project to give them a portal for it.' }}
+        columns={[
+          { key: 'name', header: 'Project', render: (p) => <strong title={p.slug}>{p.name}</strong> },
+          { key: 'node', header: 'Node', render: (p) => <StateIndicator {...projectNodeState(p, data.nodes)} /> },
+          { key: 'site', header: 'Site', render: (p) => siteStateOf(p) },
+          { key: 'people', header: 'People', render: (p) => `${p.clients?.length ?? 0}` },
+          {
+            key: 'actions',
+            header: 'Actions',
+            fit: true,
+            render: (p) => (
+              <span className="ui-meta">
+                <Button size="sm" kind="ghost" aria-label={`Open ${p.name}`} onClick={(e) => { e.stopPropagation(); open(`p:${p.id}`); }}>Open</Button>
+                <Button size="sm" kind="ghost" aria-label={`Remove from ${p.name}`} onClick={(e) => { e.stopPropagation(); onRemove(p); }}>Remove…</Button>
+              </span>
+            ),
+          },
+        ]}
+      />
+    </div>
+  );
+}
+
+/** The rows an ordinary client shows: first preview, factory permission, hand-off. */
+function ClientAccountRows({ c }) {
+  return (
+    <>
+      {c.role !== 'admin' ? (<><dt>First preview</dt><dd>{c.first_preview_at ? `used ${ago(c.first_preview_at)} ago` : 'not used yet'}</dd></>) : null}
+      {c.role !== 'admin' ? (<><dt>Factory permission</dt><dd>{c.advanced ? 'May enable factory mode for an owned default product' : 'Cannot enable factory mode'}</dd></>) : null}
+      {c.handoff ? (<><dt>Hand-off</dt><dd>{c.handoff}</dd></>) : null}
+    </>
+  );
+}
+
+/** The client's facts: email, name, their requests, language, translation. */
+function ClientInspectorProps({ c, openCount, ticketCount }) {
+  const lastSeen = lastSeenOf(c);
+  return (
+    <dl className="ui-props">
+      <dt>Email</dt>
+      <dd>{c.email}</dd>
+      {c.name ? (<><dt>Name</dt><dd>{c.name}</dd></>) : null}
+      <dt>Requests</dt>
+      <dd>{openCount} open of {ticketCount}</dd>
+      <dt>Client for</dt>
+      <dd>{ago(c.created_at)}</dd>
+      <dt>Last seen</dt>
+      <dd>{lastSeen ? `${ago(lastSeen)} ago` : 'Unavailable'}</dd>
+      <dt>Language</dt>
+      <dd>{localeName(c.locale ?? 'en-US')}</dd>
+      <dt>Translation</dt>
+      <dd>{TRANSLATION_LABEL[c.translation ?? 'deepseek'] ?? c.translation}</dd>
+      <ClientAccountRows c={c} />
+    </dl>
+  );
+}
+
+/** The row that adds a client to projects: the invite flow until they sign in, assignment after. */
+function AssignProjectsButton({ c }) {
+  const { setModal } = useAdmin();
+  return (
+    <Button kind="ghost" onClick={() => setModal({
+      kind: 'custom',
+      render: (close) => c.pending
+        ? <InviteClientModal client={c} onClose={close} />
+        : <AssignProjectsModal client={c} onClose={close} />,
+    })}>{c.pending ? 'Add to projects…' : 'Assign projects…'}</Button>
+  );
+}
+
+/** Where the invite got to, once one is out. */
+function InviteSection({ c }) {
+  if (!c.pending && !c.inviteExpiresAt) return null;
+  return (
+    <div className="ui-section">
+      <h3 className="ui-section__title">Invite</h3>
+      <InviteControls c={c} />
+    </div>
+  );
+}
+
+/** The client's bill as one line. */
+function UsageSection({ c }) {
+  return (
+    <div className="ui-section">
+      <h3 className="ui-section__title">Usage</h3>
+      <p className="ui-note">{c.usage ? usageLine(c.usage) : 'Usage unavailable'}</p>
+    </div>
+  );
+}
+
 /**
  * The client Inspector: who they are, their settings at a glance, usage,
  * where their invite got to, and their projects (open or take them off one).
  * Creating stays in the invite modal; the full client page has every control.
  */
 function ClientInspector({ c, onClose }) {
-  const { api, act, ask, data, open, setModal } = useAdmin();
+  const { api, act, ask, data, open } = useAdmin();
   const tickets = ticketsOf(data, c);
   const openCount = tickets.filter((t) => !closedTicket(t)).length;
   const projects = data.projects.filter((p) => (c.projectIds ?? []).includes(p.id));
-  const lastSeen = lastSeenOf(c);
   const remove = (p) =>
     ask({
       title: `Remove ${c.email} from ${p.name}?`,
@@ -1117,68 +1307,13 @@ function ClientInspector({ c, onClose }) {
       {c.pending ? <StateIndicator state="invited" tone="warn" label="Invited, not signed in yet" /> : null}
       <div className="ui-actions">
         <Button onClick={() => open(`c:${c.id}`)} title="Open client page  Enter">Open client page</Button>
-        <Button kind="ghost" onClick={() => setModal({
-          kind: 'custom',
-          render: (close) => c.pending
-            ? <InviteClientModal client={c} onClose={close} />
-            : <AssignProjectsModal client={c} onClose={close} />,
-        })}>{c.pending ? 'Add to projects…' : 'Assign projects…'}</Button>
+        <AssignProjectsButton c={c} />
         <Button kind="ghost" onClick={() => window.open(`mailto:${c.email}`)}>Email…</Button>
       </div>
-      <dl className="ui-props">
-        <dt>Email</dt>
-        <dd>{c.email}</dd>
-        {c.name ? (<><dt>Name</dt><dd>{c.name}</dd></>) : null}
-        <dt>Requests</dt>
-        <dd>{openCount} open of {tickets.length}</dd>
-        <dt>Client for</dt>
-        <dd>{ago(c.created_at)}</dd>
-        <dt>Last seen</dt>
-        <dd>{lastSeen ? `${ago(lastSeen)} ago` : 'Unavailable'}</dd>
-        <dt>Language</dt>
-        <dd>{localeName(c.locale ?? 'en-US')}</dd>
-        <dt>Translation</dt>
-        <dd>{TRANSLATION_LABEL[c.translation ?? 'deepseek'] ?? c.translation}</dd>
-        {c.role !== 'admin' ? (<><dt>First preview</dt><dd>{c.first_preview_at ? `used ${ago(c.first_preview_at)} ago` : 'not used yet'}</dd></>) : null}
-        {c.role !== 'admin' ? (<><dt>Factory permission</dt><dd>{c.advanced ? 'May enable factory mode for an owned default product' : 'Cannot enable factory mode'}</dd></>) : null}
-        {c.handoff ? (<><dt>Hand-off</dt><dd>{c.handoff}</dd></>) : null}
-      </dl>
-      <div className="ui-section">
-        <h3 className="ui-section__title">Usage</h3>
-        <p className="ui-note">{c.usage ? usageLine(c.usage) : 'Usage unavailable'}</p>
-      </div>
-      {c.pending || c.inviteExpiresAt ? (
-        <div className="ui-section">
-          <h3 className="ui-section__title">Invite</h3>
-          <InviteControls c={c} />
-        </div>
-      ) : null}
-      <div className="ui-section">
-        <h3 className="ui-section__title">Projects · {projects.length}</h3>
-        <DataTable
-          label={`Projects of ${c.name || c.email}`}
-          rows={projects}
-          onOpen={(p) => open(`p:${p.id}`)}
-          empty={{ title: 'No projects.', hint: 'Add them to a project to give them a portal for it.' }}
-          columns={[
-            { key: 'name', header: 'Project', render: (p) => <strong title={p.slug}>{p.name}</strong> },
-            { key: 'node', header: 'Node', render: (p) => <StateIndicator {...projectNodeState(p, data.nodes)} /> },
-            { key: 'site', header: 'Site', render: (p) => siteStateOf(p) },
-            { key: 'people', header: 'People', render: (p) => `${p.clients?.length ?? 0}` },
-            {
-              key: 'actions',
-              header: 'Actions',
-              fit: true,
-              render: (p) => (
-                <span className="ui-meta">
-                  <Button size="sm" kind="ghost" aria-label={`Open ${p.name}`} onClick={(e) => { e.stopPropagation(); open(`p:${p.id}`); }}>Open</Button>
-                  <Button size="sm" kind="ghost" aria-label={`Remove from ${p.name}`} onClick={(e) => { e.stopPropagation(); remove(p); }}>Remove…</Button>
-                </span>
-              ),
-            },
-          ]}
-        />
-      </div>
+      <ClientInspectorProps c={c} openCount={openCount} ticketCount={tickets.length} />
+      <UsageSection c={c} />
+      <InviteSection c={c} />
+      <ClientInspectorProjects c={c} projects={projects} data={data} open={open} onRemove={remove} />
     </Inspector>
   );
 }
@@ -1188,6 +1323,72 @@ const CLIENT_SORTS = {
   projects: (c) => c.projectIds?.length ?? 0,
   seen: (c) => lastSeenOf(c) ?? 0,
 };
+
+/** The Clients page's subtitle: what the Products tab builds, or the account-wide usage line. */
+function clientsSubtitle(tab, data) {
+  if (tab === 'products') return 'What is being built: a product groups its projects and carries the factory mode.';
+  if (data.usageTotal) return `Across all clients: ${usageLine(data.usageTotal)}.`;
+  return 'Who you work for. Select a client to inspect them; Enter opens their page.';
+}
+
+/** The header's New buttons: a product on the Products tab, an invite on Clients. */
+function ClientsHeaderActions({ tab, onNewProject, onNewProduct, onInvite }) {
+  return (
+    <>
+      <Button onClick={onNewProject}>New project</Button>
+      {tab === 'products' ? (
+        <Button kind="primary" icon="plus" onClick={onNewProduct}>New product</Button>
+      ) : (
+        <Button kind="primary" icon="plus" onClick={onInvite}>Invite client</Button>
+      )}
+    </>
+  );
+}
+
+/** The Last seen cell: invited, seen some time ago, or never seen. */
+function ClientSeenCell({ c }) {
+  if (c.pending) return <StateIndicator state="invited" tone="warn" label="Invited" />;
+  if (!lastSeenOf(c)) return <span title="Last seen unavailable">—</span>;
+  return `${ago(lastSeenOf(c))} ago`;
+}
+
+/** The clients list: sortable, with a row menu, and the right empty state for a filtered or fresh list. */
+function ClientsTable({ rows, selected, query, scope, sort, onSort, onSelect, onOpen, onMenu }) {
+  return (
+    <DataTable
+      label="Clients"
+      rows={rows}
+      selected={selected}
+      onSelect={onSelect}
+      onOpen={onOpen}
+      menu={onMenu}
+      sort={sort}
+      onSort={onSort}
+      empty={query || scope !== 'all'
+        ? { title: 'No clients match those filters.', hint: 'Clear the search or choose All.' }
+        : { title: 'No clients yet.', hint: 'Invite a client and they get a portal account for their projects.' }}
+      columns={[
+        {
+          key: 'name',
+          header: 'Client',
+          sortable: true,
+          render: (c) => (
+            <span title={c.email}>
+              <strong>{c.name || c.email}</strong>
+              {c.name ? <span className="ui-note"> {c.email}</span> : null}
+            </span>
+          ),
+        },
+        { key: 'projects', header: 'Projects', numeric: true, sortable: true, render: (c) => c.projectIds?.length ?? 0 },
+        { key: 'usage', header: 'Usage', render: (c) => (c.usage ? usageLine(c.usage) : 'Usage unavailable') },
+        { key: 'seen', header: 'Last seen', fit: true, sortable: true, render: (c) => <ClientSeenCell c={c} /> },
+      ]}
+    />
+  );
+}
+
+/** The selected client's id, or null when none is. */
+const selectedIdOf = (selected) => selected?.id ?? null;
 
 export function ClientsView() {
   const { data, setModal, open } = useAdmin();
@@ -1208,26 +1409,21 @@ export function ClientsView() {
   }, [data.clients, sort, query, scope]);
   const selected = selectedId == null ? null : rows.find((c) => c.id === selectedId) ?? null;
   const close = () => setSelectedId(null);
-  useRevealInspector(root, selected?.id ?? null);
+  useRevealInspector(root, selectedIdOf(selected));
   const invite = () => setModal({ kind: 'custom', render: (onClose) => <InviteClientModal onClose={onClose} /> });
   return (
     <div ref={root} className="ui-workspace aw-clients" onKeyDown={closeOnEscape(Boolean(selected), close)}>
       <UiStyles />
       <PageHeader
         title="Clients"
-        subtitle={tab === 'products'
-          ? 'What is being built: a product groups its projects and carries the factory mode.'
-          : data.usageTotal ? `Across all clients: ${usageLine(data.usageTotal)}.` : 'Who you work for. Select a client to inspect them; Enter opens their page.'}
-        actions={tab === 'products' ? (
-          <>
-            <Button onClick={() => setModal({ kind: 'project' })}>New project</Button>
-            <Button kind="primary" icon="plus" onClick={() => setModal({ kind: 'custom', render: (onClose) => <ProductNameModal refresh={refreshProducts} onClose={onClose} /> })}>New product</Button>
-          </>
-        ) : (
-          <>
-            <Button onClick={() => setModal({ kind: 'project' })}>New project</Button>
-            <Button kind="primary" icon="plus" onClick={invite}>Invite client</Button>
-          </>
+        subtitle={clientsSubtitle(tab, data)}
+        actions={(
+          <ClientsHeaderActions
+            tab={tab}
+            onNewProject={() => setModal({ kind: 'project' })}
+            onNewProduct={() => setModal({ kind: 'custom', render: (onClose) => <ProductNameModal refresh={refreshProducts} onClose={onClose} /> })}
+            onInvite={invite}
+          />
         )}
       />
       <PageTabs
@@ -1249,41 +1445,16 @@ export function ClientsView() {
             <span className="aw-toolbar__fill" />
             <span className="ui-note">{rows.length} of {data.clients.length}</span>
           </FilterBar>
-          <DataTable
-            label="Clients"
+          <ClientsTable
             rows={rows}
-            selected={selected?.id ?? null}
-            onSelect={(c) => setSelectedId(c.id)}
-            onOpen={(c) => open(`c:${c.id}`)}
-            menu={(c) => clientMenu(c, open)}
+            selected={selectedIdOf(selected)}
+            query={query}
+            scope={scope}
             sort={sort}
             onSort={(key) => setSort((s) => ({ key, dir: s.key === key ? -s.dir : key === 'name' ? 1 : -1 }))}
-            empty={query || scope !== 'all'
-              ? { title: 'No clients match those filters.', hint: 'Clear the search or choose All.' }
-              : { title: 'No clients yet.', hint: 'Invite a client and they get a portal account for their projects.' }}
-            columns={[
-              {
-                key: 'name',
-                header: 'Client',
-                sortable: true,
-                render: (c) => (
-                  <span title={c.email}>
-                    <strong>{c.name || c.email}</strong>
-                    {c.name ? <span className="ui-note"> {c.email}</span> : null}
-                  </span>
-                ),
-              },
-              { key: 'projects', header: 'Projects', numeric: true, sortable: true, render: (c) => c.projectIds?.length ?? 0 },
-              { key: 'usage', header: 'Usage', render: (c) => (c.usage ? usageLine(c.usage) : 'Usage unavailable') },
-              {
-                key: 'seen',
-                header: 'Last seen',
-                fit: true,
-                sortable: true,
-                render: (c) =>
-                  c.pending ? <StateIndicator state="invited" tone="warn" label="Invited" /> : lastSeenOf(c) ? `${ago(lastSeenOf(c))} ago` : <span title="Last seen unavailable">—</span>,
-              },
-            ]}
+            onSelect={(c) => setSelectedId(c.id)}
+            onOpen={(c) => open(`c:${c.id}`)}
+            onMenu={(c) => clientMenu(c, open)}
           />
         </div>
         {selected ? <ClientInspector c={selected} onClose={close} /> : null}
@@ -1319,6 +1490,27 @@ export function useProducts(refreshVersion = 0, enabled = true) {
   return [state, load];
 }
 
+/** The product rows that match the search box's words. */
+function productsMatching(all, query) {
+  const q = query.trim().toLowerCase();
+  if (!q) return all;
+  return all.filter((r) => `${r.name ?? ''} ${r.ownerTenantId ?? ''} ${r.projects.map((p) => `${p.name} ${p.slug ?? ''}`).join(' ')}`.toLowerCase().includes(q));
+}
+
+/** The products table's state: loading, error, or ready. */
+const productsTableState = (state) => (state.loading ? 'loading' : state.error ? 'error' : 'ready');
+
+/** The count note: honest zeros when the products could not be read. */
+const productsCountNote = (state, rows, all) => (state.error ? '0 of 0' : `${rows.length} of ${all.length}`);
+
+/** The products table's empty state: a filtered-out list, or a directory with nothing in it. */
+const productsEmpty = (query) => (query
+  ? { title: 'No products or projects match that filter.', hint: 'Clear the search.' }
+  : { title: 'No products yet.', hint: 'Every project starts in its own default product. Create a named product to group several projects and carry one factory mode.' });
+
+/** The selected product's row key, or null when none is. */
+const selectedKeyOf = (selected) => selected?.key ?? null;
+
 /**
  * Named products and the single projects that stand for their default product.
  * Selecting a row opens the Inspector that manages it. Default products are
@@ -1331,15 +1523,10 @@ function ProductsPanel({ refreshVersion = 0 }) {
   const [query, setQuery] = useState('');
   const [selectedKey, setSelectedKey] = useState(null);
   const all = useMemo(() => productRows(state.products, data.projects), [state.products, data.projects]);
-  const rows = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return q
-      ? all.filter((r) => `${r.name ?? ''} ${r.ownerTenantId ?? ''} ${r.projects.map((p) => `${p.name} ${p.slug ?? ''}`).join(' ')}`.toLowerCase().includes(q))
-      : all;
-  }, [all, query]);
+  const rows = useMemo(() => productsMatching(all, query), [all, query]);
   const selected = selectedKey == null ? null : rows.find((r) => r.key === selectedKey) ?? null;
   const close = () => setSelectedKey(null);
-  useRevealInspector(root, selected?.key ?? null);
+  useRevealInspector(root, selectedKeyOf(selected));
   const ctx = { open, setModal, refresh: load };
   return (
     <div className="ui-split" ref={root}>
@@ -1348,14 +1535,14 @@ function ProductsPanel({ refreshVersion = 0 }) {
           <input className="aw-search" type="search" value={query} aria-label="Filter products and projects" placeholder="Filter products…" onChange={(e) => setQuery(e.target.value)} />
           {query ? <Button kind="ghost" size="sm" onClick={() => setQuery('')}>Clear filters</Button> : null}
           <span className="aw-toolbar__fill" />
-          <span className="ui-note">{state.error ? '0 of 0' : `${rows.length} of ${all.length}`}</span>
+          <span className="ui-note">{productsCountNote(state, rows, all)}</span>
         </FilterBar>
         <DataTable
           label="Products and projects"
           rows={state.error ? [] : rows}
           rowKey={(r) => r.key}
-          state={state.loading ? 'loading' : state.error ? 'error' : 'ready'}
-          selected={selected?.key ?? null}
+          state={productsTableState(state)}
+          selected={selectedKeyOf(selected)}
           onSelect={(r) => setSelectedKey(r.key)}
           onOpen={(r) => {
             if (r.kind === 'project') return open(`p:${r.projects[0].id}`);
@@ -1365,9 +1552,7 @@ function ProductsPanel({ refreshVersion = 0 }) {
           menu={(r) => productRowMenu(r, ctx)}
           error={state.error}
           onRetry={load}
-          empty={query
-            ? { title: 'No products or projects match that filter.', hint: 'Clear the search.' }
-            : { title: 'No products yet.', hint: 'Every project starts in its own default product. Create a named product to group several projects and carry one factory mode.' }}
+          empty={productsEmpty(query)}
           columns={[
             {
               key: 'name',
@@ -1425,6 +1610,98 @@ function productRowMenu(row, { open, setModal, refresh }) {
   ];
 }
 
+/** The note under a single project's title: its own default product, or no product yet. */
+const ProductKindNote = ({ product }) => (
+  <p className="ui-note">
+    {product ? 'Its own default product — no name, no grouping in the client portal. Name it to make it a product.' : 'Not part of a product yet.'}
+  </p>
+);
+
+/** The product's actions: open its project, rename or promote it, move projects in or out, delete it when empty. */
+function ProductInspectorActions({ row, product, single, named, refresh, open, setModal, onDelete }) {
+  return (
+    <div className="ui-actions">
+      {single ? <Button onClick={() => open(`p:${single.id}`)} title="Open project page  Enter">Open project</Button> : null}
+      {product ? (
+        /* With no "Open project" ahead of it, this is the row's lead action: bordered, so the row reads as buttons and starts at the label edge. */
+        <Button kind={single ? 'ghost' : 'default'} onClick={() => setModal({ kind: 'custom', render: (onClose) => <ProductNameModal product={product} refresh={refresh} onClose={onClose} /> })}>
+          {named ? 'Rename…' : 'Make it a product…'}
+        </Button>
+      ) : null}
+      {named ? (
+        <Button kind="ghost" onClick={() => setModal({ kind: 'custom', render: (onClose) => <MoveProjectModal product={product} refresh={refresh} onClose={onClose} /> })}>Move a project here…</Button>
+      ) : single ? (
+        <Button kind="ghost" onClick={() => setModal({ kind: 'custom', render: (onClose) => <MoveProjectModal project={single} refresh={refresh} onClose={onClose} /> })}>Move to a product…</Button>
+      ) : null}
+      {named && row.projectCount === 0 ? (
+        <Button kind="danger" onClick={onDelete}>Delete…</Button>
+      ) : null}
+    </div>
+  );
+}
+
+/** The product's facts: slug, kind, governing tenant, and when it was created. */
+function ProductFacts({ product, data }) {
+  return (
+    <dl className="ui-props">
+      <dt>Slug</dt>
+      <dd className="aw-mono">{product.slug ?? '—'}</dd>
+      <dt>Kind</dt>
+      <dd>{product.isDefault !== false ? 'Default product' : 'Named product'}</dd>
+      <dt>Governing tenant</dt>
+      <dd>{tenantLabel(product, data.projects, data.clients)}</dd>
+      {product.created_at ? (<><dt>Created</dt><dd>{ago(product.created_at)} ago</dd></>) : null}
+    </dl>
+  );
+}
+
+/** The factory mode switch, with what On and Off mean for the client portal. */
+function FactoryModeField({ product, onToggle }) {
+  return (
+    <div className="ui-section">
+      <Field
+        label="Factory mode"
+        hint="Applies to every project in this product: the client portal shows the Software Factory. Off by default."
+      >
+        <label className="aw-inline">
+          <input type="checkbox" checked={Boolean(product.factoryEnabled)} onChange={(e) => onToggle(e.target.checked)} />
+          <span>{product.factoryEnabled ? 'On — Software Factory visible in the portal' : 'Off — regular client portal'}</span>
+        </label>
+      </Field>
+    </div>
+  );
+}
+
+/** The product's projects, each with its Open and Move actions. */
+function ProductProjectsSection({ product, title, projects, refresh, open, setModal }) {
+  return (
+    <div className="ui-section">
+      <h3 className="ui-section__title">Projects · {projects.length}</h3>
+      <DataTable
+        label={`Projects of ${title}`}
+        rows={projects}
+        onOpen={(p) => open(`p:${p.id}`)}
+        empty={{ title: 'No projects in this product.', hint: 'Move a project here to group it under this name.' }}
+        columns={[
+          { key: 'name', header: 'Project', render: (p) => <strong title={p.slug}>{p.name}</strong> },
+          { key: 'site', header: 'Site', render: (p) => siteStateOf(p) },
+          {
+            key: 'actions',
+            header: 'Actions',
+            fit: true,
+            render: (p) => (
+              <span className="ui-meta">
+                <Button size="sm" kind="ghost" aria-label={`Open ${p.name}`} onClick={(e) => { e.stopPropagation(); open(`p:${p.id}`); }}>Open</Button>
+                <Button size="sm" kind="ghost" aria-label={`Move ${p.name} to another product`} onClick={(e) => { e.stopPropagation(); setModal({ kind: 'custom', render: (onClose) => <MoveProjectModal project={p} fromProductId={product.id} refresh={refresh} onClose={onClose} /> }); }}>Move…</Button>
+              </span>
+            ),
+          },
+        ]}
+      />
+    </div>
+  );
+}
+
 /**
  * The selected named product or single project. All product writes go through
  * the actions here: rename (or promote a default product by naming it),
@@ -1459,78 +1736,70 @@ function ProductInspector({ row, refresh, onClose }) {
     });
   return (
     <Inspector title={title} label={named ? `Product ${title}` : `Project ${title}`} storageKey="ptech.products.inspector.w" onClose={onClose}>
-      {row.kind === 'project' ? (
-        <p className="ui-note">
-          {product ? 'Its own default product — no name, no grouping in the client portal. Name it to make it a product.' : 'Not part of a product yet.'}
-        </p>
-      ) : null}
-      <div className="ui-actions">
-        {single ? <Button onClick={() => open(`p:${single.id}`)} title="Open project page  Enter">Open project</Button> : null}
-        {product ? (
-          <Button kind="ghost" onClick={() => setModal({ kind: 'custom', render: (onClose) => <ProductNameModal product={product} refresh={refresh} onClose={onClose} /> })}>
-            {named ? 'Rename…' : 'Make it a product…'}
-          </Button>
-        ) : null}
-        {named ? (
-          <Button kind="ghost" onClick={() => setModal({ kind: 'custom', render: (onClose) => <MoveProjectModal product={product} refresh={refresh} onClose={onClose} /> })}>Move a project here…</Button>
-        ) : single ? (
-          <Button kind="ghost" onClick={() => setModal({ kind: 'custom', render: (onClose) => <MoveProjectModal project={single} refresh={refresh} onClose={onClose} /> })}>Move to a product…</Button>
-        ) : null}
-        {named && row.projectCount === 0 ? (
-          <Button kind="danger" onClick={deleteProduct}>Delete…</Button>
-        ) : null}
-      </div>
-      {product ? (
-        <dl className="ui-props">
-          <dt>Slug</dt>
-          <dd className="aw-mono">{product.slug ?? '—'}</dd>
-          <dt>Kind</dt>
-          <dd>{product.isDefault !== false ? 'Default product' : 'Named product'}</dd>
-          <dt>Governing tenant</dt>
-          <dd>{tenantLabel(product, data.projects, data.clients)}</dd>
-          {product.created_at ? (<><dt>Created</dt><dd>{ago(product.created_at)} ago</dd></>) : null}
-        </dl>
-      ) : null}
-      {product ? (
-        <div className="ui-section">
-          <Field
-            label="Factory mode"
-            hint="Applies to every project in this product: the client portal shows the Software Factory. Off by default."
-          >
-            <label className="aw-inline">
-              <input type="checkbox" checked={Boolean(product.factoryEnabled)} onChange={(e) => toggleFactory(e.target.checked)} />
-              <span>{product.factoryEnabled ? 'On — Software Factory visible in the portal' : 'Off — regular client portal'}</span>
-            </label>
-          </Field>
-        </div>
-      ) : null}
-      {product ? (
-        <div className="ui-section">
-          <h3 className="ui-section__title">Projects · {row.projects.length}</h3>
-          <DataTable
-            label={`Projects of ${title}`}
-            rows={row.projects}
-            onOpen={(p) => open(`p:${p.id}`)}
-            empty={{ title: 'No projects in this product.', hint: 'Move a project here to group it under this name.' }}
-            columns={[
-              { key: 'name', header: 'Project', render: (p) => <strong title={p.slug}>{p.name}</strong> },
-              { key: 'site', header: 'Site', render: (p) => siteStateOf(p) },
-              {
-                key: 'actions',
-                header: 'Actions',
-                fit: true,
-                render: (p) => (
-                  <span className="ui-meta">
-                    <Button size="sm" kind="ghost" aria-label={`Open ${p.name}`} onClick={(e) => { e.stopPropagation(); open(`p:${p.id}`); }}>Open</Button>
-                    <Button size="sm" kind="ghost" aria-label={`Move ${p.name} to another product`} onClick={(e) => { e.stopPropagation(); setModal({ kind: 'custom', render: (onClose) => <MoveProjectModal project={p} fromProductId={product.id} refresh={refresh} onClose={onClose} /> }); }}>Move…</Button>
-                  </span>
-                ),
-              },
-            ]}
-          />
-        </div>
-      ) : null}
+      {row.kind === 'project' ? <ProductKindNote product={product} /> : null}
+      <ProductInspectorActions row={row} product={product} single={single} named={named} refresh={refresh} open={open} setModal={setModal} onDelete={deleteProduct} />
+      {product ? <ProductFacts product={product} data={data} /> : null}
+      {product ? <FactoryModeField product={product} onToggle={toggleFactory} /> : null}
+      {product ? <ProductProjectsSection product={product} title={title} projects={row.projects} refresh={refresh} open={open} setModal={setModal} /> : null}
     </Inspector>
+  );
+}
+
+/** The name dialog's title: create, rename, or promote a default product. */
+function productNameModalTitle(product, promote) {
+  if (!product) return 'New product';
+  if (promote) return `Make ${product.name ?? 'this project'} a product`;
+  return `Rename ${product.name}`;
+}
+
+/** The name dialog's subtitle, in the same three shapes as its title. */
+function productNameModalSubtitle(product, promote) {
+  if (!product) return 'A product groups the projects that build it and carries one factory mode.';
+  if (promote) return 'A name turns this default product into a named one: the client portal groups its projects under it.';
+  return 'The name shows in the client portal above this product’s projects.';
+}
+
+/** A product name is ready when it is there and it is not the one it already has. */
+const productNameReady = (name, product) => name.trim().length > 0 && name.trim() !== (product?.name ?? '');
+
+/** The PATCH or POST the name dialog saves: a rename, or a create with its governing tenant. */
+const saveProductCall = (api, product, name, ownerTenantId) =>
+  product
+    ? api('PATCH', `/admin/products/${product.id}`, { name: name.trim() })
+    : api('POST', '/admin/products', { name: name.trim(), ...(ownerTenantId ? { ownerTenantId } : {}) });
+
+/** The tenant radio rows: none yet, or one of the matching client/project owners. */
+function TenantPicker({ tenants, shownTenants, value, onChange, query }) {
+  return (
+    <div className="aw-assign__list" role="radiogroup" aria-label="Governing tenant">
+      <label className="aw-assign__row" data-checked={!value || undefined}>
+        <input type="radio" name="aw-product-tenant" checked={!value} onChange={() => onChange('')} />
+        <span className="aw-assign__name">No governing tenant yet</span>
+        <span className="aw-assign__slug">Optional</span>
+      </label>
+      {shownTenants.length === 0 ? (
+        <p className="aw-muted">{tenants.length ? `No client matches “${query}”.` : 'No project owner to govern it yet. You can create the product now and move projects later.'}</p>
+      ) : shownTenants.map((tenant) => (
+        <label key={tenant.tenantId} className="aw-assign__row" data-checked={value === tenant.tenantId || undefined}>
+          <input type="radio" name="aw-product-tenant" checked={value === tenant.tenantId} onChange={() => onChange(tenant.tenantId)} />
+          <span className="aw-assign__name">{tenant.label}</span>
+          {tenant.email ? <span className="aw-assign__slug">{tenant.email}</span> : null}
+          {tenant.projectName ? <span className="aw-assign__state">{tenant.projectName}</span> : null}
+        </label>
+      ))}
+    </div>
+  );
+}
+
+/** The name dialog's footer buttons: Cancel, then save or create once a name is ready. */
+function ProductNameActions({ busy, ready, isEdit, onSave, onClose }) {
+  return (
+    <>
+      <Button onClick={onClose} disabled={busy}>Cancel</Button>
+      <Button kind="primary" busy={busy} disabled={!ready} disabledReason={ready ? undefined : 'Enter a name first.'} onClick={onSave}>
+        {busy ? 'Saving…' : isEdit ? 'Save name' : 'Create product'}
+      </Button>
+    </>
   );
 }
 
@@ -1550,15 +1819,13 @@ function ProductNameModal({ product = null, refresh, onClose }) {
   const tenants = useMemo(() => governingTenantChoices(data.projects, data.clients), [data.projects, data.clients]);
   const tenantNeedle = tenantQuery.trim().toLowerCase();
   const shownTenants = tenants.filter((tenant) => !tenantNeedle || `${tenant.label} ${tenant.email} ${tenant.projectName}`.toLowerCase().includes(tenantNeedle));
-  const ready = name.trim().length > 0 && name.trim() !== (product?.name ?? '');
+  const ready = productNameReady(name, product);
   const save = async () => {
     if (busy || !ready) return;
     setBusy(true);
     try {
       await act(
-        () => (product
-          ? api('PATCH', `/admin/products/${product.id}`, { name: name.trim() })
-          : api('POST', '/admin/products', { name: name.trim(), ...(ownerTenantId ? { ownerTenantId } : {}) })),
+        () => saveProductCall(api, product, name, ownerTenantId),
         product ? `Renamed to ${name.trim()}.` : `Product ${name.trim()} created.`,
       );
       refresh?.();
@@ -1567,17 +1834,10 @@ function ProductNameModal({ product = null, refresh, onClose }) {
   };
   return (
     <Modal kind="create"
-      title={product ? (promote ? `Make ${product.name ?? 'this project'} a product` : `Rename ${product.name}`) : 'New product'}
-      subtitle={product ? (promote ? 'A name turns this default product into a named one: the client portal groups its projects under it.' : 'The name shows in the client portal above this product’s projects.') : 'A product groups the projects that build it and carries one factory mode.'}
+      title={productNameModalTitle(product, promote)}
+      subtitle={productNameModalSubtitle(product, promote)}
       onClose={() => !busy && onClose()}
-      actions={
-        <>
-          <Button onClick={onClose} disabled={busy}>Cancel</Button>
-          <Button kind="primary" busy={busy} disabled={!ready} disabledReason={ready ? undefined : 'Enter a name first.'} onClick={() => void save()}>
-            {busy ? 'Saving…' : product ? 'Save name' : 'Create product'}
-          </Button>
-        </>
-      }
+      actions={<ProductNameActions busy={busy} ready={ready} isEdit={Boolean(product)} onSave={() => void save()} onClose={onClose} />}
     >
       <Field label="Name" hint={promote ? 'Naming it makes it a product the client sees.' : undefined}>
         <input value={name} maxLength={80} placeholder="Acme storefront" onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void save(); } }} />
@@ -1587,28 +1847,86 @@ function ProductNameModal({ product = null, refresh, onClose }) {
           <Field label="Find a governing tenant">
             <input value={tenantQuery} placeholder="Search by client or project…" onChange={(e) => setTenantQuery(e.target.value)} />
           </Field>
-          <div className="aw-assign__list" role="radiogroup" aria-label="Governing tenant">
-            <label className="aw-assign__row" data-checked={!ownerTenantId || undefined}>
-              <input type="radio" name="aw-product-tenant" checked={!ownerTenantId} onChange={() => setOwnerTenantId('')} />
-              <span className="aw-assign__name">No governing tenant yet</span>
-              <span className="aw-assign__slug">Optional</span>
-            </label>
-            {shownTenants.length === 0 ? (
-              <p className="aw-muted">{tenants.length ? `No client matches “${tenantQuery}”.` : 'No project owner to govern it yet. You can create the product now and move projects later.'}</p>
-            ) : shownTenants.map((tenant) => (
-              <label key={tenant.tenantId} className="aw-assign__row" data-checked={ownerTenantId === tenant.tenantId || undefined}>
-                <input type="radio" name="aw-product-tenant" checked={ownerTenantId === tenant.tenantId} onChange={() => setOwnerTenantId(tenant.tenantId)} />
-                <span className="aw-assign__name">{tenant.label}</span>
-                {tenant.email ? <span className="aw-assign__slug">{tenant.email}</span> : null}
-                {tenant.projectName ? <span className="aw-assign__state">{tenant.projectName}</span> : null}
-              </label>
-            ))}
-          </div>
+          <TenantPicker tenants={tenants} shownTenants={shownTenants} value={ownerTenantId} onChange={setOwnerTenantId} query={tenantQuery} />
           <p className="aw-muted">Optional. Their automations, context, budgets and inbox govern this product; the choice cannot be edited here later.</p>
         </>
       ) : null}
     </Modal>
   );
+}
+
+/** The move dialog's title, for whichever direction it points. */
+const moveModalTitle = (product, project) => (product ? `Move a project to ${productName(product)}` : `Move ${project?.name} to a product`);
+
+/** The move dialog's subtitle: what a move means for the project's owner. */
+const moveModalSubtitle = (product) => (product
+  ? 'A project belongs to exactly one product. Its owner keeps its credentials and billing wherever it moves.'
+  : 'It leaves its current product. Only named products are valid targets; a default product left empty is removed.');
+
+/** The toast after a move: which project moved, and the product it landed in. */
+function movedMessage({ product, project, picked, candidates, targets }) {
+  if (product) return `Moved ${candidates.find((c) => c.project.id === picked)?.project.name} to ${productName(product)}.`;
+  return `Moved ${project.name} to ${productName(targets.find((x) => x.id === picked))}.`;
+}
+
+/** The move dialog's actions: Cancel, then Move here once a row is picked. */
+function MoveActions({ busy, picked, onMove, onClose }) {
+  return (
+    <>
+      <Button onClick={onClose} disabled={busy}>Cancel</Button>
+      <Button kind="primary" busy={busy} disabled={picked == null} disabledReason={picked == null ? 'Pick one first.' : undefined} onClick={onMove}>
+        {busy ? 'Moving…' : 'Move here'}
+      </Button>
+    </>
+  );
+}
+
+/** The move dialog's search field, the radio list under it, and the direction's footnote. */
+function MovePicker({ product, query, setQuery, children }) {
+  return (
+    <>
+      <Field label={product ? 'Find a project' : 'Find a product'}>
+        <input value={query} placeholder={product ? 'Search by project or owner…' : 'Search products…'} onChange={(e) => setQuery(e.target.value)} />
+      </Field>
+      <div className="aw-assign__list" role="group" aria-label={product ? 'Projects' : 'Products'}>
+        {children}
+      </div>
+      {product ? <p className="aw-muted">Moving a project out of a default product deletes that product when it empties.</p> : null}
+    </>
+  );
+}
+
+/** The radio list of projects that can move into `product`. */
+function MoveProjectList({ loading, candidates, shown, picked, onPick, query }) {
+  if (loading) return <p className="aw-muted">Loading projects…</p>;
+  if (!shown.length) return <p className="aw-muted">{candidates.length ? `No project matches “${query}”.` : 'Every project is already in this product.'}</p>;
+  return shown.map((c) => (
+    <label key={c.project.id} className="aw-assign__row" data-checked={picked === c.project.id || undefined}>
+      <input type="radio" name="aw-move-target" checked={picked === c.project.id} onChange={() => onPick(c.project.id)} />
+      <span className="aw-assign__name">{c.project.name}</span>
+      {c.project.slug ? <span className="aw-assign__slug">{c.project.slug}</span> : null}
+      <span className="aw-assign__state" title={`Now in ${c.productLabel}`}>Owner: {c.ownerLabel}</span>
+    </label>
+  ));
+}
+
+/** The radio list of named products `project` could move to. */
+function MoveTargetList({ loading, targets, shown, picked, onPick, query }) {
+  if (loading) return <p className="aw-muted">Loading products…</p>;
+  if (!shown.length) return <p className="aw-muted">{targets.length ? `No product matches “${query}”.` : 'No named product to move it to. Create one first.'}</p>;
+  return shown.map((x) => (
+    <label key={x.id} className="aw-assign__row" data-checked={picked === x.id || undefined}>
+      <input type="radio" name="aw-move-target" checked={picked === x.id} onChange={() => onPick(x.id)} />
+      <span className="aw-assign__name">{productName(x)}</span>
+      <span className="aw-assign__slug">{`${(x.projectIds ?? []).length} project${(x.projectIds ?? []).length === 1 ? '' : 's'}`}</span>
+      <span className="aw-assign__state" title={x.ownerTenantId ? `Governing tenant ${x.ownerTenantId}` : undefined}>{x.factoryEnabled ? 'Factory on' : 'Factory off'}</span>
+    </label>
+  ));
+}
+
+/** The product a project sits in now, so it is never offered as its own target. */
+function currentProductIdOf(products, project, fromProductId) {
+  return fromProductId ?? productForProject(products, project?.id)?.id ?? null;
 }
 
 /**
@@ -1625,70 +1943,37 @@ function MoveProjectModal({ product = null, project = null, fromProductId = null
   const [picked, setPicked] = useState(null);
   const [busy, setBusy] = useState(false);
   const needle = query.trim().toLowerCase();
+  const matchesQuery = (text) => !needle || text.toLowerCase().includes(needle);
   const candidates = product ? moveCandidates(state.products, data.projects, product.id, data.clients) : [];
-  const currentProductId = fromProductId ?? productForProject(state.products, project?.id)?.id ?? null;
+  const currentProductId = currentProductIdOf(state.products, project, fromProductId);
   const targets = project ? moveTargets(state.products, currentProductId) : [];
-  const shownProjects = candidates.filter((c) => !needle || `${c.project.name} ${c.project.slug ?? ''} ${c.ownerLabel} ${c.productLabel}`.toLowerCase().includes(needle));
-  const shownTargets = targets.filter((x) => !needle || `${productName(x)} ${x.slug ?? ''} ${x.ownerTenantId ?? ''}`.toLowerCase().includes(needle));
+  const shownProjects = candidates.filter((c) => matchesQuery(`${c.project.name} ${c.project.slug ?? ''} ${c.ownerLabel} ${c.productLabel}`));
+  const shownTargets = targets.filter((x) => matchesQuery(`${productName(x)} ${x.slug ?? ''} ${x.ownerTenantId ?? ''}`));
   const move = async () => {
     if (busy || picked == null) return;
     setBusy(true);
     try {
       const projectId = product ? picked : project.id;
       const targetId = product ? product.id : picked;
-      const what = product
-        ? `Moved ${candidates.find((c) => c.project.id === picked)?.project.name} to ${productName(product)}.`
-        : `Moved ${project.name} to ${productName(targets.find((x) => x.id === picked))}.`;
-      await act(() => api('POST', `/admin/products/${targetId}/projects`, { projectId }), what);
+      await act(() => api('POST', `/admin/products/${targetId}/projects`, { projectId }), movedMessage({ product, project, picked, candidates, targets }));
       refresh?.();
       onClose();
     } catch { /* act reports */ } finally { setBusy(false); }
   };
   return (
     <Modal kind="create"
-      title={product ? `Move a project to ${productName(product)}` : `Move ${project?.name} to a product`}
-      subtitle={product
-        ? 'A project belongs to exactly one product. Its owner keeps its credentials and billing wherever it moves.'
-        : 'It leaves its current product. Only named products are valid targets; a default product left empty is removed.'}
+      title={moveModalTitle(product, project)}
+      subtitle={moveModalSubtitle(product)}
       onClose={() => !busy && onClose()}
-      actions={
-        <>
-          <Button onClick={onClose} disabled={busy}>Cancel</Button>
-          <Button kind="primary" busy={busy} disabled={picked == null} disabledReason={picked == null ? 'Pick one first.' : undefined} onClick={() => void move()}>
-            {busy ? 'Moving…' : 'Move here'}
-          </Button>
-        </>
-      }
+      actions={<MoveActions busy={busy} picked={picked} onMove={() => void move()} onClose={onClose} />}
     >
-      <Field label={product ? 'Find a project' : 'Find a product'}>
-        <input value={query} placeholder={product ? 'Search by project or owner…' : 'Search products…'} onChange={(e) => setQuery(e.target.value)} />
-      </Field>
-      <div className="aw-assign__list" role="group" aria-label={product ? 'Projects' : 'Products'}>
+      <MovePicker product={product} query={query} setQuery={setQuery}>
         {product ? (
-          state.loading ? <p className="aw-muted">Loading projects…</p> : shownProjects.length === 0 ? (
-            <p className="aw-muted">{candidates.length ? `No project matches “${query}”.` : 'Every project is already in this product.'}</p>
-          ) : shownProjects.map((c) => (
-            <label key={c.project.id} className="aw-assign__row" data-checked={picked === c.project.id || undefined}>
-              <input type="radio" name="aw-move-target" checked={picked === c.project.id} onChange={() => setPicked(c.project.id)} />
-              <span className="aw-assign__name">{c.project.name}</span>
-              {c.project.slug ? <span className="aw-assign__slug">{c.project.slug}</span> : null}
-              <span className="aw-assign__state" title={`Now in ${c.productLabel}`}>Owner: {c.ownerLabel}</span>
-            </label>
-          ))
+          <MoveProjectList loading={state.loading} candidates={candidates} shown={shownProjects} picked={picked} onPick={setPicked} query={query} />
         ) : (
-          state.loading ? <p className="aw-muted">Loading products…</p> : shownTargets.length === 0 ? (
-            <p className="aw-muted">{targets.length ? `No product matches “${query}”.` : 'No named product to move it to. Create one first.'}</p>
-          ) : shownTargets.map((x) => (
-            <label key={x.id} className="aw-assign__row" data-checked={picked === x.id || undefined}>
-              <input type="radio" name="aw-move-target" checked={picked === x.id} onChange={() => setPicked(x.id)} />
-              <span className="aw-assign__name">{productName(x)}</span>
-              <span className="aw-assign__slug">{`${(x.projectIds ?? []).length} project${(x.projectIds ?? []).length === 1 ? '' : 's'}`}</span>
-              <span className="aw-assign__state" title={x.ownerTenantId ? `Governing tenant ${x.ownerTenantId}` : undefined}>{x.factoryEnabled ? 'Factory on' : 'Factory off'}</span>
-            </label>
-          ))
+          <MoveTargetList loading={state.loading} targets={targets} shown={shownTargets} picked={picked} onPick={setPicked} query={query} />
         )}
-      </div>
-      {product ? <p className="aw-muted">Moving a project out of a default product deletes that product when it empties.</p> : null}
+      </MovePicker>
     </Modal>
   );
 }
@@ -1764,6 +2049,126 @@ export function ProjectsView() {
   );
 }
 
+/** A translation run is queued or running: the panel's busy state. */
+const translationsBusy = (status) => Boolean(status?.requestedAt || status?.runningSince);
+
+/** Poll a running desk every 15s, an idle one every 2 minutes. */
+const translationsPollMs = (status) => (status?.requestedAt || status?.runningSince ? 15_000 : 120_000);
+
+/** What the Translate now button says: Translating…, Queued, or the resting label. */
+const translateButtonLabel = (status) => (status?.runningSince ? 'Translating…' : status?.requestedAt ? 'Queued' : 'Translate now');
+
+/** Why Translate now is greyed out, in the button's own words. */
+function translateDisabledReason(status) {
+  if (!status) return 'Reading the translation status…';
+  if (!status.ready) return 'Needs DEEPSEEK_API_KEY and the GitHub App secrets on the Worker.';
+  return 'A translation run is already queued or running.';
+}
+
+/** The warning that English changed on master since the last translation run. */
+function EnglishChangedNote({ status, busy }) {
+  if (!status?.englishChanged || busy) return null;
+  return <p className="aw-warn">English changed on master since the last translation{status.checkedAt ? ` (checked ${ago(status.checkedAt)} ago)` : ''}.</p>;
+}
+
+/** The switch that makes translations follow every English change by themselves. */
+function AutoTranslate({ status, onChange }) {
+  return (
+    <label className="aw-check">
+      <input type="checkbox" checked={Boolean(status.auto)} onChange={onChange} />
+      Translate automatically whenever English changes
+    </label>
+  );
+}
+
+/** The one-line state of a run in flight: translating now, or queued for the next tick. */
+function RunProgressNote({ status }) {
+  if (status?.runningSince) return <p>Translating since {ago(status.runningSince)} ago.</p>;
+  if (status?.requestedAt) return <p>Queued {ago(status.requestedAt)} ago; the next five-minute tick runs it.</p>;
+  return null;
+}
+
+/** The sentence that sums up the last run: what moved, in how many languages, where it landed. */
+function lastRunDetail(last) {
+  if (last.error) return last.error;
+  if (!last.keys && !last.removed) return 'everything was already translated.';
+  const head = `${last.keys} string${last.keys === 1 ? '' : 's'} in ${last.locales} language${last.locales === 1 ? '' : 's'}`;
+  const tail = `${last.removed ? `, ${last.removed} old removed` : ''}${last.commit ? `, commit ${last.commit.slice(0, 7)}` : ''}`;
+  return `${head}${tail}.`;
+}
+
+function LastRunNote({ last }) {
+  return (
+    <p className={last.ok ? 'aw-muted' : 'aw-warn'}>
+      Last run {ago(last.at)} ago ({last.trigger === 'manual' ? 'by hand' : 'English changed'}):{' '}
+      {lastRunDetail(last)}
+    </p>
+  );
+}
+
+/** The last run's per-language failures, if any. */
+const FailedNote = ({ failed }) => <p className="aw-warn">Failed: {failed.map(([code, why]) => `${code} (${why})`).join('; ')}</p>;
+
+const failedEntries = (last) => (last ? Object.entries(last.failed ?? {}) : []);
+const rejectedEntries = (last) => (last ? Object.entries(last.rejected ?? {}) : []);
+
+/** The strings kept in English because their placeholders did not survive. */
+const RejectedNote = ({ rejected }) => (
+  <p className="aw-muted">Kept in English (the placeholders did not survive): {rejected.map(([code, keys]) => `${code}: ${keys.join(', ')}`).join('; ')}</p>
+);
+
+/** The poll's wake-up reasons: load, plus a queued or running run. */
+const translationsPollDeps = (load, status) => [load, status?.requestedAt, status?.runningSince];
+
+/** The one button that starts a translation run. */
+function TranslateButton({ status, busy, onSync }) {
+  return (
+    <Button
+      size="sm"
+      disabled={!status?.ready || busy}
+      disabledReason={translateDisabledReason(status)}
+      title="Translate every interface and email string that is missing or out of date, in all languages, and commit it to master"
+      onClick={onSync}
+    >
+      {translateButtonLabel(status)}
+    </Button>
+  );
+}
+
+/** What the panel does, and where its commits land. */
+const TranslationsIntro = ({ status }) => (
+  <p className="aw-muted">
+    Translates every interface and email string that is new or re-worded, in all languages, with DeepSeek, and commits it to {status?.repo ?? 'the repo'}. That push deploys like any other. Until then, untranslated strings show in English.
+  </p>
+);
+
+/** The warning that the Worker cannot translate yet. */
+function NotReadyWarning({ status }) {
+  if (!status || status.ready) return null;
+  return <p className="aw-warn">Needs DEEPSEEK_API_KEY and the GitHub App secrets on the Worker.</p>;
+}
+
+/** The last run's summary, or the panel's resting note when there has been none. */
+function LastRunArea({ status }) {
+  const last = status?.last;
+  if (last) return <LastRunNote last={last} />;
+  if (status) return <p className="aw-muted">No run yet.</p>;
+  return null;
+}
+
+/** The last run's per-language failures and rejected strings, when there were any. */
+function RunProblemsArea({ status }) {
+  const last = status?.last;
+  const failed = failedEntries(last);
+  const rejected = rejectedEntries(last);
+  return (
+    <>
+      {failed.length ? <FailedNote failed={failed} /> : null}
+      {rejected.length ? <RejectedNote rejected={rejected} /> : null}
+    </>
+  );
+}
+
 /**
  * The interface translations. The Worker translates with its own DeepSeek key
  * and commits the catalogs to master; nobody runs a script. Translate now is
@@ -1773,66 +2178,37 @@ function TranslationsPanel() {
   const { api, act } = useAdmin();
   const [status, setStatus] = useState(null);
   const load = useCallback(() => api('GET', '/admin/i18n').then(setStatus, () => undefined), [api]);
-  usePoll(load, status?.requestedAt || status?.runningSince ? 15_000 : 120_000, [load, status?.requestedAt, status?.runningSince]);
+  usePoll(load, translationsPollMs(status), translationsPollDeps(load, status));
   useEffect(() => void load(), [load]);
-  const last = status?.last;
-  const rejected = last ? Object.entries(last.rejected ?? {}) : [];
-  const failed = last ? Object.entries(last.failed ?? {}) : [];
-  const busy = Boolean(status?.requestedAt || status?.runningSince);
+  const busy = translationsBusy(status);
   return (
     <section className="aw-panel">
       <h3 className="aw-row-h">
         Translations
         <span className="aw-toolbar__fill" />
-        <Button
-          size="sm"
-          disabled={!status?.ready || busy}
-          disabledReason={!status ? 'Reading the translation status…' : !status.ready ? 'Needs DEEPSEEK_API_KEY and the GitHub App secrets on the Worker.' : 'A translation run is already queued or running.'}
-          title="Translate every interface and email string that is missing or out of date, in all languages, and commit it to master"
-          onClick={() => void act(() => api('POST', '/admin/i18n/sync', {}), 'Translation starts within 5 minutes.').then(setStatus, () => undefined)}
-        >
-          {status?.runningSince ? 'Translating…' : status?.requestedAt ? 'Queued' : 'Translate now'}
-        </Button>
+        <TranslateButton
+          status={status}
+          busy={busy}
+          onSync={() => void act(() => api('POST', '/admin/i18n/sync', {}), 'Translation starts within 5 minutes.').then(setStatus, () => undefined)}
+        />
       </h3>
-      <p className="aw-muted">
-        Translates every interface and email string that is new or re-worded, in all languages, with DeepSeek, and commits it to {status?.repo ?? 'the repo'}. That push deploys like any other. Until then, untranslated strings show in English.
-      </p>
-      {status?.englishChanged && !busy ? (
-        <p className="aw-warn">English changed on master since the last translation{status.checkedAt ? ` (checked ${ago(status.checkedAt)} ago)` : ''}.</p>
-      ) : null}
+      <TranslationsIntro status={status} />
+      <EnglishChangedNote status={status} busy={busy} />
       {status ? (
-        <label className="aw-check">
-          <input
-            type="checkbox"
-            checked={Boolean(status.auto)}
-            onChange={(e) =>
-              void act(
-                () => api('PUT', '/admin/i18n', { auto: e.target.checked }),
-                e.target.checked ? 'Translations now follow every English change.' : 'Translations run only from the button.',
-              ).then(setStatus, () => undefined)
-            }
-          />
-          Translate automatically whenever English changes
-        </label>
+        <AutoTranslate
+          status={status}
+          onChange={(e) =>
+            void act(
+              () => api('PUT', '/admin/i18n', { auto: e.target.checked }),
+              e.target.checked ? 'Translations now follow every English change.' : 'Translations run only from the button.',
+            ).then(setStatus, () => undefined)
+          }
+        />
       ) : null}
-      {status && !status.ready ? <p className="aw-warn">Needs DEEPSEEK_API_KEY and the GitHub App secrets on the Worker.</p> : null}
-      {status?.runningSince ? <p>Translating since {ago(status.runningSince)} ago.</p> : status?.requestedAt ? <p>Queued {ago(status.requestedAt)} ago; the next five-minute tick runs it.</p> : null}
-      {last ? (
-        <p className={last.ok ? 'aw-muted' : 'aw-warn'}>
-          Last run {ago(last.at)} ago ({last.trigger === 'manual' ? 'by hand' : 'English changed'}):{' '}
-          {last.error
-            ? last.error
-            : last.keys || last.removed
-              ? `${last.keys} string${last.keys === 1 ? '' : 's'} in ${last.locales} language${last.locales === 1 ? '' : 's'}${last.removed ? `, ${last.removed} old removed` : ''}${last.commit ? `, commit ${last.commit.slice(0, 7)}` : ''}.`
-              : 'everything was already translated.'}
-        </p>
-      ) : status ? (
-        <p className="aw-muted">No run yet.</p>
-      ) : null}
-      {failed.length ? <p className="aw-warn">Failed: {failed.map(([code, why]) => `${code} (${why})`).join('; ')}</p> : null}
-      {rejected.length ? (
-        <p className="aw-muted">Kept in English (the placeholders did not survive): {rejected.map(([code, keys]) => `${code}: ${keys.join(', ')}`).join('; ')}</p>
-      ) : null}
+      <NotReadyWarning status={status} />
+      <RunProgressNote status={status} />
+      <LastRunArea status={status} />
+      <RunProblemsArea status={status} />
     </section>
   );
 }
@@ -1876,6 +2252,54 @@ const PORTAL_KEYS = ['sitesDomain', 'clientPublish', 'first_preview_limit_usd'];
 
 const pick = (object, keys) => Object.fromEntries(Object.entries(object).filter(([key]) => keys.includes(key)));
 
+/** A section's save is armed when something changed and the change is real or invalid. */
+const settingsDirty = (changed, invalid, patch) => changed && (invalid || Object.keys(patch).length > 0);
+
+/** One settings text input, with its validation note under it. */
+function SettingsInput({ id, mode, className, value, saving, error, onChange }) {
+  return (
+    <>
+      <input
+        inputMode={mode}
+        className={className}
+        value={value}
+        disabled={saving}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? `aw-settings-error-${id}` : undefined}
+        onChange={onChange}
+      />
+      {error ? <span id={`aw-settings-error-${id}`} className="aw-warn">{error}</span> : null}
+    </>
+  );
+}
+
+/** The reading state: a skeleton while reading, a retry note when the read failed. */
+function SettingsReadStatus({ read, onRetry }) {
+  if (read.settings) return null;
+  if (read.loading) return <Skeleton lines={4} label="Reading settings…" />;
+  return (
+    <div className="aw-inline">
+      <p className="aw-warn" role="alert">Could not read settings.</p>
+      <Button size="sm" onClick={onRetry}>Retry</Button>
+    </div>
+  );
+}
+
+/** The section's SaveBar: armed when the section's own fields changed. */
+function SettingsSaveBar({ read, dirty, saving, invalid, saveError, onSave, onDiscard }) {
+  if (!read.settings) return null;
+  return (
+    <SaveBar
+      dirty={dirty}
+      saving={saving}
+      error={saveError ?? (dirty && invalid ? 'Fix the highlighted fields first.' : null)}
+      onSave={onSave}
+      onDiscard={onDiscard}
+      saveLabel="Save"
+    />
+  );
+}
+
 /**
  * One section's slice of /admin/settings: read, draft, validate, and save only
  * the fields this section owns, so two sections never save each other's edits.
@@ -1908,7 +2332,7 @@ function useAdminSettings(keys, onDirtyChange) {
   const patch = pick(all.patch, keys);
   const errors = pick(all.errors, keys);
   const invalid = Object.keys(errors).length > 0;
-  const dirty = changed && (invalid || Object.keys(patch).length > 0);
+  const dirty = settingsDirty(changed, invalid, patch);
   useEffect(() => {
     onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange]);
@@ -1951,36 +2375,24 @@ function useAdminSettings(keys, onDirtyChange) {
     setReadAttempt((attempt) => attempt + 1);
   };
   const textInput = (key, mode, className) => (
-    <>
-      <input
-        inputMode={mode}
-        className={className}
-        value={draft[key] ?? ''}
-        disabled={saving}
-        aria-invalid={errors[key] ? true : undefined}
-        aria-describedby={errors[key] ? `aw-settings-error-${key}` : undefined}
-        onChange={(e) => set(key, e.target.value)}
-      />
-      {errors[key] ? <span id={`aw-settings-error-${key}`} className="aw-warn">{errors[key]}</span> : null}
-    </>
-  );
-  const status = !read.settings ? (read.loading ? <Skeleton lines={4} label="Reading settings…" /> : (
-    <div className="aw-inline">
-      <p className="aw-warn" role="alert">Could not read settings.</p>
-      <Button size="sm" onClick={retry}>Retry</Button>
-    </div>
-  )) : null;
-  const saveBar = read.settings ? (
-    <SaveBar
-      dirty={dirty}
+    <SettingsInput
+      id={key}
+      mode={mode}
+      className={className}
+      value={draft[key] ?? ''}
       saving={saving}
-      error={saveError ?? (dirty && invalid ? 'Fix the highlighted fields first.' : null)}
-      onSave={submit}
-      onDiscard={discard}
-      saveLabel="Save"
+      error={errors[key]}
+      onChange={(e) => set(key, e.target.value)}
     />
-  ) : null;
-  return { draft, set, saving, textInput, status, saveBar };
+  );
+  return {
+    draft,
+    set,
+    saving,
+    textInput,
+    status: <SettingsReadStatus read={read} onRetry={retry} />,
+    saveBar: <SettingsSaveBar read={read} dirty={dirty} saving={saving} invalid={invalid} saveError={saveError} onSave={submit} onDiscard={discard} />,
+  };
 }
 
 function QueueSettings({ onDirtyChange }) {
@@ -2061,16 +2473,25 @@ function MachineSettings() {
   );
 }
 
-function AccountSettings() {
-  const { platform, host, notify, reload, data } = useAdmin();
+/** The role word under the account name: administrator, developer, or none. */
+const accountRole = (data) => (data?.access?.superAdmin ? 'Administrator' : data?.access?.canUseWorkbench ? 'Developer' : null);
+
+/** Who is signed in here, taken from whichever shape the admin data came in. */
+function accountWho(data) {
+  const user = data?.user ?? data?.identity?.user ?? null;
+  return user?.email ?? user?.name ?? null;
+}
+
+/** Whether the admin data shows a signed-in user. */
+function accountSignedIn(data) {
+  const user = data?.user ?? data?.identity?.user ?? null;
+  return Boolean(user) && !data?.error;
+}
+
+/** Sign in with a portal session token, or sign out; busy while a command runs. */
+function useSessionCommands(host, notify, reload) {
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(null);
-  const desktop = platform === 'dsh' && Boolean(host);
-  const user = data?.user ?? data?.identity?.user ?? null;
-  const access = data?.access;
-  const signedIn = Boolean(user) && !data?.error;
-  const who = user?.email ?? user?.name ?? null;
-  const role = access?.superAdmin ? 'Administrator' : access?.canUseWorkbench ? 'Developer' : null;
   const signIn = async () => {
     setBusy('in');
     try {
@@ -2091,76 +2512,117 @@ function AccountSettings() {
       setBusy(null);
     }
   };
+  return { token, setToken, busy, signIn, signOut };
+}
+
+/** The signed-in state word for the Sign-in panel's corner. */
+function SignInStatus({ signedIn }) {
+  return (
+    <StateIndicator
+      state={signedIn ? 'online' : 'offline'}
+      tone={signedIn ? 'ok' : 'bad'}
+      label={signedIn ? 'Signed in' : 'Not signed in'}
+    />
+  );
+}
+
+/** The account line: who is signed in and their role. */
+function AccountLine({ who, role }) {
+  return (
+    <div className="aw-field">
+      <span className="aw-field__label">Account</span>
+      <span>{who}{role ? <span className="aw-muted"> · {role}</span> : null}</span>
+    </div>
+  );
+}
+
+/** The desktop app's token field: paste a portal session token, save, sign out. */
+function SessionTokenField({ session }) {
+  return (
+    <Field label="Session token" hint="Sign in on ptechsolutions.net/portal, then paste the session token here. It stays on this machine.">
+      <div className="aw-inline">
+        <input type="password" className="aw-settings-token" value={session.token} placeholder="paste token" onChange={(e) => session.setToken(e.target.value)} />
+        <Button
+          kind="primary"
+          busy={session.busy === 'in'}
+          disabled={!session.token.trim() || Boolean(session.busy)}
+          disabledReason="Paste the session token first."
+          onClick={session.signIn}
+        >
+          Save
+        </Button>
+        <Button kind="ghost" busy={session.busy === 'out'} disabled={Boolean(session.busy)} onClick={session.signOut}>
+          Sign out
+        </Button>
+      </div>
+    </Field>
+  );
+}
+
+/** Sign-in: who is signed in, and the controls this surface offers for it. */
+function SignInPanel({ data, desktop, session }) {
+  const signedIn = accountSignedIn(data);
+  const who = accountWho(data);
+  const role = accountRole(data);
+  return (
+    <Panel
+      title="Sign-in"
+      actions={data?.loaded === false ? null : <SignInStatus signedIn={signedIn} />}
+    >
+      {who ? <AccountLine who={who} role={role} /> : null}
+      {desktop ? (
+        <SessionTokenField session={session} />
+      ) : (
+        <p className="aw-muted">
+          This page uses your portal session. <a href="/portal">Manage sign-in on the portal</a>.
+        </p>
+      )}
+    </Panel>
+  );
+}
+
+/** Where this admin runs, its version, and when its data last synced. */
+function AboutPanel({ data, desktop, host }) {
+  return (
+    <Panel title="About">
+      <div className="aw-field">
+        <span className="aw-field__label">Running in</span>
+        <span>{desktop ? 'The desktop app' : 'The web admin'}</span>
+      </div>
+      {desktop ? null : (
+        <div className="aw-field">
+          <span className="aw-field__label">Desktop app</span>
+          <span>
+            <a href={DESKTOP_APP.url}>Download {DESKTOP_APP.label}</a>
+            <span className="aw-muted"> · {DESKTOP_APP.requirement}</span>
+          </span>
+        </div>
+      )}
+      {host?.version ? (
+        <div className="aw-field">
+          <span className="aw-field__label">Version</span>
+          <span className="aw-mono">{host.version}</span>
+        </div>
+      ) : null}
+      {data?.fetchedAt ? (
+        <div className="aw-field">
+          <span className="aw-field__label">Last synced</span>
+          <span>{ago(Math.floor(data.fetchedAt / 1000))} ago</span>
+        </div>
+      ) : null}
+      <p className="aw-muted">The theme follows {desktop ? 'the desktop app' : 'your system'}.</p>
+    </Panel>
+  );
+}
+
+function AccountSettings() {
+  const { platform, host, notify, reload, data } = useAdmin();
+  const desktop = platform === 'dsh' && Boolean(host);
+  const session = useSessionCommands(host, notify, reload);
   return (
     <FormPane className="aw-settings-form">
-      <Panel
-        title="Sign-in"
-        actions={data?.loaded === false ? null : (
-          <StateIndicator
-            state={signedIn ? 'online' : 'offline'}
-            tone={signedIn ? 'ok' : 'bad'}
-            label={signedIn ? 'Signed in' : 'Not signed in'}
-          />
-        )}
-      >
-        {who ? (
-          <div className="aw-field">
-            <span className="aw-field__label">Account</span>
-            <span>{who}{role ? <span className="aw-muted"> · {role}</span> : null}</span>
-          </div>
-        ) : null}
-        {desktop ? (
-          <Field label="Session token" hint="Sign in on ptechsolutions.net/portal, then paste the session token here. It stays on this machine.">
-            <div className="aw-inline">
-              <input type="password" className="aw-settings-token" value={token} placeholder="paste token" onChange={(e) => setToken(e.target.value)} />
-              <Button
-                kind="primary"
-                busy={busy === 'in'}
-                disabled={!token.trim() || Boolean(busy)}
-                disabledReason="Paste the session token first."
-                onClick={signIn}
-              >
-                Save
-              </Button>
-              <Button kind="ghost" busy={busy === 'out'} disabled={Boolean(busy)} onClick={signOut}>
-                Sign out
-              </Button>
-            </div>
-          </Field>
-        ) : (
-          <p className="aw-muted">
-            This page uses your portal session. <a href="/portal">Manage sign-in on the portal</a>.
-          </p>
-        )}
-      </Panel>
-      <Panel title="About">
-        <div className="aw-field">
-          <span className="aw-field__label">Running in</span>
-          <span>{desktop ? 'The desktop app' : 'The web admin'}</span>
-        </div>
-        {desktop ? null : (
-          <div className="aw-field">
-            <span className="aw-field__label">Desktop app</span>
-            <span>
-              <a href={DESKTOP_APP.url}>Download {DESKTOP_APP.label}</a>
-              <span className="aw-muted"> · {DESKTOP_APP.requirement}</span>
-            </span>
-          </div>
-        )}
-        {host?.version ? (
-          <div className="aw-field">
-            <span className="aw-field__label">Version</span>
-            <span className="aw-mono">{host.version}</span>
-          </div>
-        ) : null}
-        {data?.fetchedAt ? (
-          <div className="aw-field">
-            <span className="aw-field__label">Last synced</span>
-            <span>{ago(Math.floor(data.fetchedAt / 1000))} ago</span>
-          </div>
-        ) : null}
-        <p className="aw-muted">The theme follows {desktop ? 'the desktop app' : 'your system'}.</p>
-      </Panel>
+      <SignInPanel data={data} desktop={desktop} session={session} />
+      <AboutPanel data={data} desktop={desktop} host={host} />
     </FormPane>
   );
 }

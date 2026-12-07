@@ -123,6 +123,8 @@ const PRIMITIVES_CSS = `
   .ui-table :is(td, th)[data-fit] { width: auto; max-width: none; }
   .ui-table td + td { margin-top: var(--ui-sp-1); font-size: var(--ui-fs-sm); color: var(--ui-ink-2); }
   .ui-table td + td[data-label]::before { content: attr(data-label) ' · '; color: var(--ui-ink-3); }
+  /* A cell of row controls reads as actions on its own; a stacked "Actions ·" label only pushes the buttons onto the next line. */
+  .ui-table td + td:has(:is(.ui-btn, .aw-btn))::before { content: none; }
 }
 
 /* —— Inspector: resizable right pane —— */
@@ -228,7 +230,9 @@ const PRIMITIVES_CSS = `
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3'/%3E%3C/svg%3E");
 }
 @media (max-width: 600px) {
-  .ui-filterbar > select, .ui-filterbar > .aw-search { flex: 1 1 140px; }
+  .ui-filterbar > select { flex: 1 1 140px; }
+  /* The search gets its own line so its placeholder is never clipped; the filters wrap below it. */
+  .ui-filterbar > .aw-search { flex: 1 1 100%; width: auto; }
 }
 
 /* —— forms and SaveBar —— */

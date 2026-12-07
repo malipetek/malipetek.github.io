@@ -29,6 +29,78 @@ function CheckRow({ check }) {
   );
 }
 
+const failedChecks = (checks) => checks.filter((check) => check.status === 'fail');
+const passedChecks = (checks) => checks.filter((check) => check.status !== 'fail');
+const okChecks = (checks) => checks.filter((check) => check.status === 'ok');
+
+const healthSubtitle = (ranAt) =>
+  `Every check runs every five minutes; a failing check mails you once, and again when it recovers.${ranAt ? ` Last run ${ago(ranAt)} ago.` : ''}`;
+
+/** Every check on its own line. */
+function HealthChecks({ checks }) {
+  return <ul className="aw-health__list">{checks.map((check) => <CheckRow key={check.name} check={check} />)}</ul>;
+}
+
+/** In a compact pane the passing checks fold away under the failures. */
+function HealthPassing({ checks }) {
+  if (!checks.length) return null;
+  return (
+    <details className="aw-health__pass">
+      <summary>{checks.length} passing</summary>
+      <HealthChecks checks={checks} />
+    </details>
+  );
+}
+
+/** Loading, the failure, the empty state, then the checks themselves. */
+function HealthBody({ state, compact, failing, passing, onRetry }) {
+  const hasError = Boolean(state.error);
+  const hasChecks = state.checks.length > 0;
+  const error = state.error?.message ? state.error : { message: 'Could not read the checks.' };
+  return (
+    <>
+      {hasError ? <ErrorNote error={error} onRetry={onRetry} /> : null}
+      {state.loading ? <Skeleton variant="rows" rows={compact ? 2 : 6} label="Reading health checks…" /> : null}
+      {!state.loading && !hasError && !hasChecks ? (
+        <Empty inline title="No checks reported yet." hint="The checks run every five minutes; Run now runs them at once." />
+      ) : null}
+      {compact ? (
+        <>
+          {failing.length ? <HealthChecks checks={failing} /> : null}
+          <HealthPassing checks={passing} />
+        </>
+      ) : (
+        <HealthChecks checks={state.checks} />
+      )}
+    </>
+  );
+}
+
+/** The compact header: the dot, the counts, and the run button. */
+function HealthSummary({ state, okCount, failing, runNow }) {
+  const ready = !state.loading && !state.error && state.checks.length > 0;
+  const dot = state.loading || state.error ? 'warn' : failing.length ? 'bad' : 'ok';
+  return (
+    <header className="aw-row-h aw-health__summary" title="Every check runs every five minutes. A failing check mails you once, and again when it recovers.">
+      <Dot state={dot} />
+      <h3>Health</h3>
+      {ready ? (
+        <span className="aw-muted">
+          {okCount} of {state.checks.length} ok{state.ranAt ? ` · last run ${ago(state.ranAt)} ago` : ''}
+        </span>
+      ) : null}
+      <span className="aw-toolbar__fill" />
+      {runNow}
+    </header>
+  );
+}
+
+/** The page's meta tag: failing, or all green, or nothing at all while it loads. */
+function healthMeta(state) {
+  if (state.loading || state.error || !state.checks.length) return null;
+  return state.failing ? <Tag tone="bad">{state.failing} failing</Tag> : <Tag tone="ok">all green</Tag>;
+}
+
 export function HealthView({ compact = false }) {
   const { api, act } = useAdmin();
   const [state, setState] = useState({ loading: true, checks: [], failing: 0, ranAt: null, error: null });
@@ -65,60 +137,23 @@ export function HealthView({ compact = false }) {
     </Button>
   );
 
-  const failing = state.checks.filter((c) => c.status === 'fail');
-  const passing = state.checks.filter((c) => c.status !== 'fail');
-  const okCount = state.checks.filter((c) => c.status === 'ok').length;
-  const list = (checks) => <ul className="aw-health__list">{checks.map((check) => <CheckRow key={check.name} check={check} />)}</ul>;
-
-  const body = (
-    <>
-      {state.error ? <ErrorNote error={state.error.message ? state.error : { message: 'Could not read the checks.' }} onRetry={load} /> : null}
-      {state.loading ? <Skeleton variant="rows" rows={compact ? 2 : 6} label="Reading health checks…" /> : null}
-      {!state.loading && !state.error && !state.checks.length ? <Empty inline title="No checks reported yet." hint="The checks run every five minutes; Run now runs them at once." /> : null}
-      {compact ? (
-        <>
-          {failing.length ? list(failing) : null}
-          {passing.length ? (
-            <details className="aw-health__pass">
-              <summary>{passing.length} passing</summary>
-              {list(passing)}
-            </details>
-          ) : null}
-        </>
-      ) : (
-        list(state.checks)
-      )}
-    </>
-  );
+  const failing = failedChecks(state.checks);
+  const passing = passedChecks(state.checks);
+  const okCount = okChecks(state.checks).length;
 
   if (compact) {
     return (
       <section className="aw-group aw-health--compact">
-        <header className="aw-row-h aw-health__summary" title="Every check runs every five minutes. A failing check mails you once, and again when it recovers.">
-          <Dot state={state.loading || state.error ? 'warn' : failing.length ? 'bad' : 'ok'} />
-          <h3>Health</h3>
-          {!state.loading && !state.error && state.checks.length ? (
-            <span className="aw-muted">
-              {okCount} of {state.checks.length} ok{state.ranAt ? ` · last run ${ago(state.ranAt)} ago` : ''}
-            </span>
-          ) : null}
-          <span className="aw-toolbar__fill" />
-          {runNow}
-        </header>
-        {body}
+        <HealthSummary state={state} okCount={okCount} failing={failing} runNow={runNow} />
+        <HealthBody state={state} compact failing={failing} passing={passing} onRetry={load} />
       </section>
     );
   }
 
   return (
     <div className="aw-view aw-health">
-      <PageHeader
-        title="Health"
-        subtitle={`Every check runs every five minutes; a failing check mails you once, and again when it recovers.${state.ranAt ? ` Last run ${ago(state.ranAt)} ago.` : ''}`}
-        meta={!state.loading && !state.error && state.checks.length ? (state.failing ? <Tag tone="bad">{state.failing} failing</Tag> : <Tag tone="ok">all green</Tag>) : null}
-        actions={runNow}
-      />
-      {body}
+      <PageHeader title="Health" subtitle={healthSubtitle(state.ranAt)} meta={healthMeta(state)} actions={runNow} />
+      <HealthBody state={state} compact={false} failing={failing} passing={passing} onRetry={load} />
     </div>
   );
 }

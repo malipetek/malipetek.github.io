@@ -124,6 +124,52 @@ const machineStore = {
 /** The test seam: machine.test.mjs seeds the snapshot to render each state. */
 export const __machineStore = machineStore;
 
+const SIGNED_OUT_CODES = ['unauthorized', 'signed_out', 'forbidden'];
+const OFF_STATES = new Set(['off', 'unset']);
+const PAUSABLE_STATES = new Set(['working', 'ready']);
+const RESUMABLE_STATES = new Set(['pausing', 'paused']);
+
+/** One reader for the client and the server render: a static render shows the current snapshot without subscribing to anything. */
+const useMachineSnapshot = (live, host) => {
+  const subscribe = useCallback((listener) => (live ? machineStore.subscribe(listener, host) : () => {}), [live, host]);
+  const readSnapshot = () => (live ? machineStore.getSnapshot() : IDLE);
+  return useSyncExternalStore(subscribe, readSnapshot, readSnapshot);
+};
+
+/** The service view, the node row, and what it is running, read off the snapshot. */
+const machineFacts = (readInfo, data) => {
+  const { local = {}, localConfig = {} } = readInfo ?? {};
+  const svc = local.service;
+  const nodeId = localConfig.nodeId ?? '';
+  const node = nodeId ? (data.nodes.find((n) => n.id === nodeId) ?? null) : null;
+  const running = node?.running ?? [];
+  return { svc, nodeId, node, running, localConfig, log: local.log, serviceUp: svc?.state === 'running' };
+};
+
+/** The two consent facts the views branch on: was an answer recorded, and was it a yes. */
+const consentFacts = (consent) => {
+  const accepted = Boolean(consent && consent.acceptedAt);
+  const declined = Boolean(consent && consent.declinedAt);
+  return { consent, recorded: accepted || declined, consented: accepted && !declined };
+};
+
+/** The one word the pill and panel both key on: working, winding down, ready, off, or still unasked. */
+const machineState = ({ recorded, serviceUp, node, runningCount }) => {
+  if (!recorded) return runningCount ? 'working' : 'unset';
+  if (!serviceUp || (node && !node.online)) return 'off';
+  if (node?.draining) return runningCount ? 'pausing' : 'paused';
+  return runningCount ? 'working' : 'ready';
+};
+
+/** What the machine may lend (offered) and what it currently lends. */
+const lendingFacts = (node, localConfig, consent) => ({
+  offered: notEmpty(node?.executors) ?? notEmpty(localConfig.executors) ?? DEFAULT_LEND,
+  lending: consent?.lend ?? notEmpty(node?.executors) ?? [],
+});
+
+// The same test the shell uses: a signed-out app has no admin to ask.
+const isSignedOut = (error) => Boolean(error && SIGNED_OUT_CODES.includes(error.code));
+
 /**
  * This machine's worker: the Host half's view of the service, the consent
  * record, and this machine's own node in the fleet, kept fresh every 15 s.
@@ -132,35 +178,12 @@ export const __machineStore = machineStore;
 export function useMachine() {
   const { api, act, ask, data, host, notify, platform, reload } = useAdmin();
   const live = platform === 'dsh' && Boolean(host);
-  const subscribe = useCallback((listener) => (live ? machineStore.subscribe(listener, host) : () => {}), [live, host]);
-  // One reader for the client and the server render: a static render shows
-  // the current snapshot without subscribing to anything.
-  const readSnapshot = () => (live ? machineStore.getSnapshot() : IDLE);
-  const read = useSyncExternalStore(subscribe, readSnapshot, readSnapshot);
+  const read = useMachineSnapshot(live, host);
   const refresh = useCallback(() => void machineStore.tick(), []);
 
-  const svc = read.info?.local?.service;
-  const nodeId = read.info?.localConfig?.nodeId ?? '';
-  const node = nodeId ? (data.nodes.find((n) => n.id === nodeId) ?? null) : null;
-  const serviceUp = svc?.state === 'running';
-  const running = node?.running ?? [];
-  const consent = read.consent;
-  const recorded = Boolean(consent && (consent.acceptedAt || consent.declinedAt));
-  const consented = Boolean(consent?.acceptedAt && !consent.declinedAt);
-  const stateKey =
-    !recorded
-      ? running.length
-        ? 'working'
-        : 'unset'
-      : !serviceUp || (node && !node.online)
-        ? 'off'
-        : node?.draining
-          ? running.length
-            ? 'pausing'
-            : 'paused'
-          : running.length
-            ? 'working'
-            : 'ready';
+  const { svc, nodeId, node, running, localConfig, log, serviceUp } = machineFacts(read.info, data);
+  const { consent, recorded, consented } = consentFacts(read.consent);
+  const stateKey = machineState({ recorded, serviceUp, node, runningCount: running.length });
 
   // One host command that fails loudly instead of pretending it ran.
   const hostMust = async (line) => {
@@ -173,17 +196,14 @@ export function useMachine() {
     if (!node) throw new Error(`This Mac’s node (“${nodeId || 'unnamed'}”) is not registered with the portal yet.`);
   };
 
-  const pause = () =>
+  const setDraining = (draining, note) =>
     act(async () => {
       needNode();
-      await api('PATCH', `/admin/nodes/${node.id}`, { draining: true });
-    }, 'This Mac finishes what it has, then takes nothing new.').catch(() => undefined);
+      await api('PATCH', `/admin/nodes/${node.id}`, { draining });
+    }, note).catch(() => undefined);
 
-  const resume = () =>
-    act(async () => {
-      needNode();
-      await api('PATCH', `/admin/nodes/${node.id}`, { draining: false });
-    }, 'This Mac takes work again.').catch(() => undefined);
+  const pause = () => setDraining(true, 'This Mac finishes what it has, then takes nothing new.');
+  const resume = () => setDraining(false, 'This Mac takes work again.');
 
   const control = async (verb) => {
     const r = await host.command(`node ${verb}`);
@@ -202,6 +222,19 @@ export function useMachine() {
       run: () => void control('stop'),
     });
 
+  /** Publish the chosen subscriptions: the node override when registered, else the machine's own allowlist. */
+  const narrowLending = async (lend) => {
+    if (node) {
+      // Registered: the portal override is the live list the views show.
+      await api('PATCH', `/admin/nodes/${node.id}`, { overrides: { executors: lend } });
+      if (node.draining) await api('PATCH', `/admin/nodes/${node.id}`, { draining: false });
+      return;
+    }
+    // Not registered yet: narrow the machine's own allowlist instead,
+    // so the node comes up offering exactly what was chosen.
+    await hostMust(`local ${JSON.stringify({ executors: lend })}`);
+  };
+
   /**
    * Change which subscriptions this Mac lends. The Worker merges node
    * overrides, so `executors` alone leaves slots and capabilities alone; the
@@ -218,15 +251,7 @@ export function useMachine() {
   const accept = (lend) =>
     act(async () => {
       await saveConsent({ acceptedAt: nowSec(), declinedAt: null, lend });
-      if (node) {
-        // Registered: the portal override is the live list the views show.
-        await api('PATCH', `/admin/nodes/${node.id}`, { overrides: { executors: lend } });
-        if (node.draining) await api('PATCH', `/admin/nodes/${node.id}`, { draining: false });
-      } else {
-        // Not registered yet: narrow the machine's own allowlist instead,
-        // so the node comes up offering exactly what was chosen.
-        await hostMust(`local ${JSON.stringify({ executors: lend })}`);
-      }
+      await narrowLending(lend);
       if (!serviceUp) await hostMust(`node ${svc?.loaded ? 'start' : 'install'}`);
     }, 'This Mac is a fleet worker now. Pause it any time from the header.');
 
@@ -249,10 +274,7 @@ export function useMachine() {
     run: () => decline().catch(() => undefined),
   });
 
-  const offered = notEmpty(node?.executors) ?? notEmpty(read.info?.localConfig?.executors) ?? DEFAULT_LEND;
-  const lending = consent?.lend ?? notEmpty(node?.executors) ?? [];
-  // The same test the shell uses: a signed-out app has no admin to ask.
-  const signedOut = Boolean(data.error && ['unauthorized', 'signed_out', 'forbidden'].includes(data.error.code));
+  const { offered, lending } = lendingFacts(node, localConfig, consent);
 
   return {
     live,
@@ -265,12 +287,13 @@ export function useMachine() {
     nodeId,
     node,
     running,
-    slots: node?.slots ?? read.info?.localConfig?.slots ?? 1,
+    slots: node?.slots ?? localConfig.slots ?? 1,
     consent,
     consented,
     state: stateKey,
     offered,
     lending,
+    log,
     pause,
     resume,
     start,
@@ -281,7 +304,7 @@ export function useMachine() {
     decline,
     withdraw,
     refresh,
-    signedOut,
+    signedOut: isSignedOut(data.error),
   };
 }
 
@@ -317,28 +340,41 @@ const pillText = (m) => {
  * right now. One click opens the panel; the icon beside it pauses or resumes
  * without opening anything.
  */
+const pillTitle = (m) =>
+  m.loaded && !m.consentError ? `${HINT[m.state] ?? ''} Click for the panel.` : 'Open this Mac’s worker panel';
+
+/** One-tap pause/resume beside the pill; hidden whenever it cannot act. */
+function PillToggle({ m }) {
+  if (!m.loaded || m.consentError) return null;
+  if (PAUSABLE_STATES.has(m.state)) {
+    return (
+      <Button kind="ghost" size="sm" title="Pause: what is running finishes, nothing new starts" onClick={() => void m.pause()}>
+        <Icon name="pause" size={13} />
+      </Button>
+    );
+  }
+  if (m.consented && RESUMABLE_STATES.has(m.state)) {
+    return (
+      <Button kind="ghost" size="sm" title="Resume: this Mac takes work again" onClick={() => void m.resume()}>
+        <Icon name="play" size={13} />
+      </Button>
+    );
+  }
+  return null;
+}
+
 export function MachineStatusPill() {
   const m = useMachine();
   const { setModal } = useAdmin();
   if (!m.live) return null;
   const open = () => setModal({ kind: 'custom', render: (close) => <MachineModal onClose={close} /> });
-  const toggle =
-    !m.loaded || m.consentError ? null : m.state === 'working' || m.state === 'ready' ? (
-      <Button kind="ghost" size="sm" title="Pause: what is running finishes, nothing new starts" onClick={() => void m.pause()}>
-        <Icon name="pause" size={13} />
-      </Button>
-    ) : m.consented && (m.state === 'pausing' || m.state === 'paused') ? (
-      <Button kind="ghost" size="sm" title="Resume: this Mac takes work again" onClick={() => void m.resume()}>
-        <Icon name="play" size={13} />
-      </Button>
-    ) : null;
   return (
     <span className="aw-mpillbar">
-      <button type="button" className="aw-mpill" title={m.loaded && !m.consentError ? `${HINT[m.state] ?? ''} Click for the panel.` : 'Open this Mac’s worker panel'} onClick={open}>
+      <button type="button" className="aw-mpill" title={pillTitle(m)} onClick={open}>
         <Dot state={STATE_DOT[m.state]} />
         {pillText(m)}
       </button>
-      {toggle}
+      <PillToggle m={m} />
     </span>
   );
 }
@@ -454,11 +490,11 @@ const stateLine = (m) => {
  * Fleet shows it as the first node card; the header pill opens the same panel
  * in a modal. Both share the same machine store.
  */
-export function MachinePanel() {
-  const m = useMachine();
-  const { openTicket, setModal } = useAdmin();
-  if (!m.live) return null;
-  if (!m.loaded || m.consentError) return (
+const lendEntry = (id) => LEND[id] ?? {};
+
+/** The card shown while the snapshot or the consent record has not arrived yet. */
+function MachinePending({ m }) {
+  return (
     <article className="aw-node aw-machine">
       <header><h3>This Mac</h3></header>
       {!m.loaded ? <p className="aw-muted">Checking this Mac…</p> : (
@@ -469,120 +505,172 @@ export function MachinePanel() {
       )}
     </article>
   );
+}
+
+/** Restart/Stop when the service is up; Install/Start when it is not but the admin said yes. */
+function ServiceControls({ m }) {
+  if (m.serviceUp) {
+    return (
+      <>
+        <Button size="sm" kind="ghost" title="Restart the worker service" onClick={() => void m.restart()}>
+          Restart
+        </Button>
+        <Button size="sm" kind="ghost" onClick={() => m.stopNow()}>
+          Stop now
+        </Button>
+      </>
+    );
+  }
+  if (!m.consented) return null;
+  return (
+    <Button size="sm" kind="primary" onClick={() => void m.start()}>
+      {m.svc?.loaded ? 'Start worker' : 'Install worker'}
+    </Button>
+  );
+}
+
+/** The header row: the node id, the service state, and the state-driven controls. */
+function MachinePanelHeader({ m }) {
+  const canPause = PAUSABLE_STATES.has(m.state);
+  const canResume = m.consented && RESUMABLE_STATES.has(m.state);
+  return (
+    <header>
+      <Dot state={STATE_DOT[m.state]} />
+      <h3>This Mac</h3>
+      <span className="aw-muted">
+        {m.nodeId || 'no node id yet'} · {m.svc?.state ?? 'unknown'}
+        {m.svc?.pid ? ` · pid ${m.svc.pid}` : ''}
+      </span>
+      <span className="aw-toolbar__fill" />
+      {canPause ? (
+        <Button size="sm" onClick={() => void m.pause()}>
+          Pause
+        </Button>
+      ) : null}
+      {canResume ? (
+        <Button size="sm" onClick={() => void m.resume()}>
+          Resume
+        </Button>
+      ) : null}
+      <ServiceControls m={m} />
+    </header>
+  );
+}
+
+/** One lend/un-lend checkbox with the subscription's plan and live health tag. */
+function LendRow({ m, executor: e }) {
+  const health = m.node?.health?.executors?.[e];
+  const entry = lendEntry(e);
+  const on = m.lending.includes(e);
+  return (
+    <label className="aw-mexe" title={entry.note}>
+      <input
+        type="checkbox"
+        checked={on}
+        onChange={(ev) =>
+          void m.setLend(ev.target.checked ? [...m.lending, e] : m.lending.filter((x) => x !== e))
+        }
+      />
+      <span className="aw-mexe__name">{lendLabel(e)}</span>
+      <span className="aw-muted">{entry.plan ?? e}</span>
+      {health ? <Tag tone={health.ok ? undefined : 'bad'}>{e}{health.version ? ` ${health.version}` : ''}</Tag> : null}
+    </label>
+  );
+}
+
+/** The lend checklist, offered only once the admin said yes. */
+function LendChecklist({ m }) {
+  const ids = [...new Set([...DEFAULT_LEND, ...m.offered, ...m.lending])];
+  return (
+    <dl className="aw-kv">
+      <dt>Lends</dt>
+      <dd>
+        <div className="aw-mexes">
+          {ids.map((e) => (
+            <LendRow key={e} m={m} executor={e} />
+          ))}
+        </div>
+        {!m.lending.length ? <span className="aw-warn">Nothing lent — this Mac takes no work.</span> : null}
+      </dd>
+    </dl>
+  );
+}
+
+/** The live runs this Mac is carrying, each opening its ticket. */
+function RunningList({ m, openTicket }) {
+  if (!m.running.length) return null;
+  return (
+    <ul className="aw-rows">
+      {m.running.map((r) => (
+        <li key={r.id} className="aw-row" onClick={() => openTicket(r.ticket_id)}>
+          <span className="aw-live" />
+          <span className="aw-mono aw-muted">#{r.ticket_id}</span>
+          <span className="aw-row__title">{r.title}</span>
+          <span className="aw-muted">
+            {r.executor} · {ago(r.started_at)}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** The consent record in words, with the way to change the answer. */
+function ConsentFooter({ m, askAgain }) {
+  if (m.consented) {
+    return (
+      <p className="aw-muted">
+        Lent since {when(m.consent.acceptedAt)}.
+        <Button size="sm" kind="ghost" title="Record a no and drain the node; running work finishes" onClick={m.withdraw}>
+          Stop lending
+        </Button>
+      </p>
+    );
+  }
+  if (m.consent?.declinedAt) {
+    return (
+      <p className="aw-muted">
+        Declined {when(m.consent.declinedAt)}
+        {m.consent.acceptedAt ? ` (previously lent ${when(m.consent.acceptedAt)})` : ''}.
+        <Button size="sm" kind="ghost" onClick={askAgain}>
+          Lend this Mac…
+        </Button>
+      </p>
+    );
+  }
+  return (
+    <p className="aw-muted">
+      No lending record yet.
+      <Button size="sm" kind="primary" onClick={askAgain}>
+        Decide now…
+      </Button>
+    </p>
+  );
+}
+
+export function MachinePanel() {
+  const m = useMachine();
+  const { openTicket, setModal } = useAdmin();
+  if (!m.live) return null;
+  if (!m.loaded || m.consentError) return <MachinePending m={m} />;
   const askAgain = () => setModal({ kind: 'custom', render: (close) => <OnboardingModal m={m} onClose={close} /> });
   return (
     <article className={cx('aw-node', 'aw-machine', `aw-node--${STATE_DOT[m.state] ?? 'warn'}`)}>
-      <header>
-        <Dot state={STATE_DOT[m.state]} />
-        <h3>This Mac</h3>
-        <span className="aw-muted">
-          {m.nodeId || 'no node id yet'} · {m.svc?.state ?? 'unknown'}
-          {m.svc?.pid ? ` · pid ${m.svc.pid}` : ''}
-        </span>
-        <span className="aw-toolbar__fill" />
-        {m.state === 'working' || m.state === 'ready' ? (
-          <Button size="sm" onClick={() => void m.pause()}>
-            Pause
-          </Button>
-        ) : null}
-        {m.consented && (m.state === 'pausing' || m.state === 'paused') ? (
-          <Button size="sm" onClick={() => void m.resume()}>
-            Resume
-          </Button>
-        ) : null}
-        {m.serviceUp ? (
-          <>
-            <Button size="sm" kind="ghost" title="Restart the worker service" onClick={() => void m.restart()}>
-              Restart
-            </Button>
-            <Button size="sm" kind="ghost" onClick={() => m.stopNow()}>
-              Stop now
-            </Button>
-          </>
-        ) : m.consented ? (
-          <Button size="sm" kind="primary" onClick={() => void m.start()}>
-            {m.svc?.loaded ? 'Start worker' : 'Install worker'}
-          </Button>
-        ) : null}
-      </header>
+      <MachinePanelHeader m={m} />
 
-      <p className={cx('aw-mstate', (m.state === 'off' || m.state === 'unset') && 'aw-warn')}>{stateLine(m)}</p>
+      <p className={cx('aw-mstate', OFF_STATES.has(m.state) && 'aw-warn')}>{stateLine(m)}</p>
       {m.error ? <p className="aw-warn">Could not read this Mac’s worker: {m.error}</p> : null}
 
-      {m.consented ? (
-        <dl className="aw-kv">
-          <dt>Lends</dt>
-          <dd>
-            <div className="aw-mexes">
-              {[...new Set([...DEFAULT_LEND, ...m.offered, ...m.lending])].map((e) => {
-                const health = m.node?.health?.executors?.[e];
-                const on = m.lending.includes(e);
-                return (
-                  <label key={e} className="aw-mexe" title={LEND[e]?.note ?? undefined}>
-                    <input
-                      type="checkbox"
-                      checked={on}
-                      onChange={(ev) =>
-                        void m.setLend(ev.target.checked ? [...m.lending, e] : m.lending.filter((x) => x !== e))
-                      }
-                    />
-                    <span className="aw-mexe__name">{lendLabel(e)}</span>
-                    <span className="aw-muted">{LEND[e]?.plan ?? e}</span>
-                    {health ? <Tag tone={health.ok ? undefined : 'bad'}>{e}{health.version ? ` ${health.version}` : ''}</Tag> : null}
-                  </label>
-                );
-              })}
-            </div>
-            {!m.lending.length ? <span className="aw-warn">Nothing lent — this Mac takes no work.</span> : null}
-          </dd>
-        </dl>
-      ) : null}
+      {m.consented ? <LendChecklist m={m} /> : null}
 
-      {m.running.length ? (
-        <ul className="aw-rows">
-          {m.running.map((r) => (
-            <li key={r.id} className="aw-row" onClick={() => openTicket(r.ticket_id)}>
-              <span className="aw-live" />
-              <span className="aw-mono aw-muted">#{r.ticket_id}</span>
-              <span className="aw-row__title">{r.title}</span>
-              <span className="aw-muted">
-                {r.executor} · {ago(r.started_at)}
-              </span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
+      <RunningList m={m} openTicket={openTicket} />
 
-      <p className="aw-muted">
-        {m.consented ? (
-          <>
-            Lent since {when(m.consent.acceptedAt)}.
-            <Button size="sm" kind="ghost" title="Record a no and drain the node; running work finishes" onClick={m.withdraw}>
-              Stop lending
-            </Button>
-          </>
-        ) : m.consent?.declinedAt ? (
-          <>
-            Declined {when(m.consent.declinedAt)}
-            {m.consent.acceptedAt ? ` (previously lent ${when(m.consent.acceptedAt)})` : ''}.
-            <Button size="sm" kind="ghost" onClick={askAgain}>
-              Lend this Mac…
-            </Button>
-          </>
-        ) : (
-          <>
-            No lending record yet.
-            <Button size="sm" kind="primary" onClick={askAgain}>
-              Decide now…
-            </Button>
-          </>
-        )}
-      </p>
+      <ConsentFooter m={m} askAgain={askAgain} />
 
-      {m.info?.local?.log ? (
+      {m.log ? (
         <details className="aw-mlog">
           <summary>Worker log</summary>
-          <pre className="aw-log">{m.info.local.log}</pre>
+          <pre className="aw-log">{m.log}</pre>
         </details>
       ) : null}
     </article>

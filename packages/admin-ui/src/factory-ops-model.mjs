@@ -138,10 +138,12 @@ export function normalizeBudgetAlert(row) {
 }
 
 function budgetRows(raw) {
-  const direct = first(raw?.budgetAlerts, raw?.budgetHits, raw?.budgets, []);
+  const source = raw ?? {};
+  const direct = first(source.budgetAlerts, source.budgetHits, source.budgets, []);
   if (Array.isArray(direct)) return direct;
-  if (Array.isArray(direct?.alerts)) return direct.alerts;
-  if (Array.isArray(direct?.hits)) return direct.hits;
+  const nested = direct ?? {};
+  if (Array.isArray(nested.alerts)) return nested.alerts;
+  if (Array.isArray(nested.hits)) return nested.hits;
   return [];
 }
 
@@ -167,91 +169,99 @@ const emptyRunnerHealth = () => ({
   label: 'No runner data',
 });
 
-/** Normalize either an ops-health runner summary object or a raw node list. */
-export function summarizeRunnerHealth(input) {
-  if (!input) return emptyRunnerHealth();
-  if (!Array.isArray(input) && typeof input === 'object') {
-    if (Array.isArray(input.nodes)) return summarizeRunnerHealth(input.nodes);
+const healthOf = (row) => (row.health && typeof row.health === 'object' ? row.health : {});
+const sandboxInfo = (row) => {
+  const raw = healthOf(row).sandbox;
+  return raw && typeof raw === 'object' ? raw : {};
+};
+const rowStatus = (row) => String(row.status ?? row.state ?? '').toLowerCase();
+const OFFLINE_STATES = new Set(['offline', 'down', 'stale', 'dead']);
+const DEGRADED_STATES = new Set(['degraded', 'busy', 'warning', 'error']);
 
-    const nodeGroup = input.nodes && typeof input.nodes === 'object' ? input.nodes : {};
-    const tokenGroup = input.tokens && typeof input.tokens === 'object' ? input.tokens : {};
-    const hasNestedNodes = Object.keys(nodeGroup).length > 0;
-    const registeredNodes = number(first(input.registeredNodes, input.registered_nodes, nodeGroup.registered, input.total, input.count, 0));
-    const activeNodes = number(first(input.activeNodes, input.active_nodes, nodeGroup.active, input.healthy, input.online, input.ok, 0));
-    const staleNodes = number(first(input.staleNodes, input.stale_nodes, nodeGroup.stale, input.offline, input.down, input.stale, hasNestedNodes ? Math.max(0, registeredNodes - activeNodes) : 0));
-    const drainingNodes = number(first(input.drainingNodes, input.draining_nodes, nodeGroup.draining, input.draining, input.degraded, input.busy, input.warning, 0));
-    const totalTokens = number(first(input.totalTokens, input.total_tokens, tokenGroup.total, 0));
-    const activeTokens = number(first(input.activeNtkTokens, input.active_ntk_tokens, input.activeNodeTokens, input.active_node_tokens, tokenGroup.active, 0));
-    const expiredTokens = number(first(input.expiredTokens, input.expired_tokens, tokenGroup.expired, 0));
-    const revokedTokens = number(first(input.revokedTokens, input.revoked_tokens, tokenGroup.revoked, 0));
-    const total = registeredNodes || number(first(input.total, input.count, 0));
-    const healthy = Math.max(0, activeNodes || Math.max(0, total - staleNodes - drainingNodes));
-    const degraded = drainingNodes || number(first(input.degraded, input.busy, input.warning, 0));
-    const offline = staleNodes || number(first(input.offline, input.down, input.stale, 0));
-    const sandboxed = number(first(input.sandboxed, input.sandboxCount, input.sandbox_count, input.isolated, 0));
-    const issueCount = number(first(input.issueCount, input.issue_count, input.issues, degraded + offline));
-    return {
-      total,
-      healthy,
-      degraded,
-      offline,
-      sandboxed,
-      registeredNodes: registeredNodes || total,
-      activeNodes: activeNodes || healthy,
-      staleNodes: offline,
-      drainingNodes: degraded,
-      totalTokens,
-      activeTokens,
-      activeNtkTokens: activeTokens,
-      expiredTokens,
-      revokedTokens,
-      available: Boolean(first(input.available, true)),
-      nodesAvailable: Boolean(first(input.nodesAvailable, input.nodes_available, true)),
-      tokensAvailable: Boolean(first(input.tokensAvailable, input.tokens_available, true)),
-      issueCount,
-      label: total ? plural(total, 'runner') : 'No runner data',
-    };
-  }
-  const rows = listOf(input);
-  const healthOf = (row) => (row.health && typeof row.health === 'object' ? row.health : {});
-  const sandboxInfo = (row) => {
-    const raw = healthOf(row).sandbox;
-    return raw && typeof raw === 'object' ? raw : {};
+const isOffline = (row) => row.online === false || OFFLINE_STATES.has(rowStatus(row));
+
+const isDegraded = (row) => {
+  const health = healthOf(row);
+  const sandbox = sandboxInfo(row);
+  const sandboxBad = [row.sandboxOk, row.sandbox_ok, health.sandboxOk, health.sandbox_ok, sandbox.ok, sandbox.available].some(
+    (flag) => flag === false,
+  );
+  return row.draining === true || DEGRADED_STATES.has(rowStatus(row)) || sandboxBad;
+};
+
+const hasSandbox = (row) => {
+  const health = healthOf(row);
+  const sandbox = sandboxInfo(row);
+  const direct =
+    row.sandboxed === true ||
+    row.sandbox === true ||
+    row.kind === 'sandbox' ||
+    (Array.isArray(row.capabilities) && row.capabilities.includes('sandbox'));
+  const flagged = [health.sandbox, health.sandboxed, health.sandboxOk, health.sandbox_ok, sandbox.ok, sandbox.available, sandbox.enabled].some(
+    (flag) => flag === true,
+  );
+  return direct || flagged;
+};
+
+/** The node counts an ops-health runner summary carries under several field spellings. */
+const runnerNodeCounts = (input, nodeGroup) => {
+  const registered = number(first(input.registeredNodes, input.registered_nodes, nodeGroup.registered, input.total, input.count, 0));
+  const active = number(first(input.activeNodes, input.active_nodes, nodeGroup.active, input.healthy, input.online, input.ok, 0));
+  const nestedStale = Object.keys(nodeGroup).length ? Math.max(0, registered - active) : 0;
+  const stale = number(first(input.staleNodes, input.stale_nodes, nodeGroup.stale, input.offline, input.down, input.stale, nestedStale));
+  const draining = number(first(input.drainingNodes, input.draining_nodes, nodeGroup.draining, input.draining, input.degraded, input.busy, input.warning, 0));
+  return { registered, active, stale, draining };
+};
+
+/** The ntk token counts an ops-health runner summary carries under several field spellings. */
+const runnerTokenCounts = (input, tokenGroup) => ({
+  total: number(first(input.totalTokens, input.total_tokens, tokenGroup.total, 0)),
+  active: number(first(input.activeNtkTokens, input.active_ntk_tokens, input.activeNodeTokens, input.active_node_tokens, tokenGroup.active, 0)),
+  expired: number(first(input.expiredTokens, input.expired_tokens, tokenGroup.expired, 0)),
+  revoked: number(first(input.revokedTokens, input.revoked_tokens, tokenGroup.revoked, 0)),
+});
+
+const objectGroup = (value) => (value && typeof value === 'object' ? value : {});
+
+/** Runner health from an ops-health summary object (camelCase or snake_case fields). */
+function summarizeRunnerSummary(input) {
+  const nodeGroup = objectGroup(input.nodes);
+  const tokenGroup = objectGroup(input.tokens);
+  const counts = runnerNodeCounts(input, nodeGroup);
+  const tokens = runnerTokenCounts(input, tokenGroup);
+  const total = counts.registered || number(first(input.total, input.count, 0));
+  const healthy = Math.max(0, counts.active || Math.max(0, total - counts.stale - counts.draining));
+  const degraded = counts.draining || number(first(input.degraded, input.busy, input.warning, 0));
+  const offline = counts.stale || number(first(input.offline, input.down, input.stale, 0));
+  const sandboxed = number(first(input.sandboxed, input.sandboxCount, input.sandbox_count, input.isolated, 0));
+  const issueCount = number(first(input.issueCount, input.issue_count, input.issues, degraded + offline));
+  return {
+    total,
+    healthy,
+    degraded,
+    offline,
+    sandboxed,
+    registeredNodes: counts.registered || total,
+    activeNodes: counts.active || healthy,
+    staleNodes: offline,
+    drainingNodes: degraded,
+    totalTokens: tokens.total,
+    activeTokens: tokens.active,
+    activeNtkTokens: tokens.active,
+    expiredTokens: tokens.expired,
+    revokedTokens: tokens.revoked,
+    available: Boolean(first(input.available, true)),
+    nodesAvailable: Boolean(first(input.nodesAvailable, input.nodes_available, true)),
+    tokensAvailable: Boolean(first(input.tokensAvailable, input.tokens_available, true)),
+    issueCount,
+    label: total ? plural(total, 'runner') : 'No runner data',
   };
-  const isOffline = (row) => row.online === false || ['offline', 'down', 'stale', 'dead'].includes(String(row.status ?? row.state ?? '').toLowerCase());
-  const isDegraded = (row) => {
-    const health = healthOf(row);
-    const sandbox = sandboxInfo(row);
-    return (
-      row.draining === true ||
-      ['degraded', 'busy', 'warning', 'error'].includes(String(row.status ?? row.state ?? '').toLowerCase()) ||
-      row.sandboxOk === false ||
-      row.sandbox_ok === false ||
-      health.sandboxOk === false ||
-      health.sandbox_ok === false ||
-      sandbox.ok === false ||
-      sandbox.available === false
-    );
-  };
+}
+
+/** Runner health counted from a raw node list. */
+function summarizeRunnerRows(rows) {
   const offline = rows.filter(isOffline).length;
   const degraded = rows.filter((row) => !isOffline(row) && isDegraded(row)).length;
-  const hasSandbox = (row) => {
-    const health = healthOf(row);
-    const sandbox = sandboxInfo(row);
-    return (
-      row.sandboxed === true ||
-      row.sandbox === true ||
-      row.kind === 'sandbox' ||
-      (Array.isArray(row.capabilities) && row.capabilities.includes('sandbox')) ||
-      health.sandbox === true ||
-      health.sandboxed === true ||
-      health.sandboxOk === true ||
-      health.sandbox_ok === true ||
-      sandbox.ok === true ||
-      sandbox.available === true ||
-      sandbox.enabled === true
-    );
-  };
   const sandboxed = rows.filter(hasSandbox).length;
   const healthy = Math.max(0, rows.length - offline - degraded);
   return {
@@ -272,26 +282,41 @@ export function summarizeRunnerHealth(input) {
   };
 }
 
+/** Normalize either an ops-health runner summary object or a raw node list. */
+export function summarizeRunnerHealth(input) {
+  if (!input) return emptyRunnerHealth();
+  if (!Array.isArray(input) && typeof input === 'object') {
+    if (Array.isArray(input.nodes)) return summarizeRunnerHealth(input.nodes);
+    return summarizeRunnerSummary(input);
+  }
+  return summarizeRunnerRows(listOf(input));
+}
+
+const reviewQueueOf = (review) => {
+  const source = review ?? {};
+  return {
+    ticketsInReview: number(first(source.ticketsInReview, source.tickets_in_review, 0)),
+    pendingWrites: number(first(source.pendingWrites, source.pending_writes, 0)),
+    pausedAutomations: number(first(source.pausedAutomations, source.paused_automations, 0)),
+  };
+};
+
 /** Cross-tenant health for L2, tolerant of both current camelCase and raw D1 snake_case rows. */
 export function summarizeFactoryOpsHealth(raw) {
-  const failingAutomations = listOf(raw?.failingAutomations).map(normalizeFailingAutomation).filter(Boolean);
-  const unhealthyConnectors = listOf(raw?.unhealthyConnectors).map(normalizeConnectorHealth).filter(Boolean);
-  const openBreakers = listOf(raw?.openBreakers).map(normalizeOpenBreaker).filter(Boolean);
-  const deadLetterEvents = listOf(raw?.deadLetterEvents).map(normalizeDeadLetterEvent).filter(Boolean);
-  const budgetAlerts = budgetRows(raw).map(normalizeBudgetAlert).filter(Boolean);
-  const runnerHealth = summarizeRunnerHealth(first(raw?.runnerHealth, raw?.runnerSandboxHealth, raw?.runners, raw?.nodes, null));
-  const review = raw?.reviewQueue ?? {};
-  const reviewQueue = {
-    ticketsInReview: number(first(review.ticketsInReview, review.tickets_in_review, 0)),
-    pendingWrites: number(first(review.pendingWrites, review.pending_writes, 0)),
-    pausedAutomations: number(first(review.pausedAutomations, review.paused_automations, 0)),
-  };
+  const source = raw ?? {};
+  const failingAutomations = listOf(source.failingAutomations).map(normalizeFailingAutomation).filter(Boolean);
+  const unhealthyConnectors = listOf(source.unhealthyConnectors).map(normalizeConnectorHealth).filter(Boolean);
+  const openBreakers = listOf(source.openBreakers).map(normalizeOpenBreaker).filter(Boolean);
+  const deadLetterEvents = listOf(source.deadLetterEvents).map(normalizeDeadLetterEvent).filter(Boolean);
+  const budgetAlerts = budgetRows(source).map(normalizeBudgetAlert).filter(Boolean);
+  const runnerHealth = summarizeRunnerHealth(first(source.runnerHealth, source.runnerSandboxHealth, source.runners, source.nodes, null));
+  const reviewQueue = reviewQueueOf(source.reviewQueue);
 
   const totalAlerts =
     failingAutomations.length + unhealthyConnectors.length + openBreakers.length + deadLetterEvents.length + budgetAlerts.length + runnerHealth.issueCount;
 
   return {
-    checkedAt: raw?.checkedAt ?? raw?.checked_at ?? null,
+    checkedAt: source.checkedAt ?? source.checked_at ?? null,
     totalAlerts,
     tone: totalAlerts > 0 ? 'bad' : 'ok',
     failingAutomations,
@@ -323,25 +348,26 @@ function normalizeCanaryResult(row) {
 
 /** Structured L1 chassis canary report: per-app result, pass/fail counts, and runtime binding readiness. */
 export function summarizeChassisCanary(raw) {
-  const direct = first(raw?.results, raw?.apps, raw?.checks, null);
-  const failures = listOf(raw?.failures).map((row) => normalizeCanaryResult({ ...row, pass: false })).filter(Boolean);
+  const source = raw ?? {};
+  const direct = first(source.results, source.apps, source.checks, null);
+  const failures = listOf(source.failures).map((row) => normalizeCanaryResult({ ...row, pass: false })).filter(Boolean);
   const results = Array.isArray(direct)
     ? direct.map(normalizeCanaryResult).filter(Boolean)
     : failures;
-  const checkedCount = number(first(raw?.checkedCount, raw?.checked_count, results.length));
-  const failureCount = number(first(raw?.failureCount, raw?.failure_count, failures.length || results.filter((row) => !row.pass).length));
+  const checkedCount = number(first(source.checkedCount, source.checked_count, results.length));
+  const failureCount = number(first(source.failureCount, source.failure_count, failures.length || results.filter((row) => !row.pass).length));
   const runtimeBoundActive = Boolean(
-    first(raw?.runtimeBound, raw?.runtime_bound, results.length ? results.some((row) => row.runtimeBound) : false),
+    first(source.runtimeBound, source.runtime_bound, results.length ? results.some((row) => row.runtimeBound) : false),
   );
-  const rows = results.map((row) => ({ ...row, runtimeBound: row.runtimeBound ?? runtimeBoundActive }));
+  const bound = (row) => ({ ...row, runtimeBound: row.runtimeBound ?? runtimeBoundActive });
   return {
-    pass: Boolean(first(raw?.pass, failureCount === 0)),
-    targetChassisVersion: first(raw?.targetChassisVersion, raw?.target_chassis_version, 'latest'),
+    pass: Boolean(first(source.pass, failureCount === 0)),
+    targetChassisVersion: first(source.targetChassisVersion, source.target_chassis_version, 'latest'),
     checkedCount,
     failureCount,
     passedCount: Math.max(0, checkedCount - failureCount),
-    failures: failures.map((row) => ({ ...row, runtimeBound: row.runtimeBound ?? runtimeBoundActive })),
-    results: rows,
+    failures: failures.map(bound),
+    results: results.map(bound),
     runtimeBoundActive,
   };
 }
