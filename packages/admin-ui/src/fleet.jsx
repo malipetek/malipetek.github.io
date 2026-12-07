@@ -1465,7 +1465,8 @@ function ProductInspector({ row, refresh, onClose }) {
       <div className="ui-actions">
         {single ? <Button onClick={() => open(`p:${single.id}`)} title="Open project page  Enter">Open project</Button> : null}
         {product ? (
-          <Button kind="ghost" onClick={() => setModal({ kind: 'custom', render: (onClose) => <ProductNameModal product={product} refresh={refresh} onClose={onClose} /> })}>
+          /* With no "Open project" ahead of it, this is the row's lead action: bordered, so the row reads as buttons and starts at the label edge. */
+          <Button kind={single ? 'ghost' : 'default'} onClick={() => setModal({ kind: 'custom', render: (onClose) => <ProductNameModal product={product} refresh={refresh} onClose={onClose} /> })}>
             {named ? 'Rename…' : 'Make it a product…'}
           </Button>
         ) : null}
