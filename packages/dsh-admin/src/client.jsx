@@ -1973,7 +1973,6 @@ function apply(ctx) {
         ))}
         {closed.length > 0 && (
           <Row
-            appearance="secondary"
             label={showClosed ? `Hide closed` : `Show closed · ${closed.length}`}
             onClick={() => setShowClosed((value) => !value)}
           />
@@ -2165,7 +2164,6 @@ function apply(ctx) {
           return (
             <TreeRow
               key={client.id}
-              appearance="container"
               icon={clientAvatar(client)}
               label={client.name || client.email}
               badge={badge || undefined}
@@ -2179,7 +2177,6 @@ function apply(ctx) {
                 return (
                   <TreeRow
                     key={`${client.id}:${project.id}`}
-                    appearance="container"
                     icon={<ProjectGlyph color={project.tint} />}
                     label={project.name}
                     badge={project.openCount || undefined}
@@ -2204,8 +2201,7 @@ function apply(ctx) {
           const expanded = rowOpen(key, true);
           return (
             <TreeRow
-              appearance="group"
-               label="Unsorted"
+              label="Unsorted"
               badge={unsortedOpen || undefined}
               expanded={expanded}
               onToggle={(open) => setRowOpen(key, open)}
@@ -2220,8 +2216,7 @@ function apply(ctx) {
           const expanded = rowOpen(key, false);
           return (
             <TreeRow
-              appearance="group"
-               label="My task"
+              label="My task"
               badge={mineOpen || undefined}
               expanded={expanded}
               onToggle={(open) => setRowOpen(key, open)}
