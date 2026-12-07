@@ -97,7 +97,12 @@ export async function shotToken(env: Env, runId: number, kind: string, ttlSecond
 export async function verifyShotToken(env: Env, runId: number, kind: string, token: string): Promise<boolean> {
   const [expiry, signature] = token.split('.');
   if (!expiry || !signature || Number(expiry) < now()) return false;
-  return signature === (await sign(env, `${runId}|${kind}|${expiry}`));
+  const expected = await sign(env, `${runId}|${kind}|${expiry}`);
+  // Constant-time: emailed links live a month, so do not leak the signature by timing.
+  if (signature.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < expected.length; i += 1) diff |= signature.charCodeAt(i) ^ expected.charCodeAt(i);
+  return diff === 0;
 }
 
 interface ProjectShotRow {
