@@ -479,9 +479,13 @@ ${vd}`:vd;return Jn(o,a)<=ui(a)?o:null}var Oh=Object.freeze(["queue","machine","
 .aw-tree__leafrow:hover { background: var(--aw-hover); }
 .aw-tree__leafrow.is-active { background: var(--aw-selected); }
 .aw-tree__leaf { padding: 0; color: var(--aw-ink-2); }
+/* Columns: a project row puts its 14px folder icon at 30px and its name at 52px.
+ * A ticket centres its 7px mark in the icon column and starts its title in the name column;
+ * empty-state notes start in the name column too. */
+.aw-tree__leaf > .aw-mark { margin-inline: 3.5px; }
 .aw-tree__leafrow:hover .aw-tree__leaf, .aw-tree__leafrow.is-active .aw-tree__leaf { color: var(--aw-ink); }
 .aw-tree__id { flex: none; color: var(--aw-ink-3); font-size: var(--aw-type-xs); font-variant-numeric: tabular-nums; }
-.aw-tree__none { height: var(--aw-row-h-tight); display: flex; align-items: center; padding-left: 30px; color: var(--aw-ink-3); font-size: var(--aw-type-sm); }
+.aw-tree__none { height: var(--aw-row-h-tight); display: flex; align-items: center; padding-left: 52px; color: var(--aw-ink-3); font-size: var(--aw-type-sm); }
 .aw-count { margin-left: auto; padding-left: var(--aw-space-2); color: var(--aw-ink-3); font-size: var(--aw-type-xs); font-weight: 500; font-variant-numeric: tabular-nums; }
 /* One status marker for the explorer: monochrome; filled = needs you, ring = open. */
 .aw-mark { flex: none; width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--aw-ink-3); }
