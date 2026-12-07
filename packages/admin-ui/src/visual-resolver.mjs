@@ -73,7 +73,9 @@ export const initials = (name = '') =>
     .map((w) => w[0].toUpperCase())
     .join('') || '?';
 
-const hasParts = (project) => (Array.isArray(project?.parts) && project.parts.length > 0) || Number(project?.specificParts) > 0;
+// One box with the project's name repeats the title next to it: a diagram
+// needs at least two parts to say anything.
+const hasParts = (project) => (Array.isArray(project?.parts) && project.parts.length > 1) || Number(project?.specificParts) > 1;
 
 /** The identity chain for one project: what people recognize it by. */
 export function identityOf(project = {}, ctx = {}) {
@@ -144,6 +146,8 @@ export function resolveVisual(spot = {}, ctx = {}) {
   if (size === 'small') {
     if (spot.need !== 'identify' || !spot.project) return out('none', null);
     const id = identityOf(spot.project, c);
+    // A tile already prints the name; initials above it add nothing.
+    if (place === 'tile' && id.visual === 'identity.monogram') return out('none', null);
     return out(id.visual, 'small', id.data);
   }
 
@@ -170,7 +174,7 @@ export function resolveVisual(spot = {}, ctx = {}) {
       }
       if (shape.backend) return out('identity.rack', size);
       if (shape.automation) return out('identity.flow', size);
-      return out('identity.diagram', size, { parts: spot.project?.parts ?? [] });
+      return hasParts(spot.project) ? out('identity.diagram', size, { parts: spot.project.parts ?? [] }) : out('none', null);
     }
     case 'problem':
       return spot.problem?.visible && usableShot(spot.problem?.shot, { now: c.now })

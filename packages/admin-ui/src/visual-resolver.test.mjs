@@ -77,8 +77,15 @@ test('destination cards (s10 s11 s43)', () => {
   assert.equal(r({ place: 'destination', need: 'live', project: { kind: 'website' }, shot: fresh() }).visual, 'screenshot');
   assert.equal(r({ place: 'destination', need: 'live', project: { kind: 'android app' }, shot: fresh() }).data.device, 'phone');
   // An explicit null shot is not replaced by the project's capture (second site of two).
-  const second = r({ place: 'destination', need: 'live', project: { solutions: ['web'], identityShot: fresh(), parts: ['Shop'] }, shot: null });
-  assert.deepEqual([second.visual, second.data.parts], ['identity.diagram', ['Shop']]);
+  const second = r({ place: 'destination', need: 'live', project: { solutions: ['web'], identityShot: fresh(), parts: ['Shop', 'Blog'] }, shot: null });
+  assert.deepEqual([second.visual, second.data.parts], ['identity.diagram', ['Shop', 'Blog']]);
+  // One part only repeats the card's own name: show nothing.
+  assert.equal(r({ place: 'destination', need: 'live', project: { solutions: ['web'], parts: ['demo-bakery'] }, shot: null }).visual, 'none');
+});
+
+test('tiles never repeat the name they sit next to', () => {
+  assert.equal(r({ place: 'tile', need: 'identify', project: { name: 'Demo Bakery', kind: 'website', parts: ['demo-bakery'] } }).visual, 'none');
+  assert.equal(r({ place: 'row', need: 'identify', project: { name: 'Demo Bakery', kind: 'website' } }).visual, 'identity.monogram');
 });
 
 test('non-visible changes highlight a named part on the project map', () => {
