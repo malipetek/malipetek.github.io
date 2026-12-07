@@ -510,9 +510,10 @@ test('marketing: templates greet by first name and never leave a placeholder', (
   }
 });
 
-test('marketing: a sequence is three steps on days 0, 4 and 10', () => {
-  for (const steps of Object.values(SEQUENCES)) {
-    assert.deepEqual(steps.map((s) => s.day), [0, 4, 10]);
+test('marketing: cold sequences are two steps on days 0 and 4; the rest three on 0, 4 and 10', () => {
+  const COLD = new Set(['cold_a', 'cold_b', 'cold_obs']);
+  for (const [kind, steps] of Object.entries(SEQUENCES)) {
+    assert.deepEqual(steps.map((s) => s.day), COLD.has(kind) ? [0, 4] : [0, 4, 10], kind);
     assert.ok(steps.every((s) => s.subject && s.body));
   }
 });
@@ -1030,7 +1031,10 @@ test('marketing: every sequence can be told from its subject, for re-rendering',
   for (const [kind, steps] of Object.entries(SEQUENCES)) {
     for (const step of steps) {
       const subject = fillTemplate(step.subject, { name: null, business: 'Acme', site: 'acme.com', gap: null });
-      assert.equal(sequenceOfSubject(subject), kind, subject);
+      // The three cold arms share one email, so their subject reads as cold_obs;
+      // re-rendering uses the stored sequence_kind first.
+      const expected = kind === 'cold_a' || kind === 'cold_b' ? 'cold_obs' : kind;
+      assert.equal(sequenceOfSubject(subject), expected, subject);
     }
   }
 });
@@ -2144,8 +2148,8 @@ test('marketing: shouldAutoResume needs a week of calm and no repeat trip', () =
   assert.equal(shouldAutoResume({ ...base, pausesLast30d: 2 }), false);
 });
 
-test('marketing: cold_obs is a three-step gap sequence on the same days', () => {
-  assert.deepEqual(SEQUENCES.cold_obs.map((s) => s.day), [0, 4, 10]);
+test('marketing: cold_obs is a two-step gap sequence', () => {
+  assert.deepEqual(SEQUENCES.cold_obs.map((s) => s.day), [0, 4]);
   assert.equal(SEQUENCE_NEEDS_GAP.cold_obs, true);
   assert.match(SEQUENCES.cold_obs[0].subject, /\{\{site\}\}/);
   assert.match(SEQUENCES.cold_obs[0].body, /\{\{gap\}\}/);

@@ -244,92 +244,42 @@ interface SequenceStep {
 }
 
 /*
- * The copy in marketing/style/voice.md's shape: sorting questions first,
- * numbered steps, the price as a number, one action, literal words. `{{gap}}`
- * is the one true observation; without it a cold email is spam, so a contact
- * that lacks one is held rather than sent.
+ * One cold email for every cold arm, in marketing/style/voice.md's shape: the
+ * observation about their site first, one question, three steps, the price,
+ * one action. `{{gap}}` is the one true observation; a contact without one is
+ * held, never sent. No free offer: the free first preview covers new sites
+ * only (firstPreview.ts), not a fix on an existing one. No closing email: "this is my last email" narrates the text.
  */
-const COLD_OPT_OUT = 'Not useful? Reply “stop” and I will not write again.';
+const COLD_OPT_OUT = 'Reply "stop" and I will not write again.';
 
-function coldFollowUps(subject: string): SequenceStep[] {
-  return [
-    { kind: 'followup_1', day: 4, subject, body: `{{greeting}}
-
-Should I take that fix? A one-line reply is enough. If it is not a fit, tell me and I will stop.
-
-${COLD_OPT_OUT}` },
-    { kind: 'followup_2', day: 10, subject, body: `{{greeting}}
-
-Last note from me. If it comes up later, the door is open: ptechsolutions.net/portal. No call, no quote.
-
-Muhammet
-
-${COLD_OPT_OUT}` },
-  ];
-}
-
-export const SEQUENCES: Record<SequenceKind, SequenceStep[]> = {
-  cold_a: [
-    { kind: 'first', day: 0, subject: 'saw this on {{site}}', body: `{{greeting}}
-
-{{gap}}
-
-I fix exactly that kind of last-mile thing. The agent does the typing in a sealed copy; I check it and sign off before anything goes live.
-
-The first five pilot jobs came to $2.18–$8.25, no minimum, and you see the price before I start. If it is a five-minute fix, I do it for free.
-
-Want me to fix this one? Reply “yes” and I will tell you what it takes.
-
-Muhammet
-ptechsolutions.net
-
-${COLD_OPT_OUT}` },
-    ...coldFollowUps('saw this on {{site}}'),
-  ],
-  cold_b: [
-    { kind: 'first', day: 0, subject: '{{business}} — quick one', body: `{{greeting}}
-
-I saw you are updating {{trigger}}.
-
-{{gap}}
-
-I do small last-mile fixes: the agent types, I check and sign off, and you see the price before I start. The first five pilot jobs were $2.18–$8.25, no minimum.
-
-Want me to take this one? Reply with the page and I will tell you what it costs.
-
-Muhammet
-ptechsolutions.net
-
-${COLD_OPT_OUT}` },
-    ...coldFollowUps('{{business}} — quick one'),
-  ],
-  cold_obs: [
-    {
-      kind: 'first',
-      day: 0,
-      subject: '{{site}}',
-      body: `{{greeting}}
+const COLD_STEPS: SequenceStep[] = [
+  {
+    kind: 'first',
+    day: 0,
+    subject: '{{site}}',
+    body: `{{greeting}}
 
 {{gap}}
 
 Do you want it fixed?
 
 1. Reply "yes".
-2. An AI agent makes the fix. A developer checks it.
-3. You check a preview. It goes live when you say yes.
+2. An AI agent makes the change. I check it.
+3. You see a preview. It goes live when you say yes.
 
-Price: $100 an hour, billed by the second. A one-minute fix costs $1.67. No minimum.
+Price: $100 an hour, billed by the second.
+Six of our first seven jobs came in under ten dollars.
 
 Muhammet
-ptechsolutions.net
+PTech Solutions
 
 ${COLD_OPT_OUT}`,
-    },
-    {
-      kind: 'followup_1',
-      day: 4,
-      subject: '{{site}}',
-      body: `{{greeting}}
+  },
+  {
+    kind: 'followup_1',
+    day: 4,
+    subject: '{{site}}',
+    body: `{{greeting}}
 
 Do you want the fix on {{site}}?
 Reply "yes" or "no".
@@ -337,20 +287,15 @@ Reply "yes" or "no".
 Muhammet
 
 ${COLD_OPT_OUT}`,
-    },
-    {
-      kind: 'followup_2',
-      day: 10,
-      subject: '{{site}}',
-      body: `{{greeting}}
+  },
+];
 
-This is my last email.
-
-Muhammet
-
-${COLD_OPT_OUT}`,
-    },
-  ],
+export const SEQUENCES: Record<SequenceKind, SequenceStep[]> = {
+  // The three cold arms share one email; the kinds stay so stored rows and
+  // the desk's filters keep their meaning.
+  cold_a: COLD_STEPS,
+  cold_b: COLD_STEPS,
+  cold_obs: COLD_STEPS,
   // For a business a mapper recorded with an email and no website
   // (marketing/prospector/osm.mjs → the mail-only CSV). It says where we found
   // them, because that is the honest answer to "how did you get my address".
