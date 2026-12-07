@@ -7,11 +7,13 @@
   "icon": "./icon.svg",
   "exports": {
     ".": "./index.js",
+    "./client": "./client.js",
     "./llm-adapter": "./llm-adapter.js",
     "./package.json": "./package.json"
   },
   "files": [
     "index.js",
+    "client.js",
     "llm-adapter.js",
     "delegate.mjs",
     "mcp-forward.mjs",
@@ -26,6 +28,15 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-tool"
+      ]
     },
     "meta": {
       "title": "External Agents",

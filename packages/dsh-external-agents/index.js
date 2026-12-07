@@ -68,11 +68,12 @@ function nodeBinary() {
   }
   return 'node';
 }
+import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 
-import { fileURLToPath } from 'node:url';
-import { AcpModelAdapter, DEFAULT_PRIME_MAX_CHARS, pickOption } from './llm-adapter.js';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { AcpModelAdapter, DEFAULT_PRIME_MAX_CHARS, TOOL_RECORD_TYPE, pickOption } from './llm-adapter.js';
 import { createDelegateEndpoint } from './delegate.mjs';
 
 /** ACP protocol version this client speaks. */
@@ -92,7 +93,7 @@ const CATALOGUE_KEY = 'catalogue';
  * every one of them failed silently — so the first question on the next report
  * has to be "which build is this?", and it has to be answerable without guessing.
  */
-export const PLUGIN_BUILD = '2026-11-21a-superagent';
+export const PLUGIN_BUILD = '2026-12-07a-native-tool-cards';
 
 /** Where the plugin records what it decided, for exactly this kind of question. */
 export const DIAGNOSTICS_FILE = '~/.dsh/external-agents/diagnostics.log';
@@ -2005,6 +2006,48 @@ export function apply(ctx, config = {}) {
         };
       };
       const resolveImage = imageResolver();
+      // Resolve `@deepseek-ai/dsh-session`'s `appendPluginRecord` without a hard
+      // static import so this package still loads cleanly outside DSH (unit tests).
+      let appendRecord = null;
+      let recordWarned = false;
+      (async () => {
+        const attempts = [
+          async () => (typeof ctx?.loader?.internal?.import === 'function'
+            ? ctx.loader.internal.import('@deepseek-ai/dsh-session', ctx.baseUrl, {})
+            : null),
+          async () => {
+            if (typeof process.argv[1] !== 'string' || process.argv[1].length === 0) return null;
+            const resolved = createRequire(process.argv[1]).resolve('@deepseek-ai/dsh-session');
+            return import(pathToFileURL(resolved).href);
+          },
+          async () => import('@deepseek-ai/dsh-session'),
+        ];
+        for (const attempt of attempts) {
+          try {
+            const mod = await attempt();
+            if (typeof mod?.appendPluginRecord === 'function') {
+              appendRecord = mod.appendPluginRecord;
+              note('[external-agents] session plugin-record writer ready');
+              return;
+            }
+          } catch {
+            // Try the next resolution strategy.
+          }
+        }
+        note('[external-agents] session plugin-record writer unavailable (running outside DSH host)');
+      })();
+      const recordToolEvent = (agent, record) => {
+        const session = agent?.session;
+        if (appendRecord === null || session === null || session === undefined) return;
+        try {
+          appendRecord(session, TOOL_RECORD_TYPE, record);
+        } catch (error) {
+          if (!recordWarned) {
+            recordWarned = true;
+            note(`[external-agents] could not append tool plugin record: ${String(error?.message ?? error)}`);
+          }
+        }
+      };
       for (const [id, connection] of registry.connections) {
         const entry = settings.agents.find((candidate) => candidate.id === id);
         if (entry === undefined) continue;
@@ -2096,6 +2139,7 @@ export function apply(ctx, config = {}) {
           // the adapter does not advertise image input.
           resolveImage,
           onTurnStart: delegateTurnStart,
+          recordToolEvent,
           contextWindow: entry.contextWindow,
           maxTokens: entry.maxTokens,
           // `ask` (the default) routes the decision to that seam; `allow`,

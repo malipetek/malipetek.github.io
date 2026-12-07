@@ -199,6 +199,169 @@ export function stripSystemReminder(text) {
  * @param text - message text.
  * @returns the text without harness notices.
  */
+/** Plugin record type written to the DSH session log for external-agent tools. */
+export const TOOL_RECORD_TYPE = 'plugin:dsh-external-agents/tool';
+
+/** Cap individual string values inside persisted tool records so logs stay compact. */
+const TOOL_FIELD_MAX_CHARS = 16_000;
+
+/**
+ * Truncate one string to a safe upper bound.
+ * @param value - raw string.
+ * @param max - maximum character count.
+ * @returns the original string, or a truncated copy.
+ */
+function capString(value, max = TOOL_FIELD_MAX_CHARS) {
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+}
+
+/**
+ * Copy a JSON-safe value with bounded strings and depth so a plugin record can
+ * never fail serialization or bloat the session JSONL log.
+ *
+ * @param value - arbitrary ACP input/output value.
+ * @param depth - current recursion depth.
+ * @returns a plain JSON-safe copy, or undefined when not representable.
+ */
+function sanitizeToolValue(value, depth = 0) {
+  if (value === null || typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
+  if (typeof value === 'string') return capString(value);
+  if (depth >= 4) return undefined;
+  if (Array.isArray(value)) {
+    const out = [];
+    for (const item of value.slice(0, 50)) {
+      const next = sanitizeToolValue(item, depth + 1);
+      if (next !== undefined) out.push(next);
+    }
+    return out;
+  }
+  if (typeof value === 'object') {
+    const out = {};
+    for (const [key, entry] of Object.entries(value).slice(0, 50)) {
+      const next = sanitizeToolValue(entry, depth + 1);
+      if (next !== undefined) out[key] = next;
+    }
+    return out;
+  }
+  return undefined;
+}
+
+/**
+ * Extract readable output text from an ACP `tool_call` / `tool_call_update`.
+ * @param update - ACP update payload.
+ * @returns bounded text output, or undefined when none is present.
+ */
+function extractToolOutput(update) {
+  const parts = [];
+  if (Array.isArray(update?.content)) {
+    for (const item of update.content) {
+      if (item === null || typeof item !== 'object') continue;
+      if (item.type === 'content' && item.content?.type === 'text' && typeof item.content.text === 'string') {
+        if (item.content.text.length > 0) parts.push(item.content.text);
+      } else if (item.type === 'text' && typeof item.text === 'string' && item.text.length > 0) {
+        parts.push(item.text);
+      }
+    }
+  }
+  if (parts.length === 0 && update?.rawOutput !== undefined && update.rawOutput !== null) {
+    if (typeof update.rawOutput === 'string') {
+      if (update.rawOutput.length > 0) parts.push(update.rawOutput);
+    } else {
+      try {
+        const serialized = JSON.stringify(update.rawOutput, null, 2);
+        if (serialized && serialized !== '{}' && serialized !== '[]') parts.push(serialized);
+      } catch {
+        // Non-serializable output is ignored rather than breaking the turn.
+      }
+    }
+  }
+  const joined = parts.join('\n').trim();
+  return joined.length > 0 ? capString(joined) : undefined;
+}
+
+/**
+ * Extract file diff hunks from an ACP update's `content` blocks, when present.
+ * @param update - ACP update payload.
+ * @returns array of `{ path, oldText, newText }` hunks, or undefined.
+ */
+function extractToolDiffs(update) {
+  if (!Array.isArray(update?.content)) return undefined;
+  const diffs = [];
+  for (const item of update.content) {
+    if (item === null || typeof item !== 'object' || item.type !== 'diff') continue;
+    if (typeof item.path !== 'string' || item.path.length === 0) continue;
+    if (typeof item.newText !== 'string') continue;
+    diffs.push({
+      path: item.path,
+      oldText: typeof item.oldText === 'string' ? capString(item.oldText) : null,
+      newText: capString(item.newText),
+    });
+  }
+  return diffs.length > 0 ? diffs : undefined;
+}
+
+/**
+ * Normalize an ACP `locations` array to plain `{ path, line? }` objects.
+ * @param locations - raw ACP locations.
+ * @returns normalized array, or undefined.
+ */
+function extractToolLocations(locations) {
+  if (!Array.isArray(locations)) return undefined;
+  const out = [];
+  for (const entry of locations.slice(0, 20)) {
+    if (entry === null || typeof entry !== 'object') continue;
+    if (typeof entry.path !== 'string' || entry.path.length === 0) continue;
+    out.push(Number.isInteger(entry.line) ? { path: entry.path, line: entry.line } : { path: entry.path });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+/**
+ * Merge one ACP `tool_call` or `tool_call_update` into a structured, JSON-safe
+ * tool record suitable for DSH's `plugin:dsh-external-agents/tool` event stream.
+ *
+ * ACP agents often send a placeholder `tool_call` (`title: "Read File"`,
+ * `rawInput: {}`) followed by `tool_call_update` carrying `{ file_path }` and
+ * the output. Merging preserves earlier non-empty fields whenever a later
+ * update omits them.
+ *
+ * @param update - ACP `tool_call` or `tool_call_update` payload.
+ * @param callId - stable call id for this tool invocation.
+ * @param previous - previous merged state for `callId`, if any.
+ * @returns merged tool record.
+ */
+export function mergeToolRecord(update, callId, previous = null) {
+  const incomingTitle = typeof update?.title === 'string' ? update.title.trim() : '';
+  const title = incomingTitle.length > 0 ? incomingTitle : (previous?.title ?? '');
+  const incomingKind = typeof update?.kind === 'string' ? update.kind.trim() : '';
+  const kind = incomingKind.length > 0 ? incomingKind : previous?.kind;
+  const incomingRaw = update?.rawInput !== null && typeof update?.rawInput === 'object' && !Array.isArray(update.rawInput)
+    ? sanitizeToolValue(update.rawInput)
+    : undefined;
+  const rawInput = incomingRaw && Object.keys(incomingRaw).length > 0
+    ? { ...(previous?.rawInput ?? {}), ...incomingRaw }
+    : (previous?.rawInput ?? {});
+  const locations = extractToolLocations(update?.locations) ?? previous?.locations;
+  const output = extractToolOutput(update) ?? previous?.output;
+  const diffs = extractToolDiffs(update) ?? previous?.diffs;
+  const rawStatus = typeof update?.status === 'string' ? update.status.trim() : '';
+  const status = rawStatus.length > 0 ? rawStatus : (previous?.status ?? 'in_progress');
+  const settled = status === 'completed' || status === 'failed';
+  return {
+    callId,
+    phase: settled ? 'result' : 'start',
+    status,
+    title,
+    ...(kind ? { kind } : {}),
+    rawInput,
+    ...(locations ? { locations } : {}),
+    ...(output !== undefined ? { output } : {}),
+    ...(diffs ? { diffs } : {}),
+    isError: status === 'failed',
+  };
+}
+
 /**
  * One readable line for a tool call.
  *
@@ -229,13 +392,9 @@ export function toolLine(update, fallbackTitle = '') {
   const title = typeof update.title === 'string' && update.title.trim().length > 0
     ? update.title.trim()
     : fallbackTitle.trim();
-  // A chat renders a text block as a paragraph, so a long command wraps across
-  // several lines and reads as prose. One row means one line.
   const short = (value) => (value.length > 72 ? `${value.slice(0, 71)}…` : value);
   if (detail === undefined) return title.length > 0 ? short(title) : null;
   const command = short(String(detail).replace(/\s+/g, ' ').trim());
-  // The title often already carries the detail ("Read /etc/hosts"); repeating it
-  // twice on one line is the noise this is meant to remove.
   if (title.length === 0 || title.includes(command)) return title.length > 0 ? short(title) : command;
   return short(`${title} · ${command}`);
 }
@@ -591,26 +750,15 @@ export function chunkForUpdate(update, index = 0) {
         ? { type: 'reasoning-delta', index, text: update.content.text }
         : null;
     case 'tool_call':
-      // Tool activity is projected as **reasoning**, never as a `tool-call`
-      // chunk. A `tool-call` chunk would tell this harness to run the tool
-      // itself — a second execution of something the other agent already did —
-      // but saying nothing is what made a long run look stalled: the UI showed
-      // "working" with no evidence of it. A line in the reasoning channel is
-      // visible, collapses with the agent's thinking, and is inert.
-      // The index is the caller's: a tool line belongs at the point in the run it
-      // happened, in a block of its own. A fixed offset put every tool line into
-      // the same block whatever the agent had said since, which reordered the
-      // run — the agent would say what it was about to do, run the tools, and the
-      // evidence landed in the thinking that preceded its own sentence.
-      return typeof update.title === 'string' && update.title.trim().length > 0
-        ? { type: 'reasoning-delta', index, text: `\n→ ${update.title.trim()}\n` }
-        : null;
     case 'tool_call_update':
-      // Success is silent — a run of nine `shell → completed` lines says nothing
-      // a reader wants. A failure is the one outcome worth surfacing.
-      return update.status === 'failed'
-        ? { type: 'reasoning-delta', index, text: '→ failed\n' }
-        : null;
+      // External-agent tool calls are NEVER projected into `text-delta`,
+      // `reasoning-delta`, or `tool-call-delta`. Text would pollute the chat
+      // response, reasoning would wrap each tool in a fake "Think" box, and
+      // tool-call would ask this harness to re-execute a tool the other agent
+      // already ran. Instead, `stream()` persists them as `ignorable: true`
+      // plugin records rendered by the client half as native DSH tool rows
+      // inside the turn's collapsible process section.
+      return null;
     default:
       return null;
   }
@@ -792,6 +940,14 @@ export class AcpModelAdapter {
     this.resolveImage = typeof options.resolveImage === 'function' ? options.resolveImage : undefined;
     /** Called at the start of each turn with the live initiating agent. */
     this.onTurnStart = typeof options.onTurnStart === 'function' ? options.onTurnStart : undefined;
+    /**
+     * Persists one external-agent tool record onto the live DSH session as an
+     * `ignorable: true` plugin record, so the UI renders native tool rows
+     * inside the turn's process section instead of injecting lines into chat.
+     */
+    this.recordToolEvent = typeof options.recordToolEvent === 'function' ? options.recordToolEvent : undefined;
+    /** Monotonic per-adapter turn counter so tool call ids never collide across turns. */
+    this.toolTurnSeq = 0;
     /**
      * How often a running agent may post a status line, in milliseconds.
      * `0` disables it; the default matches the cadence Claude Code uses.
@@ -1031,42 +1187,26 @@ export class AcpModelAdapter {
      */
     let stepBreak = false;
     let updateCount = 0;
-    // One line per *distinct* tool, not per invocation: an agent that runs
-    // `shell` twenty times reads as one line, because twenty identical lines
-    // carry no more information and bury everything else.
-    let lastToolTitle = null;
-    /** Tool calls whose line has not been written yet: id → placeholder title. */
-    const pendingTools = new Map();
-    /** Tool calls already written, so a later update does not repeat the line. */
-    const toolsShown = new Set();
+    let syntheticToolSeq = 0;
+    const turnScope = `${Date.now().toString(36)}-${++this.toolTurnSeq}`;
+    /** Merged tool state per ACP `toolCallId`, so updates enrich rather than clobber. */
+    const toolStates = new Map();
     /**
-     * The block consecutive tool lines append to.
-     *
-     * One block per call made every call its own paragraph, with the blank line
-     * that implies — four commands read as four sections of prose. They stack in
-     * one block until the agent says something, then start again.
+     * Forward one structured tool record to the session plugin-record channel.
+     * Never throws: a UI telemetry miss must never abort a real agent turn.
      */
-    let toolBlock = null;
-    const pushToolLine = (line) => {
-      if (toolBlock === null) toolBlock = freshBlock('text');
-      queue.push({ type: 'text-delta', index: toolBlock, text: `→ ${line}\n` });
+    const emitToolRecord = (record) => {
+      if (this.recordToolEvent === undefined) return;
+      try {
+        this.recordToolEvent(initiating, record);
+      } catch {
+        // Best-effort UI projection only.
+      }
     };
-    /*
-     * A status line built from **notes**, never from the conversation.
-     *
-     * An agent can work for many minutes and show nothing until it answers. The
-     * expensive way to fix that is to re-read its whole conversation on a timer;
-     * this keeps a bounded list of what it has touched instead, so a status line
-     * costs arithmetic rather than tokens.
-     */
-    const notes = { tools: [], startedAt: Date.now(), lastAt: Date.now() };
+    const notes = { startedAt: Date.now(), lastAt: Date.now() };
     /**
-     * The only thing this channel says on its own: that the turn is still alive.
-     *
-     * It deliberately names no tools. Each tool already has its own `→ title`
-     * line in order, so a running count of them is a second, worse copy of what
-     * the reader can see. Compressing detail belongs on delegated work, not on
-     * the conversation the reader is watching.
+     * The only thing this channel says on its own: that the turn is still alive
+     * during a genuinely silent stretch.
      */
     const noteStatus = () => {
       if (!(this.statusEveryMs > 0)) return null;
@@ -1079,39 +1219,16 @@ export class AcpModelAdapter {
     };
     const onUpdate = (update) => {
       updateCount += 1;
-      if (update?.sessionUpdate === 'tool_call') {
-        // The step is over: both the tool line and whatever the agent says next
-        // start new blocks, in the order they happened.
-        stepBreak = true;
-        // A first `tool_call` is a placeholder: Claude Code sends
-        // `title: "Read File"` with an empty `rawInput`, and only the following
-        // `tool_call_update` carries `{ file_path }` / `{ command }`. Emitting
-        // here would print "→ Read File" and lose the one thing worth knowing —
-        // which file. So it waits for the detail, and the line is written then.
-        const callId = typeof update.toolCallId === 'string' ? update.toolCallId : '';
-        if (callId.length > 0) {
-          pendingTools.set(callId, typeof update.title === 'string' ? update.title.trim() : '');
-          return;
-        }
-        // No id to follow it up with, so this is the only word we will get.
-        const labelled = toolLine(update, typeof update.title === 'string' ? update.title : '');
-        if (labelled !== null) pushToolLine(labelled);
-        return;
-      }
-      if (update?.sessionUpdate === 'tool_call_update') {
-        const callId = typeof update.toolCallId === 'string' ? update.toolCallId : '';
-        const held = pendingTools.get(callId);
-        if (held !== undefined || (callId.length > 0 && !held)) {
-          const labelled = toolLine(update, held ?? '');
-          if (labelled !== null && !toolsShown.has(callId)) {
-            toolsShown.add(callId);
-            pendingTools.delete(callId);
-            pushToolLine(labelled);
-          }
-        }
-        if (update.status !== 'failed') return;
-        // A failure belongs on the tool line it refers to.
-        queue.push({ type: 'text-delta', index: indexFor('text'), text: '→ failed\n' });
+      notes.lastAt = Date.now();
+      if (update?.sessionUpdate === 'tool_call' || update?.sessionUpdate === 'tool_call_update') {
+        if (update.sessionUpdate === 'tool_call') stepBreak = true;
+        const rawId = typeof update.toolCallId === 'string' && update.toolCallId.trim().length > 0
+          ? update.toolCallId.trim()
+          : `ext-tool-${++syntheticToolSeq}`;
+        const scopedId = `${turnScope}:${rawId}`;
+        const next = mergeToolRecord(update, scopedId, toolStates.get(scopedId) ?? null);
+        toolStates.set(scopedId, next);
+        emitToolRecord(next);
         return;
       }
       const reasoning = update?.sessionUpdate === 'agent_thought_chunk';
@@ -1120,7 +1237,6 @@ export class AcpModelAdapter {
       // is untouched until it has something to say.
       const speakable = update?.sessionUpdate === 'agent_message_chunk' || reasoning;
       const index = speakable && stepBreak ? freshBlock(kind) : indexFor(kind);
-      if (speakable) toolBlock = null;
       if (speakable && stepBreak) stepBreak = false;
       const chunk = chunkForUpdate(update, index);
       if (chunk !== null) queue.push(chunk);
@@ -1243,21 +1359,28 @@ export class AcpModelAdapter {
       return result;
     })();
 
-    const flushTools = () => {
-      for (const [callId, title] of pendingTools) {
-        if (toolsShown.has(callId) || title.length === 0) continue;
-        toolsShown.add(callId);
-        pushToolLine(toolLine({ title }, title) ?? title);
+    /** Settle any tool call that did not send an explicit terminal update before the turn ended. */
+    const settleOpenTools = (failed = false) => {
+      for (const [callId, state] of toolStates) {
+        if (state.phase === 'result') continue;
+        const settled = {
+          ...state,
+          phase: 'result',
+          status: failed ? 'failed' : 'completed',
+          isError: failed,
+        };
+        toolStates.set(callId, settled);
+        emitToolRecord(settled);
       }
-      pendingTools.clear();
     };
 
     running.then(() => {
       if (heartbeat !== undefined) clearInterval(heartbeat);
-      flushTools();
+      settleOpenTools(aborted);
       queue.close();
     }, (error) => {
       if (heartbeat !== undefined) clearInterval(heartbeat);
+      settleOpenTools(true);
       queue.fail(error);
     });
     if (signal !== undefined) {

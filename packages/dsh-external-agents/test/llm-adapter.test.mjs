@@ -17,7 +17,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
 import { AcpConnection, buildEnv, selectValues, xdgEnv } from '../index.js';
-import { AcpModelAdapter, agentChoiceFor, chunkForUpdate, conversationSinceReply, describeMessages, finishReasonFor, matchesAny, matchesGlob, estimateUsage, newestUserText, priorConversation, promptImages, stripRuntimeContext, usageFromResult } from '../llm-adapter.js';
+import { AcpModelAdapter, TOOL_RECORD_TYPE, agentChoiceFor, chunkForUpdate, conversationSinceReply, describeMessages, finishReasonFor, matchesAny, matchesGlob, mergeToolRecord, estimateUsage, newestUserText, priorConversation, promptImages, stripRuntimeContext, usageFromResult } from '../llm-adapter.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const mock = join(here, 'mock-agent.mjs');
@@ -436,18 +436,14 @@ test('only text and reasoning are projected, never tool calls', () => {
     chunkForUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'hmm' } }, 3),
     { type: 'reasoning-delta', index: 3, text: 'hmm' },
   );
-  // Tool activity is shown, but as *reasoning* — never as a `tool-call` chunk,
-  // which would make this harness run a tool the other agent already ran.
-  const tool = chunkForUpdate({ sessionUpdate: 'tool_call', title: 'Write file', status: 'pending' });
-  assert.equal(tool.type, 'reasoning-delta', 'visible in the thinking channel');
-  assert.match(tool.text, /Write file/);
-  assert.notEqual(tool.type, 'tool-call-delta', 'a tool-call chunk would be executed here');
-  // Interim tool states would flood the log; only a settled one earns a line.
+  // Tool calls are NEVER projected into text, reasoning, or tool-call chunks:
+  // text pollutes the chat response, reasoning wraps them in fake "Think"
+  // boxes, and tool-call asks this harness to re-execute them. Instead,
+  // `stream()` records them as structured `plugin:dsh-external-agents/tool`
+  // events for native tool-card rendering in the turn's process section.
+  assert.equal(chunkForUpdate({ sessionUpdate: 'tool_call', title: 'Write file', status: 'pending' }), null);
   assert.equal(chunkForUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 't', status: 'in_progress' }), null);
-  assert.match(
-    chunkForUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 't', status: 'failed' }).text,
-    /failed/,
-  );
+  assert.equal(chunkForUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 't', status: 'failed' }), null);
   assert.equal(chunkForUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '' } }), null);
   assert.equal(chunkForUpdate(null), null);
 });
@@ -756,16 +752,14 @@ test('each step of the agent\u2019s own loop gets its own block', async () => {
     }
 
     const textIndexes = chunks.filter((chunk) => chunk.type === 'text-delta').map((chunk) => chunk.index);
-    assert.deepEqual([...new Set(textIndexes)].sort(), [0, 2, 3],
-      'the words before, the tool line, and the words after are three separate blocks');
-    // The tool line sits between them, in a block of its own: a fixed offset used
-    // to put it back inside the thinking that preceded the agent's own sentence.
-    const toolLine = chunks.find((chunk) => chunk.type === 'text-delta' && chunk.text.includes('Write src/app.ts'));
-    assert.equal(toolLine?.index, 2, 'the tool line has its own block');
-    const afterTool = chunks.findIndex((chunk) => chunk.type === 'text-delta' && chunk.index === 3);
-    assert.ok(afterTool > chunks.indexOf(toolLine), 'and it is before the words that follow it');
+    assert.deepEqual([...new Set(textIndexes)].sort(), [0, 2],
+      'the words before and after a tool call are separate blocks, with no tool text injected');
+    assert.ok(!chunks.some((chunk) => chunk.type === 'text-delta' && chunk.text.includes('→')),
+      'tool calls never appear in the chat response text');
+    assert.ok(!chunks.some((chunk) => chunk.type === 'reasoning-delta' && chunk.text.includes('Write')),
+      'tool calls never appear as fake Think blocks either');
     const starts = chunks.filter((chunk) => chunk.type === 'block-start');
-    assert.deepEqual(starts.map((chunk) => chunk.blockType), ['text', 'text'], 'a block each for the tool line and the next words');
+    assert.deepEqual(starts.map((chunk) => chunk.blockType), ['text'], 'one new text block after the tool boundary');
     assert.ok(!chunks.some((chunk) => chunk.type === 'tool-call-delta'), 'and the tools are still never offered to the harness');
     // Order matters: the boundary must arrive before the words it introduces.
     assert.ok(chunks.indexOf(starts[0]) < chunks.findIndex((chunk) => chunk.type === 'text-delta' && chunk.text.includes('world')));
@@ -792,9 +786,8 @@ test('one turn streams the agent\u2019s text as chunks and ends with exactly one
 
     const text = chunks.filter((chunk) => chunk.type === 'text-delta')
       .map((chunk) => chunk.text)
-      .filter((part) => !part.trimStart().startsWith('→'))
       .join('');
-    assert.equal(text, 'Hello world [allow-once]', 'the agent\u2019s own words, apart from the tool line');
+    assert.equal(text, 'Hello world [allow-once]', 'only the agent\u2019s own words appear in the chat response');
     assert.ok(chunks.some((chunk) => chunk.type === 'reasoning-delta'), 'thoughts reach the harness as reasoning');
     assert.ok(!chunks.some((chunk) => chunk.type === 'tool-call-delta'), 'the agent\u2019s tools are never offered to this harness');
 
@@ -864,26 +857,42 @@ test('a failing agent becomes a terminal error chunk, not a thrown harness error
   }
 });
 
-test('a long run posts a status line from notes, not from the conversation', async () => {
-  // The costly way to keep a status fresh is to re-read the whole conversation on
-  // a timer. This keeps a bounded list of what the agent touched and reports from
-  // that, so a status costs arithmetic instead of tokens.
+test('tool calls are emitted as structured plugin records, never into chat text or Think boxes', async () => {
   const chunks = [];
+  const recorded = [];
+  const fakeAgent = { session: { id: 'session-1' } };
   const connection = {
     ensureSession: async () => ({ primed: true, sessionId: 's' }),
     selectOption: async () => undefined,
     markPrimed: () => undefined,
-    prompt: async (text, options) => {
-      options.onUpdate({ sessionUpdate: 'tool_call', title: 'shell: pnpm test' });
-      await new Promise((done) => setTimeout(done, 6));
-      options.onUpdate({ sessionUpdate: 'tool_call', title: 'write src/app.ts' });
-      return { stopReason: 'end_turn', text: 'done', updates: [], permissions: [] };
+    prompt: async (_text, options) => {
+      options.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 'c1', kind: 'execute', title: 'Terminal', rawInput: {}, status: 'pending' });
+      options.onUpdate({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'c1',
+        title: 'ls -la',
+        rawInput: { command: 'ls -la' },
+        content: [{ type: 'content', content: { type: 'text', text: 'README.md\npackage.json' } }],
+        status: 'completed',
+      });
+      options.onUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'c2',
+        kind: 'read',
+        title: 'Read README.md',
+        rawInput: { file_path: '/repo/README.md' },
+        status: 'in_progress',
+      });
+      options.onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'All checked.' } });
+      return { stopReason: 'end_turn', text: 'All checked.', updates: [], permissions: [] };
     },
   };
   const adapter = new AcpModelAdapter({
     connection, provider: 'acp-mock', label: 'Mock', approvalPolicy: 'allow',
     resolveSessionKey: () => 'status', resolveCwd: () => scratch,
-    statusEveryMs: 1,
+    resolveInitiatingAgent: () => fakeAgent,
+    recordToolEvent: (agent, record) => recorded.push({ agent, record }),
+    statusEveryMs: 1000,
   });
   for await (const chunk of adapter.stream({
     provider: 'acp-mock',
@@ -891,14 +900,35 @@ test('a long run posts a status line from notes, not from the conversation', asy
   })) {
     chunks.push(chunk);
   }
-  // The tool itself is its own line, in order. The channel must not also post a
-  // running count of tools: that is a second, worse copy of what is already
-  // visible, and compressing detail belongs on delegated work.
-  const toolLines = chunks.filter((chunk) => chunk.type === 'text-delta' && /→ write src\/app\.ts/i.test(chunk.text));
-  assert.equal(toolLines.length, 1, 'the tool has exactly one line, as itself');
-  assert.ok(!chunks.some((chunk) => chunk.type === 'reasoning-delta' && /→ write/.test(chunk.text)),
-    'and it is a fact about the run, not a thought: a reasoning block renders as Think');
-  assert.ok(!chunks.some((chunk) => /tools so far/.test(chunk.text ?? '')), 'and no aggregated tool count');
+
+  // Zero tool lines in text-delta or reasoning-delta!
+  const allText = chunks.filter((c) => c.type === 'text-delta').map((c) => c.text).join('');
+  assert.equal(allText, 'All checked.');
+  assert.ok(!chunks.some((c) => c.type === 'reasoning-delta' && /ls -la|README/.test(c.text)));
+  assert.ok(!chunks.some((c) => /tools so far/.test(c.text ?? '')));
+
+  // Structured records carry merged details, output, and auto-settled terminal state for c2.
+  assert.equal(TOOL_RECORD_TYPE, 'plugin:dsh-external-agents/tool');
+  assert.ok(recorded.every((entry) => entry.agent === fakeAgent));
+  const c1Final = recorded.filter((e) => e.record.callId.endsWith(':c1')).at(-1)?.record;
+  assert.equal(c1Final.phase, 'result');
+  assert.equal(c1Final.rawInput.command, 'ls -la');
+  assert.equal(c1Final.output, 'README.md\npackage.json');
+  assert.equal(c1Final.isError, false);
+
+  const c2Final = recorded.filter((e) => e.record.callId.endsWith(':c2')).at(-1)?.record;
+  assert.equal(c2Final.phase, 'result', 'an open tool auto-settles when the turn ends');
+  assert.equal(c2Final.rawInput.file_path, '/repo/README.md');
+  assert.equal(c2Final.status, 'completed');
+
+  // Verify mergeToolRecord preserves earlier fields when a later update omits them.
+  const first = mergeToolRecord({ title: 'Read File', kind: 'read', rawInput: { file_path: '/etc/hosts' }, status: 'in_progress' }, 'id1');
+  const second = mergeToolRecord({ status: 'completed', rawOutput: '127.0.0.1 localhost' }, 'id1', first);
+  assert.equal(second.title, 'Read File');
+  assert.equal(second.kind, 'read');
+  assert.equal(second.rawInput.file_path, '/etc/hosts');
+  assert.equal(second.output, '127.0.0.1 localhost');
+  assert.equal(second.phase, 'result');
 });
 
 test('curated models declare the context window the harness needs to compact', async () => {
