@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
-import { apply, sessionWorkspace } from '../index.js';
+import { DEFAULT_NATIVE_TOOLS_INSTRUCTION, apply, sessionWorkspace } from '../index.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const mock = join(here, 'mock-agent.mjs');
@@ -257,20 +257,24 @@ test('the catch-up budget is configurable, per agent or profile-wide', () => {
   }
 });
 
-test('shared instructions reach every agent, after its own', () => {
+test('shared instructions and native-tools guidance reach agents cleanly and respect opt-outs', () => {
   const run = fakeContext();
   const dispose = apply(run.ctx, {
     agents: [
       { id: 'own', command: process.execPath, args: [mock], cwd: scratch, instructions: 'Agent rule.' },
       { id: 'bare', command: process.execPath, args: [mock], cwd: scratch },
+      { id: 'thin', command: process.execPath, args: [mock], cwd: scratch, systemPrompt: false },
+      { id: 'optout', command: process.execPath, args: [mock], cwd: scratch, instructions: 'Agent rule.', nativeToolsGuidance: false },
     ],
     sessionStoreDir: scratch,
     sharedInstructions: '  ## Model routing\nUse the table.  ',
   });
   try {
-    const [own, bare] = run.registered.adapters.map((entry) => entry.adapter.instructions);
-    assert.equal(own, 'Agent rule.\n\n## Model routing\nUse the table.');
-    assert.equal(bare, '## Model routing\nUse the table.');
+    const [own, bare, thin, optout] = run.registered.adapters.map((entry) => entry.adapter.instructions);
+    assert.equal(own, `Agent rule.\n\n## Model routing\nUse the table.\n\n${DEFAULT_NATIVE_TOOLS_INSTRUCTION}`);
+    assert.equal(bare, `## Model routing\nUse the table.\n\n${DEFAULT_NATIVE_TOOLS_INSTRUCTION}`);
+    assert.equal(thin, '', 'systemPrompt: false suppresses both shared instructions and native-tools guidance');
+    assert.equal(optout, 'Agent rule.\n\n## Model routing\nUse the table.');
   } finally {
     dispose();
   }
@@ -279,6 +283,7 @@ test('shared instructions reach every agent, after its own', () => {
   const d2 = apply(none.ctx, {
     agents: [{ id: 'own', command: process.execPath, args: [mock], cwd: scratch, instructions: 'Agent rule.' }],
     sessionStoreDir: scratch,
+    nativeToolsGuidance: false,
   });
   try {
     assert.equal(none.registered.adapters[0].adapter.instructions, 'Agent rule.');

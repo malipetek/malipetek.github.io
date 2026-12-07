@@ -1,6 +1,6 @@
 {
   "name": "@malipetek/dsh-action-cards",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Action cards: the agent proposes a concrete action (create a file, edit a value, run a command), you edit it and apply it in one click, and the Host executes it and reports back.",
   "type": "module",
   "main": "index.js",

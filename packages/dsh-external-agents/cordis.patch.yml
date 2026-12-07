@@ -144,3 +144,8 @@
         # cwd: /path/to/workspace
         # Trailing updates retained per session for the transcript.
         maxTranscript: 400
+        # Inject a short preference for native file/search tools (Read, Edit,
+        # Write, Grep, Glob) over shell cat/grep/find so tool calls render as
+        # structured DSH tool cards. Automatically skipped when an agent sets
+        # `systemPrompt: false`. Set false here or per agent to opt out.
+        nativeToolsGuidance: true

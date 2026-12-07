@@ -93,7 +93,19 @@ const CATALOGUE_KEY = 'catalogue';
  * every one of them failed silently — so the first question on the next report
  * has to be "which build is this?", and it has to be answerable without guessing.
  */
-export const PLUGIN_BUILD = '2026-12-07a-native-tool-cards';
+export const PLUGIN_BUILD = '2026-12-07b-native-tools-guidance';
+
+/**
+ * Default tool-use preference injected into external agents so DSH's native
+ * file and search tool cards (Read, Edit, Write, Grep, Glob) are preferred over
+ * raw shell reads/searches (`cat`, `head`, `tail`, `sed`, `grep`, `find`).
+ *
+ * Shell commands remain fine whenever they fit better (e.g. piping or batching
+ * many small reads). Skipped automatically when `systemPrompt: false` (keeping
+ * thin-client agents untouched) or when `nativeToolsGuidance: false` is set.
+ */
+export const DEFAULT_NATIVE_TOOLS_INSTRUCTION =
+  'Prefer dedicated native file and search tools (Read/read_file, Edit, Write, Grep, Glob) over shell commands like cat, head, tail, sed, grep, or find so each action renders as a structured tool card in DeepSeek Harness. Shell commands are still fine when they are a better fit (such as piping output or batching multiple small reads). Issue independent reads in parallel.';
 
 /** Where the plugin records what it decided, for exactly this kind of question. */
 export const DIAGNOSTICS_FILE = '~/.dsh/external-agents/diagnostics.log';
@@ -1577,9 +1589,11 @@ export function resolveAgents(config) {
         modelExclude: Array.isArray(agent.modelExclude) ? agent.modelExclude : [],
         // `_meta` for session/new|resume|load, passed through verbatim.
         sessionMeta: agent.sessionMeta !== null && typeof agent.sessionMeta === 'object' ? agent.sessionMeta : undefined,
-        // `false` keeps instructions in the first message even when the agent
-        // takes a system prompt.
+        // `false` keeps instructions out of the agent completely (thin-client
+        // mode, e.g. Antigravity ToS).
         systemPrompt: agent.systemPrompt !== false,
+        // `false` opts this agent out of the built-in native-tools preference.
+        nativeToolsGuidance: agent.nativeToolsGuidance !== false,
       }));
   }
   if (config.discover === false) return [];
@@ -1632,6 +1646,9 @@ function normalizeSettings(config) {
     // guidance that is the same for all of them (for example model routing).
     // Typically fed from one file with a `!!js` read in the profile patch.
     sharedInstructions: typeof config.sharedInstructions === 'string' ? config.sharedInstructions.trim() : '',
+    // Inject the default preference for native file/search tools over shell
+    // `cat`/`grep`/`find` unless explicitly disabled.
+    nativeToolsGuidance: config.nativeToolsGuidance !== false,
     xdgRoot: typeof config.xdgRoot === 'string' && config.xdgRoot.trim().length > 0 ? config.xdgRoot.trim() : null,
     maxTranscript: Number.isFinite(config.maxTranscript) ? config.maxTranscript : 400,
     // The workspace an external agent is pointed at. Prefer the initiating
@@ -2119,7 +2136,10 @@ export function apply(ctx, config = {}) {
        * name, so they go quiet with it rather than around it.
        */
       const shared = entry.systemPrompt === false ? '' : settings.sharedInstructions;
-      const standing = [entry.instructions, shared]
+      const nativeTools = entry.systemPrompt === false || entry.nativeToolsGuidance === false || settings.nativeToolsGuidance === false
+        ? ''
+        : DEFAULT_NATIVE_TOOLS_INSTRUCTION;
+      const standing = [entry.instructions, shared, nativeTools]
         .filter((text) => typeof text === 'string' && text.trim().length > 0)
         .join('\n\n');
       if (entry.systemPrompt !== false) connection.systemPrompt = standing.trim();
