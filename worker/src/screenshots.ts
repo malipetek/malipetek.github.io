@@ -100,6 +100,45 @@ export async function verifyShotToken(env: Env, runId: number, kind: string, tok
   return signature === (await sign(env, `${runId}|${kind}|${expiry}`));
 }
 
+interface ProjectShotRow {
+  project_id: string;
+  run_id: number;
+  page_url: string | null;
+  created_at: number;
+}
+
+/** Newest finished-site picture per project, in one query, with ready-to-use URLs. */
+export async function latestShotsByProject(
+  env: Env,
+  projectIds: string[],
+  siteUrl: string,
+): Promise<Map<string, { url: string; pageUrl: string | null; createdAt: number; runId: number }>> {
+  const shots = new Map<string, { url: string; pageUrl: string | null; createdAt: number; runId: number }>();
+  const ids = [...new Set(projectIds.filter(Boolean))];
+  if (!env.FILES || ids.length === 0) return shots;
+  const { results } = await env.DB.prepare(
+    `SELECT project_id, run_id, page_url, created_at FROM (
+       SELECT t.project_id, rs.run_id, rs.page_url, rs.created_at,
+              ROW_NUMBER() OVER (PARTITION BY t.project_id ORDER BY rs.created_at DESC, rs.run_id DESC) AS n
+         FROM run_screenshots rs JOIN tickets t ON t.id = rs.ticket_id
+        WHERE rs.kind = 'after' AND t.project_id IN (${ids.map(() => '?').join(',')})
+     ) WHERE n = 1`,
+  )
+    .bind(...ids)
+    .all<ProjectShotRow>();
+  await Promise.all(
+    (results ?? []).map(async (row) => {
+      shots.set(row.project_id, {
+        runId: row.run_id,
+        pageUrl: row.page_url,
+        createdAt: row.created_at,
+        url: `${siteUrl}/api/shot/${row.run_id}/after?t=${await shotToken(env, row.run_id, 'after')}`,
+      });
+    }),
+  );
+  return shots;
+}
+
 /** Every picture on a ticket, newest run first, with a ready-to-use URL. */
 export async function screenshotsFor(env: Env, ticketId: number, siteUrl: string) {
   const { results } = await env.DB.prepare(

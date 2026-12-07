@@ -60,7 +60,7 @@ import { latestReview, reviewLine, reviewRun } from './review.ts';
 import { maybeAutoApprove } from './approve.ts';
 import { completeFirstPreview, limitCentsFor } from './firstPreview.ts';
 import { apiBase, cloudflareAccess } from './cfaccess.ts';
-import { screenshotResponse, screenshotsFor, verifyShotToken } from './screenshots.ts';
+import { latestShotsByProject, screenshotResponse, screenshotsFor, verifyShotToken } from './screenshots.ts';
 import {
   CAPABILITY_CATALOG,
   CLIENT_EXECUTOR,
@@ -1709,6 +1709,7 @@ portal.get('/portal/me', async (c) => {
         .all<{ site_id: string; floors: number }>()
     : { results: [] as { site_id: string; floors: number }[] };
   const floors = new Map((publishes.results ?? []).map((row) => [row.site_id, Math.max(0, row.floors)]));
+  const identityShots = await latestShotsByProject(env, projectIds, siteUrl(env));
 
   // The month's AI spend per project that caps it, so the client sees the
   // meter next to the cap they set.
@@ -1732,6 +1733,7 @@ portal.get('/portal/me', async (c) => {
       limitUsd: firstPreviewLimit / 100,
     },
     projects: (projects ?? []).map((project) => {
+      const identityShot = identityShots.get(project.id);
       const kind = isProjectKind(project.kind) ? project.kind : 'existing';
       const repoKind = isRepoKind(project.repo_kind) ? project.repo_kind : 'none';
       const rows = sites.get(project.id) ?? [];
@@ -1779,6 +1781,7 @@ portal.get('/portal/me', async (c) => {
         // Factory mode is a property of the project's product, never of the
         // viewer or the project owner; a reporter never sees it.
         factoryEnabled: Boolean(project.product_factory_enabled) && projectRole !== 'reporter',
+        identityShot: identityShot ? { url: identityShot.url, pageUrl: identityShot.pageUrl, createdAt: identityShot.createdAt } : null,
         product: project.product_id
           ? {
               id: project.product_id,
@@ -4496,6 +4499,7 @@ portal.get('/admin/projects', async (c) => {
     ).bind(...scope.bindings).all<{ project_id: string; copy_mail: number; id: string; email: string; name: string | null; invited_at: number | null; verified_at: number | null }>(),
   ]);
   const filed = new Map((counts.results ?? []).map((row) => [row.project_id, row.n]));
+  const identityShots = await latestShotsByProject(c.env, (projects.results ?? []).map((project) => project.id), siteUrl(c.env));
   const installationsById = new Map((installations.results ?? []).map((row) => [row.id, row]));
   const installationsByUser = new Map(
     (installations.results ?? []).filter((row) => row.user_id).map((row) => [row.user_id as string, row]),
@@ -4527,6 +4531,7 @@ portal.get('/admin/projects', async (c) => {
   // The same setup the client sees, so the admin view is not guessing at it.
   return reply(c, {
     projects: (projects.results ?? []).map((project) => {
+      const identityShot = identityShots.get(project.id);
       const kind = isProjectKind(project.kind) ? project.kind : 'existing';
       const repoKind = isRepoKind(project.repo_kind) ? project.repo_kind : 'none';
       const brief = parseBrief(project.brief);
@@ -4548,6 +4553,7 @@ portal.get('/admin/projects', async (c) => {
         protectedAreas: parseProtectedAreas(project.protected_areas),
         monthlyBudgetCents: project.monthly_budget_cents ?? null,
         monthlySpentCents: monthlySpend.get(project.id) ?? null,
+        identityShot: identityShot ? { url: identityShot.url, pageUrl: identityShot.pageUrl, createdAt: identityShot.createdAt } : null,
         slackChannelId: project.slack_channel_id ?? null,
         watchmen: parseWatchmenConfig(project.watchmen_config),
         digestEnabled: Boolean(project.digest_enabled),
