@@ -5,6 +5,8 @@ import { useAdmin, usePoll } from './store.js';
 import { EXECUTORS, PRIORITIES, ago, chargeOf, money, priorityName, span, usd } from './format.js';
 import { AskSuperagentButton } from './superagent-ask.jsx';
 import { clientsLabel, projectRows } from './projects-model.mjs';
+import { resolveVisual } from './visual-resolver.mjs';
+import { Visual } from './visuals.jsx';
 import { governingTenantChoices, moveCandidates, moveTargets, productForProject, productName, productRows, tenantLabel } from './products-model.mjs';
 import {
   Button,
@@ -1727,7 +1729,18 @@ export function ProjectsView() {
           ? { title: 'No projects match those filters.', hint: 'Clear the search or choose All.' }
           : { title: 'No projects yet.', hint: 'Create one, then invite its client from the project or the Clients page.' }}
         columns={[
-          { key: 'name', header: 'Project', render: (p) => <span title={p.slug}><strong>{p.name}</strong> <span className="ui-note">{p.slug}</span></span> },
+          {
+            key: 'name',
+            header: 'Project',
+            render: (p) => (
+              <span className="aw-projname" title={p.slug}>
+                <span className="aw-projpic">
+                  <Visual spec={resolveVisual({ surface: 'admin', place: 'row', need: 'identify', project: { ...p, parts: (p.sites ?? []).map((s) => s.name || s.slug).filter(Boolean) } })} alt={p.name} />
+                </span>
+                <span><strong>{p.name}</strong> <span className="ui-note">{p.slug}</span></span>
+              </span>
+            ),
+          },
           {
             key: 'clients',
             header: 'Clients',

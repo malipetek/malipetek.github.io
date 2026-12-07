@@ -1993,5 +1993,9 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
   .aw-keys > div { font-size: var(--aw-type-sm); }
 }
 @keyframes aw-sheet { from { transform: translateY(16px); opacity: 0; } }
+/* Project identity next to its name: what the client knows it by (visuals.jsx). */
+.aw-projname { display: inline-flex; align-items: center; gap: var(--ui-space-2, 8px); }
+.aw-projpic { flex: 0 0 auto; width: 48px; border-radius: 6px; overflow: hidden; background: var(--ui-bg-subtle, var(--aw-panel)); }
+.aw-projpic .v-visual { display: block; width: 100%; height: auto; }
 
 `;
