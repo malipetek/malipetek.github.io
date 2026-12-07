@@ -492,6 +492,7 @@ function DeskTabBody({ tab, desk }) {
         notify={desk.notify}
         onAddContact={desk.openContact}
         onImport={desk.openImport}
+        onQueueSelected={desk.openBulkQueue}
       />
     );
   }
@@ -741,6 +742,7 @@ export function MarketingView() {
     sendDisabledReason,
     openContact,
     openImport,
+    openBulkQueue,
   };
 
   return (
@@ -1667,7 +1669,7 @@ function ContactsFilterBar({ platform, searchRef, filters, filter, sourceOptions
 }
 
 /** The paging window and the bulk actions for the selected contacts. */
-function ContactsListBar({ paging, filters, filter, selectedBulk, setSelectedBulk, bulk }) {
+function ContactsListBar({ paging, filters, filter, selectedBulk, setSelectedBulk, bulk, onQueueSelected }) {
   return (
     <div className="aw-mk-bar">
       <span className="aw-muted">
@@ -1685,7 +1687,7 @@ function ContactsListBar({ paging, filters, filter, selectedBulk, setSelectedBul
       {selectedBulk.size ? (
         <>
           <span>{plural(selectedBulk.size, 'contact selected', 'contacts selected')}</span>
-          <Button size="sm" kind="primary" disabled={selectedBulk.size > 100} onClick={() => setModal({ kind: 'bulkqueue' })}>
+          <Button size="sm" kind="primary" disabled={selectedBulk.size > 100} onClick={onQueueSelected}>
             Queue selected
           </Button>
           <Button size="sm" onClick={() => bulk('pause')}>Pause</Button>
@@ -1924,6 +1926,7 @@ function ContactsTab({
   notify,
   onAddContact,
   onImport,
+  onQueueSelected,
 }) {
   const { platform } = useAdmin();
   const searchRef = useRef(null);
@@ -1975,6 +1978,7 @@ function ContactsTab({
         selectedBulk={selectedBulk}
         setSelectedBulk={setSelectedBulk}
         bulk={bulk}
+        onQueueSelected={onQueueSelected}
       />
 
       <ContactsTable
