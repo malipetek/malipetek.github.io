@@ -947,7 +947,7 @@ function envWithOpenAiCompatibleFallback(env: ProductionAutomationEnv): Env {
       ...env,
       REVIEW_API_KEY: env.OPENAI_API_KEY,
       REVIEW_API_BASE: env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1',
-      REVIEW_MODEL: env.OPENAI_MODEL ?? 'gpt-4o-mini',
+      REVIEW_MODEL: env.OPENAI_MODEL ?? 'gpt-6.1-terra',
     };
   }
   if (env.ANTHROPIC_API_KEY) {

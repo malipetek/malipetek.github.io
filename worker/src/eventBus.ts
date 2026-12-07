@@ -14,6 +14,7 @@
 
 import { now, randomToken, type Env } from './shared.ts';
 import { evaluateBudget, recordMeterEvent } from './meter.ts';
+import { REVIEWER_FOR_CLAUDE } from './factory.ts';
 
 interface SqlRow {
   [key: string]: unknown;
@@ -320,7 +321,7 @@ function defaultModelRoute(env: Env): ModelRoute | null {
   if (openrouter) {
     return {
       provider: 'openrouter',
-      model: env.REVIEW_CROSS_MODEL || 'openai/gpt-4o-mini',
+      model: env.REVIEW_CROSS_MODEL || REVIEWER_FOR_CLAUDE,
       base: openrouter.base,
       apiKey: openrouter.apiKey,
       pinned: false,
@@ -330,7 +331,7 @@ function defaultModelRoute(env: Env): ModelRoute | null {
   if (review) {
     return {
       provider: 'review',
-      model: env.REVIEW_MODEL || 'openai/gpt-4o-mini',
+      model: env.REVIEW_MODEL || REVIEWER_FOR_CLAUDE,
       base: review.base,
       apiKey: review.apiKey,
       pinned: false,

@@ -15,6 +15,8 @@ import type { RunReport } from './runs.ts';
 import {
   isCrossFamily,
   modelFamily,
+  REVIEWER_DEFAULT,
+  REVIEWER_FOR_CLAUDE,
   parseHouseRules,
   parseProtectedAreas,
   parseWorkPacket,
@@ -204,7 +206,7 @@ export function pickReviewerTarget(
     targets.push({
       base: (env.REVIEW_API_BASE || 'https://openrouter.ai/api/v1').replace(/\/+$/, ''),
       apiKey: env.REVIEW_API_KEY,
-      model: env.REVIEW_MODEL || 'anthropic/claude-sonnet-4.5',
+      model: env.REVIEW_MODEL || REVIEWER_DEFAULT,
     });
   }
   if (env.OPENROUTER_API_KEY) {
@@ -213,7 +215,7 @@ export function pickReviewerTarget(
       apiKey: env.OPENROUTER_API_KEY,
       model:
         env.REVIEW_CROSS_MODEL ||
-        (modelFamily(executorOrModel) === 'claude' ? 'openai/gpt-4o-mini' : 'anthropic/claude-sonnet-4.5'),
+        (modelFamily(executorOrModel) === 'claude' ? REVIEWER_FOR_CLAUDE : REVIEWER_DEFAULT),
     });
   }
   if (env.DEEPSEEK_API_KEY) {

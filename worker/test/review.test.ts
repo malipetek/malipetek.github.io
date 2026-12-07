@@ -228,17 +228,17 @@ test('reviewRun: DeepSeek executor routes to a cross-family reviewer on OpenRout
     report: report({ model: 'deepseek-v4-flash', executor: 'dsh-go' }),
     fetchImpl: fakeFetch(calls),
   });
-  assert.equal(calls[0].model, 'anthropic/claude-sonnet-4.5');
+  assert.equal(calls[0].model, 'anthropic/claude-sonnet-5.5');
   assert.ok(calls[0].url.startsWith('https://openrouter.ai/api/v1/'));
   assert.equal(calls[0].apiKey, 'ok');
   assert.equal(review?.verdict, 'pass');
   assert.equal(review?.independent, true);
-  assert.equal(review?.model, 'anthropic/claude-sonnet-4.5');
+  assert.equal(review?.model, 'anthropic/claude-sonnet-5.5');
   const row = sql.prepare('SELECT model, verdict FROM run_reviews WHERE run_id = ?').get(runId) as {
     model: string;
     verdict: string;
   };
-  assert.equal(row.model, 'anthropic/claude-sonnet-4.5');
+  assert.equal(row.model, 'anthropic/claude-sonnet-5.5');
   assert.equal(row.verdict, 'pass');
 });
 
