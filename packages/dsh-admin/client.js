@@ -155,6 +155,8 @@ ${vl(Object.entries(ps))}
   .ui-table :is(td, th)[data-fit] { width: auto; max-width: none; }
   .ui-table td + td { margin-top: var(--ui-sp-1); font-size: var(--ui-fs-sm); color: var(--ui-ink-2); }
   .ui-table td + td[data-label]::before { content: attr(data-label) ' \xB7 '; color: var(--ui-ink-3); }
+  /* A cell of row controls reads as actions on its own; a stacked "Actions \xB7" label only pushes the buttons onto the next line. */
+  .ui-table td + td:has(:is(.ui-btn, .aw-btn))::before { content: none; }
 }
 
 /* \u2014\u2014 Inspector: resizable right pane \u2014\u2014 */
