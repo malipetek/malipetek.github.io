@@ -10,6 +10,8 @@ test('a superagent session gets the role, the write rule and the scope rule', ()
   assert.equal(text, SUPERAGENT_GUIDANCE);
   assert.match(text, /PTech Admin superagent/);
   assert.match(text, /approval card/);
+  assert.match(text, /own the outcome/);
+  assert.match(text, /spends money/);
   assert.match(text, /"Scope:" line/);
 });
 

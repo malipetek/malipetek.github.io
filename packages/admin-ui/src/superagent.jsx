@@ -168,7 +168,7 @@ export function SuperagentView() {
         <div className="aw-sa__bar-title">
           <Icon name="spark" size={16} />
           <h1>Superagent</h1>
-          <span className="aw-muted">Every write waits for your yes.</span>
+          <span className="aw-muted">Works on its own. Asks only before paid work or access changes.</span>
         </div>
         {last && recent.length === 0 ? <Button size="sm" onClick={() => superagent.open(last)}>Continue last</Button> : null}
       </header>
@@ -338,7 +338,7 @@ export function SuperagentView() {
                 {scopes.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
               </select>
             </label>
-            <span className="aw-sa__mode" title="Conversations run under Workspace Write: every change shows an approval card first.">Asks before writes</span>
+            <span className="aw-sa__mode" title="Replies, statuses, routing and setup run on their own. Approving paid work, queueing tasks, and changing owners, client access, tokens or the vault show an approval card first.">Asks for money and access</span>
             <button
               type="submit"
               className="aw-sa__send"

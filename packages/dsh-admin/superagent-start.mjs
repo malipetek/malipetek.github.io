@@ -12,14 +12,23 @@
  * @param {string} options.brief - The first prompt, verbatim.
  * @param {string} [options.title] - Names the conversation, so the tab and the
  *   session list do not show the brief's first line.
- * @param {string} [options.preset] - Permission preset the conversation runs
- *   under. It has to ask before a write, or the admin gate's approval card is
- *   never shown and every write fails closed.
+ * @param {string|string[]} [options.preset] - Permission preset the
+ *   conversation runs under, or presets to try in order (the first one the
+ *   host knows wins). It has to ask, or the admin gate's approval card is
+ *   never shown and every gated write fails closed.
  * @param {string} [options.cwd] - Folder the conversation runs in, so the
  *   sidebar groups admin conversations instead of dropping them in Unsorted.
  * @param {(sessionId: string) => void} [options.remember] - Records the id for "continue".
  * @returns {Promise<string>} The conversation id.
  */
+/** True when `/permission` did not switch (unknown preset or a failed call). */
+function refused(result) {
+  if (result?.ok === false) return true;
+  const value = result?.value ?? result;
+  if (value?.kind === 'error') return true;
+  return /unknown preset/i.test(String(value?.text ?? ''));
+}
+
 export async function startSuperagent({ sessions, open, brief, title, preset, cwd, remember }) {
   if (typeof sessions?.create !== 'function') throw new Error('This host cannot start a conversation.');
   const sessionId = await sessions.create(cwd ? { cwd } : {});
@@ -30,7 +39,10 @@ export async function startSuperagent({ sessions, open, brief, title, preset, cw
     // The card only appears under a preset that asks. A host without the
     // command keeps its own preset and the gate stays closed on writes.
     if (preset && typeof session.command === 'function') {
-      await session.command(`/permission ${preset}`).catch(() => undefined);
+      for (const name of [preset].flat().filter(Boolean)) {
+        const result = await session.command(`/permission ${name}`).catch(() => ({ ok: false }));
+        if (!refused(result)) break;
+      }
     }
     const result = await session.prompt([{ type: 'text', text: String(brief) }], 'queue');
     if (result?.ok === false) throw new Error(result.error?.message ?? 'The conversation rejected the brief.');

@@ -117,3 +117,33 @@ test('without a folder the Host picks the default', async () => {
   await startSuperagent({ sessions, brief: 'x' });
   assert.deepEqual(calls[0], ['create', {}]);
 });
+
+test('tries presets in order and stops at the first the host accepts', async () => {
+  const calls = [];
+  const known = new Set(['workspace-write']);
+  const sessions = {
+    create: async () => 'session-2',
+    retain: () => ({
+      ready: Promise.resolve({}),
+      binding: {
+        session: {
+          prompt: async () => ({ ok: true }),
+          command: async (line) => {
+            calls.push(line);
+            const name = line.split(' ')[1];
+            return known.has(name)
+              ? { ok: true, value: { kind: 'success', text: `preset ${name}` } }
+              : { ok: true, value: { kind: 'error', text: `unknown preset "${name}"` } };
+          },
+        },
+      },
+      release: () => {},
+    }),
+  };
+  await startSuperagent({ sessions, brief: 'x', preset: ['full-access', 'workspace-write', 'read-only'] });
+  assert.deepEqual(calls, ['/permission full-access', '/permission workspace-write']);
+  calls.length = 0;
+  known.add('full-access');
+  await startSuperagent({ sessions, brief: 'x', preset: ['full-access', 'workspace-write'] });
+  assert.deepEqual(calls, ['/permission full-access']);
+});

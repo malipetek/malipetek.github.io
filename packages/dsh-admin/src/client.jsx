@@ -51,13 +51,14 @@ const SUPERAGENT_SESSION = 'pta.superagent.session';
 /** Every superagent conversation is titled with this prefix, so the panel can list its own. */
 const SUPERAGENT_TITLE = 'Superagent · ';
 /**
- * The permission preset a superagent conversation runs under. It has to ask
- * before a write: under the profile's `danger-full-access` default the Host
- * answers every approval with "rejected" and the admin write gate blocks the
- * agent entirely. A host without this preset keeps its own and the gate stays
- * closed on writes, which is the safe half of the same choice.
+ * The permission presets a superagent conversation tries, in order. The
+ * superagent owns its work, so `full-access` gives it the shell and files
+ * without prompts while still asking — the admin gate's card is how money and
+ * access writes reach the operator. Under the profile's `danger-full-access`
+ * default (approval never) the Host rejects every card and those writes fail
+ * closed, so a host without `full-access` falls back to `workspace-write`.
  */
-const SUPERAGENT_PRESET = 'workspace-write';
+const SUPERAGENT_PRESET = ['full-access', 'workspace-write'];
 const DICTIONARY = { title: 'Admin' };
 
 /**

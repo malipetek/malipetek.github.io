@@ -2211,9 +2211,10 @@ export function apply(ctx) {
   ctxLogger = ctx.logger ?? null;
   const handleAdmin = makeCommandHandler(ctx);
   /**
-   * The agent's admin tools reach the same endpoints the panel does, so every
-   * operator-facing write asks through the Harness approval card and fails
-   * closed when nobody answers. The panel's own writes never pass through here.
+   * The agent's admin tools reach the same endpoints the panel does. Writes
+   * that spend money or change access ask through the Harness approval card
+   * and fail closed when nobody answers; the rest run on the agent's own
+   * judgement (admin-approval.mjs). The panel's own writes never pass here.
    */
   // A superagent conversation's role and write rule ride the system prompt,
   // so its first chat bubble is the operator's question, not the brief.

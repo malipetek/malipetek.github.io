@@ -201,7 +201,7 @@ test('the composer is one card: scope, write mode and a send button that names i
   assert.match(card,/aria-label="Ask the superagent"/);
   assert.match(card,/aria-label="Superagent scope"/);
   assert.match(card,/Sugar Wolf Bakery/);
-  assert.match(card,/Asks before writes/);
+  assert.match(card,/Asks for money and access/);
   assert.match(card,/aria-label="Start conversation"[^>]*disabled/,'send waits for a question');
 });
 
