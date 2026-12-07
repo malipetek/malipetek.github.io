@@ -2105,10 +2105,10 @@ button.aw-world__drift-item:hover { text-decoration: underline; }
 }
 
 /* Stacked DataTable rows (container \u2264720px, e.g. beside an open Inspector): a fit column must not keep its 1% width,
-   and the cells after the title read as one wrapping line of facts. */
+   and the cells after the title read as one wrapping line of facts, centred on one line so row buttons line up with the facts. */
 @container (max-width: 720px) {
   :is(.aw-fleet, .aw-clients, .aw-client, .aw-factory) .ui-table td[data-fit] { width: auto; }
-  :is(.aw-fleet, .aw-clients, .aw-client, .aw-factory) .ui-table td + td { display: inline-block; max-width: 100%; margin: var(--ui-sp-1) var(--ui-sp-3) 0 0; vertical-align: top; }
+  :is(.aw-fleet, .aw-clients, .aw-client, .aw-factory) .ui-table td + td { display: inline-block; max-width: 100%; margin: var(--ui-sp-1) var(--ui-sp-3) 0 0; vertical-align: middle; }
   .aw-factory .ui-table td[data-label='Reset'] { display: block; margin: var(--ui-sp-2) 0 0; text-align: right; }
   .aw-factory .ui-table td[data-label='Reset']::before { content: none; }
 }
