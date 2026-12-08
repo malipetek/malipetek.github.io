@@ -122,19 +122,23 @@ test('factoryApi /factory/ops/apps is a super-admin cross-client app directory',
   const { sql, req } = await fixture();
   const nowSec = Math.floor(Date.now() / 1000);
   sql.exec(`
-    INSERT INTO products(id,slug,name,is_default,factory_enabled,owner_tenant_id,created_by,created_at,updated_at) VALUES
-      ('prod-a','prod-a',NULL,1,0,'ten_a','owner-a',100,100),
-      ('prod-b','prod-b',NULL,1,1,'ten_b','owner-b',100,100),
-      ('prod-d','prod-d',NULL,1,1,'ten_b','owner-b',100,100);
+    INSERT INTO products(id,slug,name,is_default,factory_enabled,owner_tenant_id,main_project_id,created_by,created_at,updated_at) VALUES
+      ('prod-a','prod-a',NULL,1,0,'ten_a','proj-a','owner-a',100,100),
+      ('prod-b','prod-b','Beta Product',0,1,'ten_b','proj-b','owner-b',100,100),
+      ('prod-d','prod-d','Alpha Helper',0,1,'ten_b',NULL,'owner-b',100,100);
     UPDATE projects SET product_id = 'prod-a' WHERE id = 'proj-a';
     UPDATE projects SET product_id = 'prod-b' WHERE id = 'proj-b';
     INSERT INTO projects(id,slug,name,owner_user_id,tenant_id,created_at) VALUES
       ('proj-c','proj-c','Project C','owner-b','ten_b',100);
     INSERT INTO projects(id,slug,name,owner_user_id,tenant_id,product_id,created_at) VALUES
-      ('proj-d','proj-d','Project D','owner-b',NULL,'prod-d',100);
+      ('proj-d','proj-d','Project D','owner-b',NULL,'prod-d',100),
+      ('proj-e','proj-e','Project E','owner-b',NULL,'prod-b',100);
+    UPDATE products SET main_project_id = 'proj-d' WHERE id = 'prod-d';
     INSERT INTO artifacts(id,tenant_id,project_id,slug,name,mode,app_kind,manifest_json,preview_release_id,production_release_id,chassis_version,status,created_at,updated_at) VALUES
       ('art-crm','ten_a','proj-a','crmapp','CRM row name','external_target',NULL,'{"name":"CRM","token":"secret-value"}',NULL,NULL,'none','active',100,200),
-      ('art-notes','ten_a','proj-a','notes','Notes row name','portal_app','web_ui','{}','rel-preview','rel-prod','v1','active',100,150);
+      ('art-notes','ten_a','proj-a','notes','Notes row name','portal_app','web_ui','{}','rel-preview','rel-prod','v1','active',100,150),
+      ('art-c','ten_b','proj-c','helper-c','Helper C','portal_app','web_ui','{}',NULL,NULL,'v1','active',100,140),
+      ('art-e','ten_b','proj-e','helper-e','Helper E','portal_app','web_ui','{}',NULL,'rel-e-prod','v1','active',100,130);
     INSERT INTO automations(id,tenant_id,project_id,slug,name,trigger_source,trigger_event_type,enabled,created_at,updated_at) VALUES
       ('auto-1','ten_a','proj-a','auto-1','Auto 1','schedule','digest.due',1,100,100),
       ('auto-2','ten_a','proj-a','auto-2','Auto 2','schedule','digest.due',0,100,100);
@@ -195,7 +199,7 @@ test('factoryApi /factory/ops/apps is a super-admin cross-client app directory',
   assert.equal(res.status, 200);
   const body = (await res.json()) as any;
   assert.equal(typeof body.checkedAt, 'number');
-  assert.deepEqual(body.totals, { clients: 2, projects: 3, apps: 2, live: 2, pendingApprovals: 5 });
+  assert.deepEqual(body.totals, { clients: 2, products: 4, projects: 5, apps: 4, live: 3, pendingApprovals: 5 });
 
   const tenantA = body.clients.find((client: any) => client.tenantId === 'ten_a');
   assert.equal(tenantA.name, 'Tenant A');
@@ -234,15 +238,63 @@ test('factoryApi /factory/ops/apps is a super-admin cross-client app directory',
   assert.equal(projectA.apps[1].releaseStage, 'production');
   assert.equal(projectA.apps[1].live, true);
 
+  assert.equal(tenantA.products.length, 1);
+  const productA = tenantA.products[0];
+  assert.equal(productA.productId, 'prod-a');
+  assert.equal(productA.name, 'Project A');
+  assert.equal(productA.isDefault, true);
+  assert.equal(productA.factoryEnabled, false);
+  assert.equal(productA.mainProjectId, 'proj-a');
+  assert.deepEqual(productA.projects.map((project: any) => project.projectId), ['proj-a']);
+  assert.equal(productA.projects[0].isMain, true);
+  assert.deepEqual(productA.totals, { apps: 2, live: 2, pendingApprovals: 5 });
+  assert.equal(productA.apps.length, 2);
+  assert.equal(productA.apps[0].projectId, 'proj-a');
+  assert.equal(productA.apps[0].projectName, 'Project A');
+  assert.equal(productA.apps[1].projectId, 'proj-a');
+
   const tenantB = body.clients.find((client: any) => client.tenantId === 'ten_b');
-  assert.deepEqual(tenantB.projects.map((project: any) => project.projectId), ['proj-b', 'proj-d']);
+  assert.deepEqual(tenantB.projects.map((project: any) => project.projectId), ['proj-b', 'proj-c', 'proj-d', 'proj-e']);
   assert.equal(tenantB.projects[0].factoryEnabled, true);
   assert.equal(tenantB.projects[0].runtime, null);
   assert.equal(tenantB.projects[0].everyapp, null);
   assert.deepEqual(tenantB.projects[0].apps, []);
-  assert.equal(tenantB.projects[1].factoryEnabled, true);
-  assert.deepEqual(tenantB.projects[1].apps, []);
-  assert.ok(!tenantB.projects.some((project: any) => project.projectId === 'proj-c'));
+  assert.equal(tenantB.projects[1].factoryEnabled, false);
+  assert.equal(tenantB.projects[1].apps.length, 1);
+  assert.equal(tenantB.projects[2].factoryEnabled, true);
+  assert.deepEqual(tenantB.projects[2].apps, []);
+  assert.equal(tenantB.projects[3].factoryEnabled, true);
+  assert.equal(tenantB.projects[3].apps.length, 1);
+
+  assert.deepEqual(tenantB.products.map((product: any) => product.productId), ['prod-d', 'prod-b', null]);
+  const [alphaHelper, betaProduct, syntheticProduct] = tenantB.products;
+  assert.equal(alphaHelper.name, 'Alpha Helper');
+  assert.equal(alphaHelper.isDefault, false);
+  assert.equal(alphaHelper.factoryEnabled, true);
+  assert.equal(alphaHelper.mainProjectId, 'proj-d');
+  assert.deepEqual(alphaHelper.projects.map((project: any) => project.projectId), ['proj-d']);
+  assert.equal(alphaHelper.projects[0].isMain, true);
+  assert.deepEqual(alphaHelper.totals, { apps: 0, live: 0, pendingApprovals: 0 });
+  assert.equal(betaProduct.name, 'Beta Product');
+  assert.equal(betaProduct.mainProjectId, 'proj-b');
+  assert.deepEqual(betaProduct.projects.map((project: any) => project.projectId), ['proj-b', 'proj-e']);
+  assert.deepEqual(betaProduct.projects.map((project: any) => project.isMain), [true, false]);
+  assert.deepEqual(betaProduct.totals, { apps: 1, live: 1, pendingApprovals: 0 });
+  assert.equal(betaProduct.apps.length, 1);
+  assert.equal(betaProduct.apps[0].id, 'art-e');
+  assert.equal(betaProduct.apps[0].projectId, 'proj-e');
+  assert.equal(betaProduct.apps[0].projectName, 'Project E');
+  assert.equal(syntheticProduct.productId, null);
+  assert.equal(syntheticProduct.name, 'Project C');
+  assert.equal(syntheticProduct.isDefault, true);
+  assert.equal(syntheticProduct.factoryEnabled, false);
+  assert.equal(syntheticProduct.mainProjectId, 'proj-c');
+  assert.deepEqual(syntheticProduct.projects.map((project: any) => project.projectId), ['proj-c']);
+  assert.equal(syntheticProduct.projects[0].isMain, true);
+  assert.deepEqual(syntheticProduct.totals, { apps: 1, live: 0, pendingApprovals: 0 });
+  assert.equal(syntheticProduct.apps[0].id, 'art-c');
+  assert.equal(syntheticProduct.apps[0].projectId, 'proj-c');
+  assert.equal(syntheticProduct.apps[0].projectName, 'Project C');
 
   const serialized = JSON.stringify(body);
   assert.ok(!serialized.includes('secret-value'));
@@ -712,7 +764,7 @@ test('factory_apps is an admin-only owner tool over the same cross-client direct
 
   const view = (await callClientTool(env, undefined as any, 'tok-admin', 'factory_apps', {})) as any;
   assert.equal(typeof view.checkedAt, 'number');
-  assert.deepEqual(view.totals, { clients: 0, projects: 0, apps: 0, live: 0, pendingApprovals: 0 });
+  assert.deepEqual(view.totals, { clients: 0, products: 0, projects: 0, apps: 0, live: 0, pendingApprovals: 0 });
   assert.deepEqual(view.clients, []);
 
   await assert.rejects(() => callClientTool(env, undefined as any, 'tok-a', 'factory_apps', {}), /forbidden/);
