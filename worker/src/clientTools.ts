@@ -636,10 +636,22 @@ export const OWNER_TOOLS: ClientTool[] = [
   {
     name: 'owner_products',
     title: 'Products',
-    description: 'Named products: name, factory mode, governing tenant and project ids. Invisible default products are included only when include_default is true.',
+    description: 'Named products: display name, factory mode, governing tenant, main project, the projects and helper apps inside them, live app counts and approvals waiting. Invisible default products are included only when include_default is true.',
     inputSchema: {
       type: 'object',
       properties: { include_default: { type: 'boolean', description: 'True includes invisible default products.' } },
+      additionalProperties: false,
+    },
+    readOnly: true,
+  },
+  {
+    name: 'owner_product',
+    title: 'Read a product',
+    description: 'One product in full: its main project, every project inside it, its helper apps, live release state and approvals waiting.',
+    inputSchema: {
+      type: 'object',
+      properties: { product_id: { type: 'string', description: 'Product id from owner_products.' } },
+      required: ['product_id'],
       additionalProperties: false,
     },
     readOnly: true,
@@ -664,6 +676,18 @@ export const OWNER_TOOLS: ClientTool[] = [
       type: 'object',
       properties: { product_id: { type: 'string' }, name: { type: 'string' }, factory_enabled: { type: 'boolean' } },
       required: ['product_id'],
+      additionalProperties: false,
+    },
+    readOnly: false,
+  },
+  {
+    name: 'product_set_main_project',
+    title: 'Set a product’s main project',
+    description: 'Choose which project inside a product is the main one — the website, mobile app or research topic the other projects help. The project must already belong to the product.',
+    inputSchema: {
+      type: 'object',
+      properties: { product_id: { type: 'string' }, project_id: { type: 'string' } },
+      required: ['product_id', 'project_id'],
       additionalProperties: false,
     },
     readOnly: false,
@@ -1045,6 +1069,11 @@ export async function callClientTool(env: Env, ctx: Ctx, token: string | null, n
       return portalCall(env, ctx, token, 'GET', '/admin/runs');
     case 'owner_products':
       return portalCall(env, ctx, token, 'GET', args.include_default === true ? '/admin/products?includeDefault=1' : '/admin/products');
+    case 'owner_product': {
+      const product = typeof args.product_id === 'string' ? args.product_id.trim() : '';
+      if (!product) throw new Error('bad_request: pass the product id from owner_products.');
+      return portalCall(env, ctx, token, 'GET', `/admin/products/${encodeURIComponent(product)}`);
+    }
     case 'owner_product_create':
       return portalCall(env, ctx, token, 'POST', '/admin/products', { name: args.name, ...(args.owner_tenant_id !== undefined ? { ownerTenantId: args.owner_tenant_id } : {}) });
     case 'owner_product_update': {
@@ -1054,6 +1083,12 @@ export async function callClientTool(env: Env, ctx: Ctx, token: string | null, n
       if (args.name !== undefined) body.name = args.name;
       if (args.factory_enabled !== undefined) body.factoryEnabled = args.factory_enabled;
       return portalCall(env, ctx, token, 'PATCH', `/admin/products/${encodeURIComponent(product)}`, body);
+    }
+    case 'product_set_main_project': {
+      const product = typeof args.product_id === 'string' ? args.product_id.trim() : '';
+      const project = typeof args.project_id === 'string' ? args.project_id.trim() : '';
+      if (!product || !project) throw new Error('bad_request: pass the product id from owner_products and one of its project ids.');
+      return portalCall(env, ctx, token, 'PATCH', `/admin/products/${encodeURIComponent(product)}`, { mainProjectId: project });
     }
     case 'owner_product_move_project': {
       const product = typeof args.product_id === 'string' ? args.product_id.trim() : '';

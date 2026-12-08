@@ -825,6 +825,9 @@ function fixture() {
       ('ten-owner', 'ten-owner', 'Owner Tenant', '${OWNER}', 1, 1);
     INSERT INTO projects (id, slug, name, kind, solutions, owner_user_id, tenant_id, created_by, created_at) VALUES
       ('${PROJECT}', 'leziz-app', 'Leziz App', 'existing', '["web"]', '${OWNER}', 'ten-owner', '${OWNER}', 100);
+    INSERT INTO products (id, slug, name, is_default, factory_enabled, main_project_id, created_at, updated_at) VALUES
+      ('prod-leziz', 'leziz-product', NULL, 0, 1, '${PROJECT}', 1, 1);
+    UPDATE projects SET product_id = 'prod-leziz' WHERE id = '${PROJECT}';
     INSERT INTO user_projects (user_id, project_id, project_role) VALUES
       ('${OWNER}', '${PROJECT}', 'approver'),
       ('${APPROVER}', '${PROJECT}', 'approver'),
@@ -1066,6 +1069,9 @@ test('/app/projects/:id carries nextStep and (only there) the onboarding snapsho
   assert.equal(listed.counts.requests >= 2, true);
   assert.equal(listed.projectRole, 'owner');
   assert.equal(listed.tenantId, null);
+  assert.equal(listed.productId, null);
+  assert.equal(listed.productName, null);
+  assert.equal(listed.isMainProject, null);
 
   const detail = await get(env, `/app/projects/${PROJECT}`, auth);
   assert.equal(detail.status, 200);
@@ -1076,12 +1082,21 @@ test('/app/projects/:id carries nextStep and (only there) the onboarding snapsho
   assert.ok(Array.isArray(project.onboarding.steps));
   assert.ok(project.onboarding.links.project.includes(PROJECT));
   assert.equal(project.tenantId, null);
+  assert.equal(project.productId, null);
+  assert.equal(project.productName, null);
+  assert.equal(project.isMainProject, null);
 
   const adminAuth = await bearerFor(sql, ADMIN);
   const adminList = await get(env, '/app/projects', adminAuth);
   assert.equal(adminList.body.projects[0].tenantId, 'ten-owner');
+  assert.equal(adminList.body.projects[0].productId, 'prod-leziz');
+  assert.equal(adminList.body.projects[0].productName, 'Leziz App');
+  assert.equal(adminList.body.projects[0].isMainProject, true);
   const adminDetail = await get(env, `/app/projects/${PROJECT}`, adminAuth);
   assert.equal(adminDetail.body.project.tenantId, 'ten-owner');
+  assert.equal(adminDetail.body.project.productId, 'prod-leziz');
+  assert.equal(adminDetail.body.project.productName, 'Leziz App');
+  assert.equal(adminDetail.body.project.isMainProject, true);
 
   // A stranger cannot open the project at all.
   assert.equal((await get(env, `/app/projects/${PROJECT}`, await bearerFor(sql, STRANGER))).status, 404);

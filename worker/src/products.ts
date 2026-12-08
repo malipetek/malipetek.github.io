@@ -36,23 +36,108 @@ type ProductRow = {
   is_default: number;
   factory_enabled: number;
   owner_tenant_id: string | null;
+  main_project_id: string | null;
   created_by: string | null;
   created_at: number;
   updated_at: number;
 };
 
+type ProductProjectRow = {
+  id: string;
+  name: string;
+  slug: string;
+  owner_user_id: string | null;
+  product_id: string;
+};
+
+type ArtifactCountRow = {
+  product_id: string;
+  app_count: number | null;
+  live_count: number | null;
+};
+
+type PendingCountRow = {
+  product_id: string;
+  pending_count: number | null;
+};
+
+const inList = (rows: ProductRow[]) => rows.map(() => '?').join(',');
+
 /** The API shape: a product plus the projects it groups. */
+async function productViews(env: Env, rows: ProductRow[]) {
+  if (!rows.length) return [];
+  const ids = rows.map((row) => row.id);
+  const marks = inList(rows);
+  const [projects, artifactCounts, pendingCounts] = await Promise.all([
+    env.DB.prepare(
+      `SELECT id, name, slug, owner_user_id, product_id
+         FROM projects
+        WHERE product_id IN (${marks})
+        ORDER BY slug ASC`,
+    )
+      .bind(...ids)
+      .all<ProductProjectRow>(),
+    env.DB.prepare(
+      `SELECT p.product_id,
+              COUNT(CASE WHEN a.status != 'archived' THEN 1 END) AS app_count,
+              COUNT(CASE WHEN a.production_release_id IS NOT NULL THEN 1 END) AS live_count
+         FROM projects p
+         JOIN artifacts a ON a.project_id = p.id
+        WHERE p.product_id IN (${marks})
+        GROUP BY p.product_id`,
+    )
+      .bind(...ids)
+      .all<ArtifactCountRow>(),
+    env.DB.prepare(
+      `SELECT p.product_id, COUNT(q.id) AS pending_count
+         FROM projects p
+         JOIN queued_writes q ON q.project_id = p.id AND q.status = 'pending'
+        WHERE p.product_id IN (${marks})
+        GROUP BY p.product_id`,
+    )
+      .bind(...ids)
+      .all<PendingCountRow>(),
+  ]);
+
+  const projectsByProduct = new Map<string, ProductProjectRow[]>();
+  for (const project of projects.results ?? []) {
+    const list = projectsByProduct.get(project.product_id) ?? [];
+    list.push(project);
+    projectsByProduct.set(project.product_id, list);
+  }
+  const artifactsByProduct = new Map((artifactCounts.results ?? []).map((row) => [row.product_id, row]));
+  const pendingByProduct = new Map((pendingCounts.results ?? []).map((row) => [row.product_id, Number(row.pending_count ?? 0)]));
+
+  return rows.map((row) => {
+    const productProjects = projectsByProduct.get(row.id) ?? [];
+    const main = productProjects.find((project) => project.id === row.main_project_id) ?? null;
+    const counts = artifactsByProduct.get(row.id);
+    return {
+      id: row.id,
+      slug: row.slug,
+      name: row.name,
+      displayName: row.name ?? main?.name ?? row.slug,
+      isDefault: Boolean(row.is_default),
+      factoryEnabled: Boolean(row.factory_enabled),
+      ownerTenantId: row.owner_tenant_id ?? null,
+      mainProjectId: row.main_project_id ?? null,
+      projectIds: productProjects.map((project) => project.id),
+      projects: productProjects.map((project) => ({
+        id: project.id,
+        name: project.name,
+        slug: project.slug,
+        isMain: project.id === row.main_project_id,
+        ownerUserId: project.owner_user_id ?? null,
+      })),
+      appCount: Number(counts?.app_count ?? 0),
+      liveCount: Number(counts?.live_count ?? 0),
+      pendingApprovals: pendingByProduct.get(row.id) ?? 0,
+    };
+  });
+}
+
 async function productView(env: Env, row: ProductRow) {
-  const projects = await env.DB.prepare('SELECT id FROM projects WHERE product_id = ? ORDER BY slug').bind(row.id).all<{ id: string }>();
-  return {
-    id: row.id,
-    slug: row.slug,
-    name: row.name,
-    isDefault: Boolean(row.is_default),
-    factoryEnabled: Boolean(row.factory_enabled),
-    ownerTenantId: row.owner_tenant_id ?? null,
-    projectIds: (projects.results ?? []).map((project) => project.id),
-  };
+  return (await productViews(env, [row]))[0];
 }
 
 /** A slug no product holds yet: the plain one, then `-2`, `-3`, … then a random tail. */
@@ -102,15 +187,18 @@ export async function productStatements(
   },
 ): Promise<D1PreparedStatement[]> {
   if (productId) {
-    return [env.DB.prepare('UPDATE projects SET product_id = ? WHERE id = ?').bind(productId, projectId)];
+    return [
+      env.DB.prepare('UPDATE projects SET product_id = ? WHERE id = ?').bind(productId, projectId),
+      env.DB.prepare('UPDATE products SET main_project_id = COALESCE(main_project_id, ?) WHERE id = ?').bind(projectId, productId),
+    ];
   }
   const id = `prod_${projectId}`;
   const slug = await uniqueProductSlug(env, projectSlug);
   return [
     env.DB.prepare(
-      `INSERT INTO products (id, slug, name, is_default, factory_enabled, owner_tenant_id, created_by, created_at, updated_at)
-       VALUES (?, ?, NULL, 1, 0, ?, ?, ?, ?)`,
-    ).bind(id, slug, ownerTenantId ?? null, ownerUserId, t, t),
+      `INSERT INTO products (id, slug, name, is_default, factory_enabled, owner_tenant_id, main_project_id, created_by, created_at, updated_at)
+       VALUES (?, ?, NULL, 1, 0, ?, ?, ?, ?, ?)`,
+    ).bind(id, slug, ownerTenantId ?? null, projectId, ownerUserId, t, t),
     env.DB.prepare('UPDATE projects SET product_id = ? WHERE id = ?').bind(id, projectId),
   ];
 }
@@ -153,8 +241,61 @@ products.get('/admin/products', async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT * FROM products ${includeDefault ? '' : 'WHERE is_default = 0'} ORDER BY is_default, COALESCE(name, slug)`,
   ).all<ProductRow>();
-  const views = await Promise.all((results ?? []).map((row) => productView(c.env, row)));
-  return reply(c, { products: views });
+  return reply(c, { products: await productViews(c.env, results ?? []) });
+});
+
+/** One product with the helper apps its projects carry. */
+products.get('/admin/products/:id', async (c) => {
+  if (!isAdmin(c)) return reply(c, { error: 'forbidden' }, 403);
+  const env = c.env;
+  const id = c.req.param('id');
+  const row = await env.DB.prepare('SELECT * FROM products WHERE id = ?').bind(id).first<ProductRow>();
+  if (!row) return reply(c, { error: 'not_found' }, 404);
+  const artifacts = await env.DB.prepare(
+    `SELECT a.id, a.slug, a.mode, a.app_kind, a.status, a.preview_release_id, a.production_release_id,
+            a.updated_at, a.manifest_json, p.id AS project_id, p.name AS project_name
+       FROM artifacts a
+       JOIN projects p ON p.id = a.project_id
+      WHERE p.product_id = ?
+      ORDER BY a.updated_at DESC, a.id ASC`,
+  )
+    .bind(id)
+    .all<{
+      id: string;
+      slug: string;
+      mode: string;
+      app_kind: string | null;
+      status: string;
+      preview_release_id: string | null;
+      production_release_id: string | null;
+      updated_at: number;
+      manifest_json: string;
+      project_id: string;
+      project_name: string;
+    }>();
+  const apps = (artifacts.results ?? []).map((artifact) => {
+    let manifestName: string | null = null;
+    try {
+      const manifest = JSON.parse(artifact.manifest_json || '{}') as { name?: unknown };
+      if (typeof manifest.name === 'string' && manifest.name.trim()) manifestName = manifest.name.trim();
+    } catch {
+      manifestName = null;
+    }
+    return {
+      id: artifact.id,
+      slug: artifact.slug,
+      name: manifestName ?? artifact.slug,
+      mode: artifact.mode,
+      appKind: artifact.app_kind ?? null,
+      status: artifact.status,
+      previewReleaseId: artifact.preview_release_id ?? null,
+      productionReleaseId: artifact.production_release_id ?? null,
+      updatedAt: artifact.updated_at,
+      projectId: artifact.project_id,
+      projectName: artifact.project_name,
+    };
+  });
+  return reply(c, { product: { ...(await productView(env, row)), apps } });
 });
 
 /** A named product. `is_default` stays off: it is meant to be seen. */
@@ -204,7 +345,7 @@ products.patch('/admin/products/:id', async (c) => {
   const product = await env.DB.prepare('SELECT * FROM products WHERE id = ?').bind(id).first<ProductRow>();
   if (!product) return reply(c, { error: 'not_found' }, 404);
 
-  const body = await readJson<{ name?: unknown; factoryEnabled?: unknown }>(c);
+  const body = await readJson<{ name?: unknown; factoryEnabled?: unknown; mainProjectId?: unknown }>(c);
   const sets: string[] = [];
   const values: unknown[] = [];
   if (body?.name !== undefined) {
@@ -224,6 +365,17 @@ products.patch('/admin/products/:id', async (c) => {
     }
     sets.push('factory_enabled = ?');
     values.push(body.factoryEnabled ? 1 : 0);
+  }
+  if (body?.mainProjectId !== undefined) {
+    if (!admin) return reply(c, { error: 'forbidden' }, 403);
+    const mainProjectId = typeof body.mainProjectId === 'string' ? body.mainProjectId.trim() : '';
+    if (!mainProjectId) return reply(c, { error: 'project_not_in_product' }, 400);
+    const inProduct = await env.DB.prepare('SELECT 1 AS found FROM projects WHERE id = ? AND product_id = ?')
+      .bind(mainProjectId, id)
+      .first<{ found: number }>();
+    if (!inProduct) return reply(c, { error: 'project_not_in_product' }, 400);
+    sets.push('main_project_id = ?');
+    values.push(mainProjectId);
   }
   if (!sets.length) return reply(c, { error: 'nothing_to_change' }, 400);
   sets.push('updated_at = ?');
@@ -251,16 +403,26 @@ products.post('/admin/products/:id/projects', async (c) => {
   if (!project) return reply(c, { error: 'project_not_found' }, 404);
 
   const oldProductId = project.product_id;
+  const t = now();
   if (oldProductId === productId) {
+    await env.DB.prepare('UPDATE products SET main_project_id = COALESCE(main_project_id, ?), updated_at = ? WHERE id = ?')
+      .bind(projectId, t, productId)
+      .run();
     const row = await env.DB.prepare('SELECT * FROM products WHERE id = ?').bind(productId).first<ProductRow>();
     return reply(c, { ok: true, deletedProductId: null, product: await productView(env, row!) });
   }
-  const t = now();
   const results = await env.DB.batch([
     env.DB.prepare('UPDATE projects SET product_id = ? WHERE id = ?').bind(productId, projectId),
-    env.DB.prepare('UPDATE products SET updated_at = ? WHERE id = ?').bind(t, productId),
+    env.DB.prepare('UPDATE products SET updated_at = ?, main_project_id = COALESCE(main_project_id, ?) WHERE id = ?').bind(t, projectId, productId),
     ...(oldProductId
       ? [
+          env.DB.prepare(
+            `UPDATE products
+                SET main_project_id = (
+                  SELECT p.id FROM projects p WHERE p.product_id = ? ORDER BY p.created_at ASC, p.id ASC LIMIT 1
+                )
+              WHERE id = ? AND main_project_id = ?`,
+          ).bind(oldProductId, oldProductId, projectId),
           env.DB.prepare(
             `DELETE FROM products WHERE id = ? AND is_default = 1 AND NOT EXISTS (SELECT 1 FROM projects WHERE product_id = ?)`,
           ).bind(oldProductId, oldProductId),

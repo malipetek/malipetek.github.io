@@ -605,9 +605,12 @@ export interface ProjectRow {
   last_digest_week?: string | null;
   project_role?: string | null;
   product_id?: string | null;
+  product_slug?: string | null;
   product_name?: string | null;
   product_is_default?: number | null;
   product_factory_enabled?: number | null;
+  product_main_project_id?: string | null;
+  product_main_project_name?: string | null;
 }
 
 export interface ProjectCounts {
@@ -699,6 +702,9 @@ export interface ProjectView {
   ownerName: string | null;
   ownerEmail: string | null;
   tenantId: string | null;
+  productId: string | null;
+  productName: string | null;
+  isMainProject: boolean | null;
   factoryEnabled: boolean;
   product: { id: string; name: string | null; isDefault: boolean; factoryEnabled: boolean } | null;
   houseRules: string[];
@@ -742,6 +748,7 @@ export function toProjectView(row: ProjectRow, extras: ProjectViewExtras): Proje
   );
   const target = readDeployTarget(row.deploy_target);
   const watchmen = parseWatchmenConfig(row.watchmen_config ?? null);
+  const productDisplayName = row.product_id ? (row.product_name ?? row.product_main_project_name ?? row.product_slug ?? null) : null;
   const view: ProjectView = {
     id: row.id,
     slug: row.slug,
@@ -770,6 +777,9 @@ export function toProjectView(row: ProjectRow, extras: ProjectViewExtras): Proje
     ownerName: row.owner_name ?? null,
     ownerEmail: extras.clientSafe ? null : (row.owner_email ?? null),
     tenantId: extras.clientSafe ? null : (row.tenant_id ?? null),
+    productId: extras.clientSafe ? null : (row.product_id ?? null),
+    productName: extras.clientSafe ? null : productDisplayName,
+    isMainProject: extras.clientSafe ? null : Boolean(row.product_main_project_id && row.product_main_project_id === row.id),
     // Factory mode is a property of the project's product, never of the viewer.
     factoryEnabled: Boolean(row.product_factory_enabled) && !reporter,
     product: row.product_id
@@ -1406,8 +1416,9 @@ const PROJECT_COLUMNS = `p.id, p.slug, p.name, p.kind, p.brief, p.repo, p.repo_k
   p.house_rules, p.protected_areas, p.monthly_budget_cents, p.owner_user_id, p.tenant_id, p.slack_channel_id,
   p.watchmen_config, p.digest_enabled, p.last_digest_week, p.product_id,
   uo.name AS owner_name, uo.email AS owner_email,
-  up.project_role, pr.name AS product_name, pr.is_default AS product_is_default,
-  pr.factory_enabled AS product_factory_enabled`;
+  up.project_role, pr.slug AS product_slug, pr.name AS product_name, pr.is_default AS product_is_default,
+  pr.factory_enabled AS product_factory_enabled, pr.main_project_id AS product_main_project_id,
+  mp.name AS product_main_project_name`;
 
 async function loadProjects(env: Env, caller: AppCaller): Promise<ProjectRow[]> {
   const scope = projectsScope(caller);
@@ -1416,6 +1427,7 @@ async function loadProjects(env: Env, caller: AppCaller): Promise<ProjectRow[]> 
        FROM projects p
        LEFT JOIN users uo ON uo.id = p.owner_user_id
        LEFT JOIN products pr ON pr.id = p.product_id
+       LEFT JOIN projects mp ON mp.id = pr.main_project_id
        LEFT JOIN user_projects up ON up.project_id = p.id AND up.user_id = ?
       WHERE ${scope.sql}
       ORDER BY p.name`,
@@ -1432,6 +1444,7 @@ async function projectRow(env: Env, caller: AppCaller, projectId: string): Promi
        FROM projects p
        LEFT JOIN users uo ON uo.id = p.owner_user_id
        LEFT JOIN products pr ON pr.id = p.product_id
+       LEFT JOIN projects mp ON mp.id = pr.main_project_id
        LEFT JOIN user_projects up ON up.project_id = p.id AND up.user_id = ?
       WHERE p.id = ? AND ${scope.sql}`,
   )

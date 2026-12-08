@@ -1103,12 +1103,12 @@ test('first preview: the client is not charged for it, and the run cost is still
 test('mcp: the admin connector can read the portfolio, its work and the clients', () => {
   const admin = toolsFor('portal', { kind: 'admin' } as never) as { name: string; annotations?: { readOnlyHint?: boolean } }[];
   const names = new Set(admin.map((tool) => tool.name));
-  for (const name of ['owner_projects', 'owner_project_work', 'owner_clients', 'owner_queue', 'owner_runs', 'owner_products', 'owner_product_create', 'owner_product_update', 'owner_product_move_project', 'owner_product_delete', 'factory_apps']) {
+  for (const name of ['owner_projects', 'owner_project_work', 'owner_clients', 'owner_queue', 'owner_runs', 'owner_products', 'owner_product', 'owner_product_create', 'owner_product_update', 'product_set_main_project', 'owner_product_move_project', 'owner_product_delete', 'factory_apps']) {
     assert.ok(names.has(name), `${name} is advertised to the admin`);
   }
   assert.equal(admin.find((tool) => tool.name === 'factory_apps')?.annotations?.readOnlyHint, true);
   for (const tool of admin.filter((row) => row.name.startsWith('owner_'))) {
-    const read = ['owner_projects', 'owner_project_work', 'owner_clients', 'owner_queue', 'owner_runs', 'owner_requests', 'owner_request', 'owner_products'];
+    const read = ['owner_projects', 'owner_project_work', 'owner_clients', 'owner_queue', 'owner_runs', 'owner_requests', 'owner_request', 'owner_products', 'owner_product'];
     assert.equal(tool.annotations?.readOnlyHint, read.includes(tool.name), `${tool.name} is annotated as the read it is`);
   }
   // A client never sees Ali's tools.

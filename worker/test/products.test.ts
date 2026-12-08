@@ -96,6 +96,26 @@ test('the backfill copies the project tenant and turns factory on only for an ad
   assert.equal(sql.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'product_members'").get(), undefined);
 });
 
+test('migration 0063 backfills each product main project by oldest created_at, then id', () => {
+  const sql = new DatabaseSync(':memory:');
+  applyMigrations(sql, '0063');
+  sql.exec(`INSERT INTO products(id,slug,name,is_default,factory_enabled,created_at,updated_at) VALUES
+    ('prod1','prod1',NULL,0,0,1,1),
+    ('prod2','prod2',NULL,0,0,1,1);
+    INSERT INTO projects(id,slug,name,kind,created_at,product_id) VALUES
+    ('pnew','pnew','New','existing',10,'prod1'),
+    ('pold','pold','Old','existing',2,'prod1'),
+    ('pz','pz','Z','existing',5,'prod2'),
+    ('pa','pa','A','existing',5,'prod2');`);
+  sql.exec(readFileSync(new URL('../migrations/0063_product_main_project.sql', import.meta.url), 'utf8'));
+
+  const rows = sql.prepare('SELECT id, main_project_id FROM products ORDER BY id').all() as any[];
+  assert.deepEqual(rows.map((row) => [row.id, row.main_project_id]), [
+    ['prod1', 'pold'],
+    ['prod2', 'pa'],
+  ]);
+});
+
 test('GET /portal/me: factory mode is the product\'s, not the viewer\'s', async () => {
   const f = await fixture();
   f.project('p1', 'owner');
@@ -139,6 +159,7 @@ test('project creation files a default product with factory off, the project ten
   assert.equal(product.name, null, 'a default product stays invisible: no name');
   assert.equal(product.factory_enabled, 0, 'new default products always start with factory off');
   assert.equal(product.owner_tenant_id, 'ten_owner');
+  assert.equal(product.main_project_id, projectRow.id);
   assert.equal(product.slug, 'client-site');
 
   // An advanced client's new default product still starts with factory mode
@@ -207,6 +228,13 @@ test('moving a project: a default target is 409, and an emptied default is delet
   assert.equal(move2.status, 200);
   assert.equal(((await move2.json()) as any).deletedProductId, null);
   assert.equal(f.sql.prepare('SELECT COUNT(*) AS n FROM products WHERE id = ?').get(suite.id)!.n, 1);
+
+  const res3 = await admin('POST', '/admin/projects', { name: 'Third', slug: 'third', ownerUserId: 'owner', productId: suite.id });
+  const third = (await res3.json()) as any;
+  const moveMain = await admin('POST', `/admin/products/${other.id}/projects`, { projectId: alone.id });
+  assert.equal(moveMain.status, 200);
+  assert.equal(f.sql.prepare('SELECT main_project_id FROM products WHERE id = ?').get(suite.id)!.main_project_id, third.id);
+  assert.equal(f.sql.prepare('SELECT main_project_id FROM products WHERE id = ?').get(other.id)!.main_project_id, second.id);
 });
 
 test('factory mode switches for an admin and the advanced owner of a default product, never for named-product owners', async () => {
@@ -248,6 +276,104 @@ test('factory mode switches for an admin and the advanced owner of a default pro
   assert.equal((await admin('PATCH', `/admin/products/${productId}`, { factoryEnabled: false })).status, 200);
 });
 
+test('product list and detail expose the main project, project roster, app counts and helper apps', async () => {
+  const f = await fixture();
+  const admin = await f.request('admin');
+  const suite = (await (await admin('POST', '/admin/products', { name: 'Suite' })).json()) as any;
+  const mainRes = await admin('POST', '/admin/projects', { name: 'Main Website', slug: 'main-website', ownerUserId: 'owner', productId: suite.id });
+  assert.equal(mainRes.status, 201, JSON.stringify(await mainRes.json()));
+  const helperRes = await admin('POST', '/admin/projects', { name: 'SEO Tracker Project', slug: 'seo-tracker-project', ownerUserId: 'owner', productId: suite.id });
+  assert.equal(helperRes.status, 201, JSON.stringify(await helperRes.json()));
+  const mainProjectId = f.sql.prepare("SELECT id FROM projects WHERE slug = 'main-website'").get()!.id as string;
+  const helperProjectId = f.sql.prepare("SELECT id FROM projects WHERE slug = 'seo-tracker-project'").get()!.id as string;
+
+  f.sql.exec(`INSERT OR IGNORE INTO tenants(id,slug,name,owner_user_id,created_at,updated_at) VALUES ('ten_owner','ten-owner','Owner','owner',1,1);
+    INSERT INTO connectors(id,tenant_id,slug,name,auth_kind,created_at,updated_at) VALUES
+      ('conn','ten_owner','conn','Connector','none',1,1);
+    INSERT INTO connector_bindings(id,tenant_id,project_id,connector_id,label,created_at,updated_at) VALUES
+      ('binding','ten_owner','${mainProjectId}','conn','Binding',1,1);
+    INSERT INTO artifacts(id,tenant_id,project_id,slug,name,mode,app_kind,manifest_json,preview_release_id,production_release_id,status,created_at,updated_at) VALUES
+      ('art-live','ten_owner','${mainProjectId}','seo-tracker','Artifact row','portal_app','web_ui','{"name":"SEO Tracker","token":"secret-value"}','rel-preview','rel-prod','active',1,10),
+      ('art-archived','ten_owner','${helperProjectId}','old-dashboard','Old dashboard','portal_app',NULL,'{}',NULL,NULL,'archived',1,20);
+    INSERT INTO queued_writes(id,tenant_id,project_id,binding_id,operation,resource,payload_json,mode,principal_type,principal_id,status,created_at) VALUES
+      ('qw-pending','ten_owner','${helperProjectId}','binding','update','thing','{}','deferred_outbox','user','owner','pending',1),
+      ('qw-approved','ten_owner','${helperProjectId}','binding','update','thing','{}','deferred_outbox','user','owner','approved',1);`);
+
+  const list = await admin('GET', '/admin/products');
+  assert.equal(list.status, 200);
+  const row = ((await list.json()) as any).products.find((product: any) => product.id === suite.id);
+  assert.ok(row);
+  assert.equal(row.displayName, 'Suite');
+  assert.equal(row.mainProjectId, mainProjectId, 'the first project filed under a product becomes its main project');
+  assert.deepEqual(row.projectIds.sort(), [mainProjectId, helperProjectId].sort());
+  const projectsById = new Map(row.projects.map((project: any) => [project.id, project]));
+  assert.deepEqual(projectsById.get(mainProjectId), {
+    id: mainProjectId,
+    name: 'Main Website',
+    slug: 'main-website',
+    isMain: true,
+    ownerUserId: 'owner',
+  });
+  assert.equal(projectsById.get(helperProjectId).isMain, false);
+  assert.equal(row.appCount, 1, 'archived artifacts do not count as apps');
+  assert.equal(row.liveCount, 1);
+  assert.equal(row.pendingApprovals, 1);
+
+  const detail = await admin('GET', `/admin/products/${suite.id}`);
+  assert.equal(detail.status, 200);
+  const body = (await detail.json()) as any;
+  assert.equal(body.product.id, suite.id);
+  assert.equal(body.product.mainProjectId, mainProjectId);
+  assert.equal(body.product.apps.length, 2);
+  const appsById = new Map(body.product.apps.map((app: any) => [app.id, app]));
+  assert.deepEqual(appsById.get('art-live'), {
+    id: 'art-live',
+    slug: 'seo-tracker',
+    name: 'SEO Tracker',
+    mode: 'portal_app',
+    appKind: 'web_ui',
+    status: 'active',
+    previewReleaseId: 'rel-preview',
+    productionReleaseId: 'rel-prod',
+    updatedAt: 10,
+    projectId: mainProjectId,
+    projectName: 'Main Website',
+  });
+  assert.equal(appsById.get('art-archived').name, 'old-dashboard', 'without a manifest name the slug is the app name');
+  assert.equal(JSON.stringify(body).includes('secret-value'), false, 'manifests and secrets never leave the route');
+  assert.equal((await admin('GET', '/admin/products/not-there')).status, 404);
+  const owner = await f.request('owner');
+  assert.equal((await owner('GET', `/admin/products/${suite.id}`)).status, 403);
+});
+
+test('PATCH mainProjectId accepts only a project inside the product', async () => {
+  const f = await fixture();
+  const admin = await f.request('admin');
+  const suite = (await (await admin('POST', '/admin/products', { name: 'Suite' })).json()) as any;
+  for (const slug of ['main-site', 'helper-app', 'outside-app']) {
+    const targetProduct = slug === 'outside-app' ? {} : { productId: suite.id };
+    const res = await admin('POST', '/admin/projects', { name: slug, slug, ownerUserId: 'owner', ...targetProduct });
+    assert.equal(res.status, 201, JSON.stringify(await res.json()));
+  }
+  const mainId = f.sql.prepare("SELECT id FROM projects WHERE slug = 'main-site'").get()!.id as string;
+  const helperId = f.sql.prepare("SELECT id FROM projects WHERE slug = 'helper-app'").get()!.id as string;
+  const outsideId = f.sql.prepare("SELECT id FROM projects WHERE slug = 'outside-app'").get()!.id as string;
+
+  const changed = await admin('PATCH', `/admin/products/${suite.id}`, { mainProjectId: helperId });
+  assert.equal(changed.status, 200);
+  const product = (await changed.json()) as any;
+  assert.equal(product.mainProjectId, helperId);
+  assert.equal(product.projects.find((project: any) => project.id === helperId).isMain, true);
+  assert.equal(product.projects.find((project: any) => project.id === mainId).isMain, false);
+
+  const wrong = await admin('PATCH', `/admin/products/${suite.id}`, { mainProjectId: outsideId });
+  assert.equal(wrong.status, 400);
+  assert.equal(((await wrong.json()) as any).error, 'project_not_in_product');
+  const missing = await admin('PATCH', `/admin/products/${suite.id}`, { mainProjectId: 'missing' });
+  assert.equal(missing.status, 400);
+  assert.equal(((await missing.json()) as any).error, 'project_not_in_product');
+});
+
 test('product routes: named-only list, includeDefault, exact fields, rename clears default, delete rules', async () => {
   const f = await fixture();
   const admin = await f.request('admin');
@@ -267,7 +393,7 @@ test('product routes: named-only list, includeDefault, exact fields, rename clea
   const products = ((await list.json()) as any).products;
   assert.equal(products.length, 1);
   assert.equal(products[0].id, suite.id);
-  assert.deepEqual(Object.keys(products[0]).sort(), ['factoryEnabled', 'id', 'isDefault', 'name', 'ownerTenantId', 'projectIds', 'slug']);
+  assert.deepEqual(Object.keys(products[0]).sort(), ['appCount', 'displayName', 'factoryEnabled', 'id', 'isDefault', 'liveCount', 'mainProjectId', 'name', 'ownerTenantId', 'pendingApprovals', 'projectIds', 'projects', 'slug']);
   assert.equal(products[0].members, undefined);
 
   const all = await admin('GET', '/admin/products?includeDefault=1');
@@ -312,7 +438,7 @@ test('the owner product tools reach the same admin endpoints and their permissio
   const adminToken = await session('admin', 'products-admin-session');
   const created = (await callClientTool(f.env, ctx, adminToken, 'owner_product_create', { name: 'Suite' })) as any;
   assert.equal(created.name, 'Suite');
-  assert.deepEqual(Object.keys(created).sort(), ['factoryEnabled', 'id', 'isDefault', 'name', 'ownerTenantId', 'projectIds', 'slug']);
+  assert.deepEqual(Object.keys(created).sort(), ['appCount', 'displayName', 'factoryEnabled', 'id', 'isDefault', 'liveCount', 'mainProjectId', 'name', 'ownerTenantId', 'pendingApprovals', 'projectIds', 'projects', 'slug']);
   const updated = (await callClientTool(f.env, ctx, adminToken, 'owner_product_update', { product_id: created.id, factory_enabled: true })) as any;
   assert.equal(updated.factoryEnabled, true);
   const listed = (await callClientTool(f.env, ctx, adminToken, 'owner_products', {})) as any;
@@ -324,12 +450,23 @@ test('the owner product tools reach the same admin endpoints and their permissio
   const project = (await (await admin('POST', '/admin/projects', { name: 'Tooled', slug: 'tooled', ownerUserId: 'owner' })).json()) as any;
   const defaultProduct = f.sql.prepare('SELECT product_id FROM projects WHERE id = ?').get(project.id)!;
   const target = (await callClientTool(f.env, ctx, adminToken, 'owner_product_create', { name: 'Target' })) as any;
+  const targetDetail = (await callClientTool(f.env, ctx, adminToken, 'owner_product', { product_id: target.id })) as any;
+  assert.equal(targetDetail.product.id, target.id);
+  assert.deepEqual(targetDetail.product.apps, []);
   await assert.rejects(
     callClientTool(f.env, ctx, adminToken, 'owner_product_move_project', { product_id: defaultProduct.product_id, project_id: project.id }),
     /product_is_default/,
   );
   const moved = (await callClientTool(f.env, ctx, adminToken, 'owner_product_move_project', { product_id: target.id, project_id: project.id })) as any;
   assert.equal(moved.deletedProductId, defaultProduct.product_id);
+  const second = (await (await admin('POST', '/admin/projects', { name: 'Second Tooled', slug: 'second-tooled', ownerUserId: 'owner', productId: target.id })).json()) as any;
+  const repointed = (await callClientTool(f.env, ctx, adminToken, 'product_set_main_project', { product_id: target.id, project_id: second.id })) as any;
+  assert.equal(repointed.mainProjectId, second.id);
+  assert.equal(repointed.projects.find((row: any) => row.id === second.id).isMain, true);
+  await assert.rejects(
+    callClientTool(f.env, ctx, adminToken, 'product_set_main_project', { product_id: target.id, project_id: 'not-in-product' }),
+    /project_not_in_product/,
+  );
   await assert.rejects(callClientTool(f.env, ctx, adminToken, 'owner_product_delete', { product_id: target.id }), /product_not_empty/);
 
   const clientToken = await session('owner', 'products-client-session');
