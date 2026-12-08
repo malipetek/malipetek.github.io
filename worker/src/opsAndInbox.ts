@@ -747,23 +747,21 @@ export async function getCrossTenantAppsView(env: Pick<Env, 'DB'>): Promise<{
     const apps = appRows.map((row) => {
       const appRuntime: FactoryOpsAppView['runtime'] = row.mode === 'portal_app' ? 'portal' : everyappTarget ? 'everyapp' : 'external';
       const everyappStatus = appRuntime === 'everyapp' ? everyappStatuses.get(row.slug) : undefined;
-      const releaseStage = row.mode === 'portal_app'
-        ? row.production_release_id
-          ? 'production'
-          : row.preview_release_id
-            ? 'preview'
-            : 'draft'
-        : everyappStatus?.status ?? 'unknown';
+      const provenanceStage = row.production_release_id
+        ? 'production'
+        : row.preview_release_id
+          ? 'preview'
+          : row.mode === 'portal_app'
+            ? 'draft'
+            : 'unknown';
       return {
         id: row.id,
         slug: row.slug,
         name: nonEmpty(row.name) ?? row.slug,
         mode: row.mode,
         runtime: appRuntime,
-        releaseStage,
-        live: row.mode === 'portal_app'
-          ? Boolean(row.production_release_id)
-          : everyappStatus ? ['live', 'active'].includes(everyappStatus.status.toLowerCase()) : false,
+        releaseStage: everyappStatus?.status ?? provenanceStage,
+        live: row.status === 'active' && (everyappStatus ? ['live', 'active'].includes(everyappStatus.status.toLowerCase()) : Boolean(row.production_release_id)),
         appKind: row.app_kind ?? null,
         status: row.status,
         previewReleaseId: row.preview_release_id ?? null,

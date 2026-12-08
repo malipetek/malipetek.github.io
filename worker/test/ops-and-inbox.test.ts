@@ -258,6 +258,40 @@ test('L2 runner health tolerates minimal databases without fleet tables', async 
   assert.equal(ops.runnerHealth.tokens.total, 0);
 });
 
+test('cross-client apps read external target release provenance as the release stage', async () => {
+  const { sql, env } = fixture();
+  const artifact = await createArtifact(env, {
+    tenantId: 'ten_a',
+    projectId: 'proj-a',
+    slug: 'client-crm',
+    name: 'Client CRM',
+    mode: 'external_target',
+  });
+  const release = await stageRelease(env, { tenantId: 'ten_a', artifactId: artifact.id, operations: [] });
+  await promoteToProduction(env, { tenantId: 'ten_a', artifactId: artifact.id, releaseId: release.id });
+  const paused = await createArtifact(env, {
+    tenantId: 'ten_a',
+    projectId: 'proj-a',
+    slug: 'paused-crm',
+    name: 'Paused CRM',
+    mode: 'external_target',
+  });
+  const pausedRelease = await stageRelease(env, { tenantId: 'ten_a', artifactId: paused.id, operations: [] });
+  await promoteToProduction(env, { tenantId: 'ten_a', artifactId: paused.id, releaseId: pausedRelease.id });
+  sql.prepare(`UPDATE artifacts SET status = 'paused' WHERE id = ?`).run(paused.id);
+
+  const view = await getCrossTenantAppsView(env);
+  const project = view.clients.find((client) => client.tenantId === 'ten_a')?.projects.find((row) => row.projectId === 'proj-a');
+  const app = project?.apps.find((row) => row.id === artifact.id);
+  assert.equal(app?.runtime, 'external');
+  assert.equal(app?.releaseStage, 'production');
+  assert.equal(app?.live, true);
+  const pausedApp = project?.apps.find((row) => row.id === paused.id);
+  assert.equal(pausedApp?.releaseStage, 'production');
+  assert.equal(pausedApp?.live, false);
+  assert.equal(view.totals.live, 1);
+});
+
 test('cross-client apps never guesses one of several tenants owned by the same person', async () => {
   const { sql, env } = fixture();
   sql.exec(`
