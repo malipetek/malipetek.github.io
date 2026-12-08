@@ -23,13 +23,13 @@ intends.
 dsh plugin add @malipetek/dsh-opencode-session
 ```
 
-or add it to the profile's `cordis.patch.yml`:
+Installing is the whole setup — the command records the package in the profile
+and adds it to `dsh.profile.bundles`, which is what puts it inside the module
+scope the profile boots with.
 
-```yaml
-- insert:
-    - id: opencode-session
-      name: '@malipetek/dsh-opencode-session'
-```
+Adding the row to `cordis.patch.yml` by hand is not enough: the entry composes
+into the tree, but a package that is not in `dsh.profile.bundles` is outside
+that scope, so the row never mounts and the plugin silently does nothing.
 
 Nothing to configure.
 
