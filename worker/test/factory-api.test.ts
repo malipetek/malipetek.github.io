@@ -40,10 +40,10 @@ async function fixture() {
   };
   const future = Math.floor(Date.now() / 1000) + 3600;
   sql.exec(`
-    INSERT INTO users(id,email,role,created_at,verified_at) VALUES
-      ('owner-a','a@example.com','client',100,100),
-      ('owner-b','b@example.com','client',100,100),
-      ('ops-admin','ops@example.com','admin',100,100);
+    INSERT INTO users(id,email,name,role,created_at,verified_at) VALUES
+      ('owner-a','a@example.com','Alice Owner','client',100,100),
+      ('owner-b','b@example.com','Bob Owner','client',100,100),
+      ('ops-admin','ops@example.com','Ops Admin','admin',100,100);
     INSERT INTO tenants(id,slug,name,owner_user_id,created_at,updated_at) VALUES
       ('ten_a','ten-a','Tenant A','owner-a',100,100),
       ('ten_b','ten-b','Tenant B','owner-b',100,100);
@@ -116,6 +116,118 @@ test('factoryApi enforces session auth and cross-tenant zero-ambient-authority g
   // Tenant B owner has zero grants on Tenant A -> 403!
   assert.equal((await req('GET', '/factory/tenants/ten_a/artifacts', 'tok-b')).status, 403);
   assert.equal((await req('GET', '/factory/tenants/ten_a/artifacts', 'tok-a')).status, 200);
+});
+
+test('factoryApi /factory/ops/apps is a super-admin cross-client app directory', async () => {
+  const { sql, req } = await fixture();
+  const nowSec = Math.floor(Date.now() / 1000);
+  sql.exec(`
+    INSERT INTO products(id,slug,name,is_default,factory_enabled,owner_tenant_id,created_by,created_at,updated_at) VALUES
+      ('prod-a','prod-a',NULL,1,0,'ten_a','owner-a',100,100),
+      ('prod-b','prod-b',NULL,1,1,'ten_b','owner-b',100,100),
+      ('prod-d','prod-d',NULL,1,1,'ten_b','owner-b',100,100);
+    UPDATE projects SET product_id = 'prod-a' WHERE id = 'proj-a';
+    UPDATE projects SET product_id = 'prod-b' WHERE id = 'proj-b';
+    INSERT INTO projects(id,slug,name,owner_user_id,tenant_id,created_at) VALUES
+      ('proj-c','proj-c','Project C','owner-b','ten_b',100);
+    INSERT INTO projects(id,slug,name,owner_user_id,tenant_id,product_id,created_at) VALUES
+      ('proj-d','proj-d','Project D','owner-b',NULL,'prod-d',100);
+    INSERT INTO artifacts(id,tenant_id,project_id,slug,name,mode,app_kind,manifest_json,preview_release_id,production_release_id,chassis_version,status,created_at,updated_at) VALUES
+      ('art-crm','ten_a','proj-a','crm','CRM row name','external_target',NULL,'{"name":"CRM","token":"secret-value"}',NULL,'rel-prod','v1','active',100,200),
+      ('art-notes','ten_a','proj-a','notes','Notes row name','portal_app','web_ui','{}','rel-preview',NULL,'v1','active',100,150);
+    INSERT INTO automations(id,tenant_id,project_id,slug,name,trigger_source,trigger_event_type,enabled,created_at,updated_at) VALUES
+      ('auto-1','ten_a','proj-a','auto-1','Auto 1','schedule','digest.due',1,100,100),
+      ('auto-2','ten_a','proj-a','auto-2','Auto 2','schedule','digest.due',0,100,100);
+    INSERT INTO connectors(id,tenant_id,slug,name,auth_kind,created_at,updated_at) VALUES
+      ('conn-a','ten_a','conn-a','Connector A','none',100,100);
+    INSERT INTO connector_bindings(id,tenant_id,project_id,connector_id,label,created_at,updated_at) VALUES
+      ('bind-a','ten_a','proj-a','conn-a','Binding A',100,100);
+    INSERT INTO queued_writes(id,tenant_id,project_id,binding_id,operation,resource,principal_type,principal_id,created_at) VALUES
+      ('qw-1','ten_a','proj-a','bind-a','create','customer','human','owner-a',100),
+      ('qw-2','ten_a','proj-a','bind-a','update','customer','human','owner-a',100);
+    UPDATE queued_writes SET status = 'executed' WHERE id = 'qw-2';
+  `);
+  const target = {
+    provider: 'everyapp',
+    kind: 'app',
+    gatewayDomain: 'apps.client.example',
+    appId: 'crmapp',
+    productionBranch: 'main',
+    connectionId: 42,
+    accountId: 'a'.repeat(32),
+    access: 'on',
+    adopted: true,
+    builds: 'fleet',
+  };
+  sql.prepare('UPDATE projects SET deploy_target = ? WHERE id = ?').run(JSON.stringify(target), 'proj-a');
+  const report = {
+    probedAt: nowSec,
+    source: 'status',
+    gatewayUrl: 'https://apps.client.example',
+    gatewayOwner: 'claimed',
+    release: 'ok',
+    access: true,
+    tls: 'ready',
+    health: true,
+    apps: [{ id: 'crmapp', status: 'live', publicRoutes: [], setup: { ready: true, unmet: [], settings: [], features: [] } }],
+    fixes: [],
+    next: [],
+  };
+  sql.prepare('INSERT INTO project_integration_checks(project_id,integration,ok,detail,checked_at) VALUES (?,?,?,?,?)')
+    .run('proj-a', 'everyapp', 1, JSON.stringify(report), nowSec);
+
+  assert.equal((await req('GET', '/factory/ops/apps')).status, 401);
+  assert.equal((await req('GET', '/factory/ops/apps', 'tok-a')).status, 403);
+  const res = await req('GET', '/factory/ops/apps', 'tok-admin');
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as any;
+  assert.equal(typeof body.checkedAt, 'number');
+  assert.deepEqual(body.totals, { clients: 2, projects: 3, apps: 2, live: 1, pendingApprovals: 1 });
+
+  const tenantA = body.clients.find((client: any) => client.tenantId === 'ten_a');
+  assert.equal(tenantA.name, 'Tenant A');
+  assert.equal(tenantA.ownerUserId, 'owner-a');
+  assert.equal(tenantA.projects.length, 1);
+  const projectA = tenantA.projects[0];
+  assert.equal(projectA.projectId, 'proj-a');
+  assert.equal(projectA.projectName, 'Project A');
+  assert.equal(projectA.factoryEnabled, false);
+  assert.equal(projectA.runtime, 'everyapp');
+  assert.equal(projectA.everyapp.gatewayDomain, 'apps.client.example');
+  assert.equal(projectA.everyapp.appId, 'crmapp');
+  assert.equal(projectA.everyapp.verdict, 'ok');
+  assert.equal(projectA.everyapp.stale, false);
+  assert.deepEqual(projectA.everyapp.reasons, []);
+  assert.deepEqual(projectA.automations, { total: 2, enabled: 1 });
+  assert.equal(projectA.pendingApprovals, 1);
+  assert.equal(projectA.apps.length, 2);
+  assert.deepEqual(projectA.apps[0], {
+    id: 'art-crm',
+    slug: 'crm',
+    name: 'CRM',
+    mode: 'external_target',
+    appKind: null,
+    status: 'active',
+    previewReleaseId: null,
+    productionReleaseId: 'rel-prod',
+    chassisVersion: 'v1',
+    updatedAt: 200,
+  });
+  assert.equal(projectA.apps[1].name, 'notes');
+
+  const tenantB = body.clients.find((client: any) => client.tenantId === 'ten_b');
+  assert.deepEqual(tenantB.projects.map((project: any) => project.projectId), ['proj-b', 'proj-d']);
+  assert.equal(tenantB.projects[0].factoryEnabled, true);
+  assert.equal(tenantB.projects[0].runtime, null);
+  assert.deepEqual(tenantB.projects[0].apps, []);
+  assert.equal(tenantB.projects[1].factoryEnabled, true);
+  assert.deepEqual(tenantB.projects[1].apps, []);
+  assert.ok(!tenantB.projects.some((project: any) => project.projectId === 'proj-c'));
+
+  const serialized = JSON.stringify(body);
+  assert.ok(!serialized.includes('secret-value'));
+  assert.ok(!serialized.includes('accountId'));
+  assert.ok(!serialized.includes('connectionId'));
 });
 
 test('factoryApi end-to-end: artifact release/preview/promote, connector + vault binding, context lifecycle & journal', async () => {
@@ -336,7 +448,9 @@ test('factoryApi complete surface: tenant discovery, roles/grants/operator grant
   // P1 tenant discovery
   const tenantsRes = await req('GET', '/factory/tenants', 'tok-a');
   assert.equal(tenantsRes.status, 200);
-  assert.equal(((await tenantsRes.json()) as any).tenants[0].id, 'ten_a');
+  const tenantsBody = (await tenantsRes.json()) as any;
+  assert.equal(tenantsBody.tenants[0].id, 'ten_a');
+  assert.equal(tenantsBody.tenants[0].ownerName, 'Alice Owner');
 
   // P2 custom role, direct grant + revoke, time-boxed operator grant + revoke
   const roleRes = await req('POST', '/factory/tenants/ten_a/roles', 'tok-a', {

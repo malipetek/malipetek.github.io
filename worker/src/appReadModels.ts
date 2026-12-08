@@ -596,6 +596,7 @@ export interface ProjectRow {
   protected_areas?: string | null;
   monthly_budget_cents?: number | null;
   owner_user_id: string | null;
+  tenant_id?: string | null;
   owner_name?: string | null;
   owner_email?: string | null;
   slack_channel_id?: string | null;
@@ -697,6 +698,7 @@ export interface ProjectView {
   ownerUserId: string | null;
   ownerName: string | null;
   ownerEmail: string | null;
+  tenantId: string | null;
   factoryEnabled: boolean;
   product: { id: string; name: string | null; isDefault: boolean; factoryEnabled: boolean } | null;
   houseRules: string[];
@@ -767,6 +769,7 @@ export function toProjectView(row: ProjectRow, extras: ProjectViewExtras): Proje
     ownerUserId: row.owner_user_id ?? null,
     ownerName: row.owner_name ?? null,
     ownerEmail: extras.clientSafe ? null : (row.owner_email ?? null),
+    tenantId: extras.clientSafe ? null : (row.tenant_id ?? null),
     // Factory mode is a property of the project's product, never of the viewer.
     factoryEnabled: Boolean(row.product_factory_enabled) && !reporter,
     product: row.product_id
@@ -1400,7 +1403,7 @@ appReadModels.get('/app/changes', async (c) => {
 
 const PROJECT_COLUMNS = `p.id, p.slug, p.name, p.kind, p.brief, p.repo, p.repo_kind, p.repo_wanted, p.repo_error,
   p.github_installation_id, p.created_by, p.created_at, p.solutions, p.deploy_target,
-  p.house_rules, p.protected_areas, p.monthly_budget_cents, p.owner_user_id, p.slack_channel_id,
+  p.house_rules, p.protected_areas, p.monthly_budget_cents, p.owner_user_id, p.tenant_id, p.slack_channel_id,
   p.watchmen_config, p.digest_enabled, p.last_digest_week, p.product_id,
   uo.name AS owner_name, uo.email AS owner_email,
   up.project_role, pr.name AS product_name, pr.is_default AS product_is_default,

@@ -9,6 +9,8 @@ import { checkContextConflicts, promoteContext, retireContext } from './context.
 import { decideTemplateUpdate } from './templates.ts';
 import { appendJournal } from './changePolicy.ts';
 import type { AppRuntimeAdapter } from './portalApps.ts';
+import { reportFromCheck, summarizeEveryAppStatus } from './everyapp.ts';
+import { readDeployTarget } from './hosting.ts';
 
 /* ==================== K3: Unified Approval Inbox ==================== */
 
@@ -516,6 +518,253 @@ export async function getCrossTenantOpsView(env: Pick<Env, 'DB'>) {
     runnerHealth,
     budgetHits,
   };
+}
+
+type OpsTenantRow = {
+  id: string;
+  slug: string;
+  name: string | null;
+  owner_user_id: string | null;
+  owner_name: string | null;
+};
+
+type OpsProjectRow = {
+  id: string;
+  slug: string;
+  name: string | null;
+  tenant_id: string | null;
+  owner_user_id: string | null;
+  owner_name: string | null;
+  deploy_target: string | null;
+  product_id: string | null;
+  product_factory_enabled: number | null;
+  product_owner_tenant_id: string | null;
+};
+
+type OpsArtifactRow = {
+  id: string;
+  tenant_id: string;
+  project_id: string;
+  slug: string;
+  mode: string;
+  app_kind: string | null;
+  status: string;
+  manifest_json: string | null;
+  preview_release_id: string | null;
+  production_release_id: string | null;
+  chassis_version: string | null;
+  updated_at: number;
+};
+
+type OpsAutomationCountRow = { project_id: string | null; total: number | null; enabled: number | null };
+type OpsPendingCountRow = { project_id: string | null; total: number | null };
+type OpsEveryAppCheckRow = { project_id: string; integration: string; ok: number; detail: string | null; checked_at: number };
+
+export interface FactoryOpsAppView {
+  id: string;
+  slug: string;
+  name: string;
+  mode: string;
+  appKind: string | null;
+  status: string;
+  previewReleaseId: string | null;
+  productionReleaseId: string | null;
+  chassisVersion: string | null;
+  updatedAt: number;
+}
+
+export interface FactoryOpsProjectView {
+  projectId: string;
+  projectName: string;
+  factoryEnabled: boolean;
+  runtime: 'everyapp' | 'portal' | null;
+  everyapp: {
+    gatewayDomain: string;
+    appId: string;
+    verdict: 'ok' | 'warn' | 'error' | 'unknown';
+    stale: boolean;
+    reasons: string[];
+  } | null;
+  apps: FactoryOpsAppView[];
+  automations: { total: number; enabled: number };
+  pendingApprovals: number;
+}
+
+export interface FactoryOpsClientView {
+  tenantId: string | null;
+  name: string | null;
+  ownerUserId: string | null;
+  projects: FactoryOpsProjectView[];
+}
+
+function nonEmpty(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+function artifactDisplayName(row: OpsArtifactRow): string {
+  let manifest: { name?: unknown } | null = null;
+  try {
+    manifest = row.manifest_json ? (JSON.parse(row.manifest_json) as { name?: unknown }) : null;
+  } catch {
+    manifest = null;
+  }
+  return nonEmpty(manifest?.name) ?? row.slug;
+}
+
+function groupRows<Row>(rows: Row[], key: (row: Row) => string | null): Map<string, Row[]> {
+  const grouped = new Map<string, Row[]>();
+  for (const row of rows) {
+    const id = key(row);
+    if (!id) continue;
+    const list = grouped.get(id) ?? [];
+    list.push(row);
+    grouped.set(id, list);
+  }
+  return grouped;
+}
+
+export async function getCrossTenantAppsView(env: Pick<Env, 'DB'>): Promise<{
+  checkedAt: number;
+  clients: FactoryOpsClientView[];
+  totals: { clients: number; projects: number; apps: number; live: number; pendingApprovals: number };
+}> {
+  const [tenantRows, projectRows, artifactRows, automationRows, pendingRows, everyappCheckRows] = await Promise.all([
+    env.DB.prepare(
+      `SELECT t.id, t.slug, t.name, t.owner_user_id, u.name AS owner_name
+         FROM tenants t LEFT JOIN users u ON u.id = t.owner_user_id`,
+    ).all<OpsTenantRow>(),
+    env.DB.prepare(
+      `SELECT p.id, p.slug, p.name, p.tenant_id, p.owner_user_id, u.name AS owner_name,
+              p.deploy_target, p.product_id, pr.factory_enabled AS product_factory_enabled,
+              pr.owner_tenant_id AS product_owner_tenant_id
+         FROM projects p
+         LEFT JOIN users u ON u.id = p.owner_user_id
+         LEFT JOIN products pr ON pr.id = p.product_id`,
+    ).all<OpsProjectRow>(),
+    env.DB.prepare(
+      `SELECT id, tenant_id, project_id, slug, mode, app_kind, status, manifest_json,
+              preview_release_id, production_release_id, chassis_version, updated_at
+         FROM artifacts`,
+    ).all<OpsArtifactRow>(),
+    env.DB.prepare(
+      `SELECT project_id, COUNT(*) AS total, SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END) AS enabled
+         FROM automations GROUP BY project_id`,
+    ).all<OpsAutomationCountRow>(),
+    env.DB.prepare(
+      `SELECT project_id, COUNT(*) AS total
+         FROM queued_writes WHERE status = 'pending' GROUP BY project_id`,
+    ).all<OpsPendingCountRow>(),
+    env.DB.prepare(
+      `SELECT project_id, integration, ok, detail, checked_at
+         FROM project_integration_checks WHERE integration = 'everyapp'`,
+    ).all<OpsEveryAppCheckRow>(),
+  ]);
+
+  const tenants = tenantRows.results ?? [];
+  const projects = projectRows.results ?? [];
+  const artifacts = artifactRows.results ?? [];
+  const tenantById = new Map(tenants.map((row) => [row.id, row]));
+  const tenantByOwner = new Map<string, OpsTenantRow>();
+  for (const tenant of tenants) {
+    if (tenant.owner_user_id && !tenantByOwner.has(tenant.owner_user_id)) tenantByOwner.set(tenant.owner_user_id, tenant);
+  }
+  const artifactsByProject = groupRows(artifacts, (row) => row.project_id);
+  const automationsByProject = new Map(
+    (automationRows.results ?? [])
+      .filter((row) => row.project_id)
+      .map((row) => [row.project_id as string, { total: Number(row.total ?? 0), enabled: Number(row.enabled ?? 0) }]),
+  );
+  const pendingByProject = new Map(
+    (pendingRows.results ?? [])
+      .filter((row) => row.project_id)
+      .map((row) => [row.project_id as string, Number(row.total ?? 0)]),
+  );
+  const everyappCheckByProject = new Map((everyappCheckRows.results ?? []).map((row) => [row.project_id, row]));
+
+  const clients = new Map<string, FactoryOpsClientView>();
+  const totals = { clients: 0, projects: 0, apps: 0, live: 0, pendingApprovals: 0 };
+
+  for (const project of projects) {
+    const appRows = (artifactsByProject.get(project.id) ?? []).slice().sort((a, b) => a.slug.localeCompare(b.slug));
+    const target = readDeployTarget(project.deploy_target);
+    const everyappTarget = target?.provider === 'everyapp' ? target : null;
+    const factoryEnabled = Boolean(project.product_factory_enabled);
+    if (appRows.length === 0 && !factoryEnabled && !everyappTarget) continue;
+
+    const runtime: FactoryOpsProjectView['runtime'] = everyappTarget
+      ? 'everyapp'
+      : appRows.some((row) => row.mode === 'portal_app')
+        ? 'portal'
+        : null;
+    let everyapp: FactoryOpsProjectView['everyapp'] = null;
+    if (everyappTarget) {
+      const summary = summarizeEveryAppStatus(reportFromCheck(everyappCheckByProject.get(project.id)));
+      everyapp = {
+        gatewayDomain: everyappTarget.gatewayDomain,
+        appId: everyappTarget.appId,
+        verdict: summary.verdict,
+        stale: summary.stale,
+        reasons: summary.reasons,
+      };
+    }
+
+    const tenant =
+      (project.tenant_id ? tenantById.get(project.tenant_id) : undefined) ??
+      (appRows[0]?.tenant_id ? tenantById.get(appRows[0].tenant_id) : undefined) ??
+      (project.product_owner_tenant_id ? tenantById.get(project.product_owner_tenant_id) : undefined) ??
+      (project.owner_user_id ? tenantByOwner.get(project.owner_user_id) : undefined);
+    const ownerUserId = tenant?.owner_user_id ?? project.owner_user_id ?? null;
+    const ownerName = tenant?.owner_name ?? project.owner_name ?? null;
+    const key = tenant ? `tenant:${tenant.id}` : ownerUserId ? `owner:${ownerUserId}` : `project:${project.id}`;
+    let client = clients.get(key);
+    if (!client) {
+      client = {
+        tenantId: tenant?.id ?? null,
+        name: nonEmpty(tenant?.name) ?? nonEmpty(ownerName),
+        ownerUserId,
+        projects: [],
+      };
+      clients.set(key, client);
+    }
+
+    const apps = appRows.map((row) => ({
+      id: row.id,
+      slug: row.slug,
+      name: artifactDisplayName(row),
+      mode: row.mode,
+      appKind: row.app_kind ?? null,
+      status: row.status,
+      previewReleaseId: row.preview_release_id ?? null,
+      productionReleaseId: row.production_release_id ?? null,
+      chassisVersion: row.chassis_version ?? null,
+      updatedAt: Number(row.updated_at ?? 0),
+    }));
+    const pendingApprovals = pendingByProject.get(project.id) ?? 0;
+    client.projects.push({
+      projectId: project.id,
+      projectName: nonEmpty(project.name) ?? project.slug,
+      factoryEnabled,
+      runtime,
+      everyapp,
+      apps,
+      automations: automationsByProject.get(project.id) ?? { total: 0, enabled: 0 },
+      pendingApprovals,
+    });
+    totals.projects += 1;
+    totals.apps += apps.length;
+    totals.live += apps.filter((app) => app.productionReleaseId).length;
+    totals.pendingApprovals += pendingApprovals;
+  }
+
+  const clientList = [...clients.values()]
+    .map((client) => ({
+      ...client,
+      projects: client.projects.sort((a, b) => a.projectName.localeCompare(b.projectName) || a.projectId.localeCompare(b.projectId)),
+    }))
+    .sort((a, b) => (a.name ?? '').localeCompare(b.name ?? '') || (a.tenantId ?? '').localeCompare(b.tenantId ?? ''));
+  totals.clients = clientList.length;
+
+  return { checkedAt: now(), clients: clientList, totals };
 }
 
 /* ==================== A4: Principal Ownership Transfer ==================== */

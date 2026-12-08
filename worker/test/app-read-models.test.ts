@@ -635,6 +635,7 @@ function projectRow(overrides: Partial<ProjectRow> = {}): ProjectRow {
     protected_areas: '[{"path":"src/pricing.ts","note":"money math"}]',
     monthly_budget_cents: 20_000,
     owner_user_id: OWNER,
+    tenant_id: 'ten-owner',
     slack_channel_id: null,
     watchmen_config: null,
     digest_enabled: 0,
@@ -706,6 +707,17 @@ test('toProjectView is normalized camelCase and strips what a client may not see
   assert.deepEqual(view.houseRules, ['Never touch Turkish pricing']);
   assert.equal(view.protectedAreas[0].path, 'src/pricing.ts');
   assert.equal(view.onboarding, undefined, 'onboarding is only on the detail route');
+  assert.equal(view.tenantId, null);
+
+  const staffView = toProjectView(projectRow(), {
+    role: 'owner',
+    isOwner: true,
+    sites: [],
+    counts: COUNTS,
+    nextStep,
+    clientSafe: false,
+  });
+  assert.equal(staffView.tenantId, 'ten-owner');
 
   // A reporter never sees the meter, the budget or the watchmen config.
   const reporterView = toProjectView(projectRow(), {
@@ -809,8 +821,10 @@ function fixture() {
       ('${MATE}', 'mate@example.com', 'client', 'Mate', 'en-US', 'off', 1, 1),
       ('${DEV}', 'dev@example.com', 'client', 'Dev', 'en-US', 'off', 1, 1),
       ('${STRANGER}', 'stranger@example.com', 'client', 'Stranger', 'en-US', 'off', 1, 1);
-    INSERT INTO projects (id, slug, name, kind, solutions, owner_user_id, created_by, created_at) VALUES
-      ('${PROJECT}', 'leziz-app', 'Leziz App', 'existing', '["web"]', '${OWNER}', '${OWNER}', 100);
+    INSERT INTO tenants (id, slug, name, owner_user_id, created_at, updated_at) VALUES
+      ('ten-owner', 'ten-owner', 'Owner Tenant', '${OWNER}', 1, 1);
+    INSERT INTO projects (id, slug, name, kind, solutions, owner_user_id, tenant_id, created_by, created_at) VALUES
+      ('${PROJECT}', 'leziz-app', 'Leziz App', 'existing', '["web"]', '${OWNER}', 'ten-owner', '${OWNER}', 100);
     INSERT INTO user_projects (user_id, project_id, project_role) VALUES
       ('${OWNER}', '${PROJECT}', 'approver'),
       ('${APPROVER}', '${PROJECT}', 'approver'),
@@ -1051,6 +1065,7 @@ test('/app/projects/:id carries nextStep and (only there) the onboarding snapsho
   assert.ok(listed.counts);
   assert.equal(listed.counts.requests >= 2, true);
   assert.equal(listed.projectRole, 'owner');
+  assert.equal(listed.tenantId, null);
 
   const detail = await get(env, `/app/projects/${PROJECT}`, auth);
   assert.equal(detail.status, 200);
@@ -1060,6 +1075,13 @@ test('/app/projects/:id carries nextStep and (only there) the onboarding snapsho
   assert.ok(project.onboarding, 'the detail route carries the guide snapshot');
   assert.ok(Array.isArray(project.onboarding.steps));
   assert.ok(project.onboarding.links.project.includes(PROJECT));
+  assert.equal(project.tenantId, null);
+
+  const adminAuth = await bearerFor(sql, ADMIN);
+  const adminList = await get(env, '/app/projects', adminAuth);
+  assert.equal(adminList.body.projects[0].tenantId, 'ten-owner');
+  const adminDetail = await get(env, `/app/projects/${PROJECT}`, adminAuth);
+  assert.equal(adminDetail.body.project.tenantId, 'ten-owner');
 
   // A stranger cannot open the project at all.
   assert.equal((await get(env, `/app/projects/${PROJECT}`, await bearerFor(sql, STRANGER))).status, 404);

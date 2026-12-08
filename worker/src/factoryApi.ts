@@ -113,6 +113,7 @@ import {
   batchDecideInbox,
   evaluateOutboundJudge,
   exportTenantData,
+  getCrossTenantAppsView,
   getCrossTenantOpsView,
   listApprovalInbox,
   offboardTenant,
@@ -229,9 +230,10 @@ factoryApi.get('/factory/tenants', async (c) => {
   const user = (await sessionUser(c.env, token)) ?? (await agentUser(c.env, token));
   if (!user) return c.json({ error: 'unauthorized' }, 401);
   const { results } = await c.env.DB.prepare(
-    `SELECT t.id, t.slug, t.name, t.owner_user_id, tm.role_id, r.name AS role_name
+    `SELECT t.id, t.slug, t.name, t.owner_user_id, u.name AS ownerName, tm.role_id, r.name AS role_name
        FROM tenant_memberships tm
        JOIN tenants t ON t.id = tm.tenant_id
+       LEFT JOIN users u ON u.id = t.owner_user_id
        LEFT JOIN roles r ON r.id = tm.role_id
       WHERE tm.user_id = ?
       ORDER BY t.created_at ASC`,
@@ -1078,6 +1080,17 @@ factoryApi.get('/factory/ops/health', async (c) => {
   if (!isSuperAdmin(user)) return c.json({ error: 'forbidden' }, 403);
   const health = await getCrossTenantOpsView(c.env);
   return c.json(health);
+});
+
+factoryApi.get('/factory/ops/apps', async (c) => {
+  const header = c.req.header('authorization') ?? '';
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  if (!token) return c.json({ error: 'unauthorized' }, 401);
+  const user = await sessionUser(c.env, token);
+  if (!user) return c.json({ error: 'unauthorized' }, 401);
+  if (!isSuperAdmin(user)) return c.json({ error: 'forbidden' }, 403);
+  const apps = await getCrossTenantAppsView(c.env);
+  return c.json(apps);
 });
 
 /** Wave 2A: bulk rewrap of legacy vault ciphertexts — strictly super-admin only. */
