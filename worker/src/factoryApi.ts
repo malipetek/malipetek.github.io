@@ -1072,23 +1072,15 @@ factoryApi.delete('/factory/tenants/:tenantId', async (c) => {
 
 /** L2: Cross-tenant ops health view — strictly super-admin only. */
 factoryApi.get('/factory/ops/health', async (c) => {
-  const header = c.req.header('authorization') ?? '';
-  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-  if (!token) return c.json({ error: 'unauthorized' }, 401);
-  const user = await sessionUser(c.env, token);
-  if (!user) return c.json({ error: 'unauthorized' }, 401);
-  if (!isSuperAdmin(user)) return c.json({ error: 'forbidden' }, 403);
+  const auth = await superAdminSession(c.env, c.req.header('authorization'));
+  if ('errorStatus' in auth) return c.json(superAdminErrorBody(auth.errorStatus), auth.errorStatus);
   const health = await getCrossTenantOpsView(c.env);
   return c.json(health);
 });
 
 factoryApi.get('/factory/ops/apps', async (c) => {
-  const header = c.req.header('authorization') ?? '';
-  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-  if (!token) return c.json({ error: 'unauthorized' }, 401);
-  const user = await sessionUser(c.env, token);
-  if (!user) return c.json({ error: 'unauthorized' }, 401);
-  if (!isSuperAdmin(user)) return c.json({ error: 'forbidden' }, 403);
+  const auth = await superAdminSession(c.env, c.req.header('authorization'));
+  if ('errorStatus' in auth) return c.json(superAdminErrorBody(auth.errorStatus), auth.errorStatus);
   const apps = await getCrossTenantAppsView(c.env);
   return c.json(apps);
 });

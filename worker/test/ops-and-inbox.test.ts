@@ -5,6 +5,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import {
   batchDecideInbox,
   exportTenantData,
+  getCrossTenantAppsView,
   getCrossTenantOpsView,
   listApprovalInbox,
   offboardTenant,
@@ -255,4 +256,25 @@ test('L2 runner health tolerates minimal databases without fleet tables', async 
   assert.equal(ops.runnerHealth.activeNodeTokens, 0);
   assert.equal(ops.runnerHealth.nodes.registered, 0);
   assert.equal(ops.runnerHealth.tokens.total, 0);
+});
+
+test('cross-client apps never guesses one of several tenants owned by the same person', async () => {
+  const { sql, env } = fixture();
+  sql.exec(`
+    INSERT INTO tenants(id,slug,name,owner_user_id,created_at,updated_at) VALUES
+      ('ten_x','ten-x','Tenant X','owner-a',100,100);
+    INSERT INTO products(id,slug,name,is_default,factory_enabled,owner_tenant_id,created_by,created_at,updated_at) VALUES
+      ('prod-x','prod-x','Product X',0,1,NULL,'owner-a',100,100);
+    INSERT INTO projects(id,slug,name,owner_user_id,tenant_id,product_id,created_at) VALUES
+      ('proj-x','proj-x','Project X','owner-a',NULL,'prod-x',100);
+  `);
+
+  const view = await getCrossTenantAppsView(env);
+  const tenantA = view.clients.find((client) => client.tenantId === 'ten_a');
+  const tenantX = view.clients.find((client) => client.tenantId === 'ten_x');
+  assert.ok(!tenantA?.projects.some((project) => project.projectId === 'proj-x'));
+  assert.ok(!tenantX?.projects.some((project) => project.projectId === 'proj-x'));
+  const ownerClient = view.clients.find((client) => client.projects.some((project) => project.projectId === 'proj-x'));
+  assert.equal(ownerClient?.tenantId, null);
+  assert.equal(ownerClient?.ownerUserId, 'owner-a');
 });

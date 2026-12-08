@@ -627,6 +627,13 @@ export const OWNER_TOOLS: ClientTool[] = [
     readOnly: true,
   },
   {
+    name: 'factory_apps',
+    title: 'Factory apps',
+    description: 'List every client app the Factory builds and runs, grouped by client and project, with where it runs (PTech or the client\'s EveryApp gateway), release stage and what waits for approval.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    readOnly: true,
+  },
+  {
     name: 'owner_products',
     title: 'Products',
     description: 'Named products: name, factory mode, governing tenant and project ids. Invisible default products are included only when include_default is true.',
@@ -962,6 +969,8 @@ export async function callClientTool(env: Env, ctx: Ctx, token: string | null, n
       return portalCall(env, ctx, token, 'POST', `/portal/projects/${String(args.project_id ?? '')}/site/publish`, {});
     case 'site_rollback':
       return portalCall(env, ctx, token, 'POST', `/portal/projects/${String(args.project_id ?? '')}/site/rollback`, { deployId: args.deploy_id });
+    case 'factory_apps':
+      return factoryCall(env, ctx, token, 'GET', '/factory/ops/apps');
     case 'factory_inbox': {
       const tid = encodeURIComponent(String(args.tenant_id ?? '').trim());
       if (!tid) throw new Error('bad_request: tenant_id is required.');

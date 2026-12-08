@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
 import { factoryApi } from '../src/factoryApi.ts';
 import { registerIngressEndpoint } from '../src/connectors.ts';
-import { CLIENT_TOOLS, callClientTool } from '../src/clientTools.ts';
+import { CLIENT_TOOLS, OWNER_TOOLS, callClientTool } from '../src/clientTools.ts';
 import { sealProjectSecret } from '../src/projectAccess.ts';
 import { seal as sealToken } from '../src/cfaccess.ts';
 import { encoder, sha256 } from '../src/shared.ts';
@@ -133,8 +133,8 @@ test('factoryApi /factory/ops/apps is a super-admin cross-client app directory',
     INSERT INTO projects(id,slug,name,owner_user_id,tenant_id,product_id,created_at) VALUES
       ('proj-d','proj-d','Project D','owner-b',NULL,'prod-d',100);
     INSERT INTO artifacts(id,tenant_id,project_id,slug,name,mode,app_kind,manifest_json,preview_release_id,production_release_id,chassis_version,status,created_at,updated_at) VALUES
-      ('art-crm','ten_a','proj-a','crm','CRM row name','external_target',NULL,'{"name":"CRM","token":"secret-value"}',NULL,'rel-prod','v1','active',100,200),
-      ('art-notes','ten_a','proj-a','notes','Notes row name','portal_app','web_ui','{}','rel-preview',NULL,'v1','active',100,150);
+      ('art-crm','ten_a','proj-a','crmapp','CRM row name','external_target',NULL,'{"name":"CRM","token":"secret-value"}',NULL,NULL,'none','active',100,200),
+      ('art-notes','ten_a','proj-a','notes','Notes row name','portal_app','web_ui','{}','rel-preview','rel-prod','v1','active',100,150);
     INSERT INTO automations(id,tenant_id,project_id,slug,name,trigger_source,trigger_event_type,enabled,created_at,updated_at) VALUES
       ('auto-1','ten_a','proj-a','auto-1','Auto 1','schedule','digest.due',1,100,100),
       ('auto-2','ten_a','proj-a','auto-2','Auto 2','schedule','digest.due',0,100,100);
@@ -146,6 +146,19 @@ test('factoryApi /factory/ops/apps is a super-admin cross-client app directory',
       ('qw-1','ten_a','proj-a','bind-a','create','customer','human','owner-a',100),
       ('qw-2','ten_a','proj-a','bind-a','update','customer','human','owner-a',100);
     UPDATE queued_writes SET status = 'executed' WHERE id = 'qw-2';
+    INSERT INTO tickets(id,user_id,project_id,title,status,proposed,created_at,updated_at) VALUES
+      (91,'owner-a','proj-a','Proposed app change','new',1,100,100);
+    INSERT INTO automation_runs(id,automation_id,tenant_id,project_id,status,started_at) VALUES
+      ('run-wait','auto-1','ten_a','proj-a','waiting_approval',100);
+    INSERT INTO context_items(id,tenant_id,project_id,kind,title,body,status,created_at,updated_at) VALUES
+      ('ctx-wait','ten_a','proj-a','rule','Waiting rule','Ask before external writes.','proposed',100,100);
+    INSERT INTO templates(id,author_tenant_id,slug,name,created_at,updated_at) VALUES
+      ('tpl-a','ten_a','tpl-a','Template A',100,100);
+    INSERT INTO template_instances(id,template_id,tenant_id,project_id,installed_version,created_at,updated_at) VALUES
+      ('tpl-inst-a','tpl-a','ten_a','proj-a',1,100,100);
+    INSERT INTO template_updates(id,instance_id,tenant_id,from_version,to_version,created_at) VALUES
+      ('tpl-upd-a','tpl-inst-a','ten_a',1,2,100);
+    UPDATE projects SET deploy_target = '{broken' WHERE id = 'proj-b';
   `);
   const target = {
     provider: 'everyapp',
@@ -182,7 +195,7 @@ test('factoryApi /factory/ops/apps is a super-admin cross-client app directory',
   assert.equal(res.status, 200);
   const body = (await res.json()) as any;
   assert.equal(typeof body.checkedAt, 'number');
-  assert.deepEqual(body.totals, { clients: 2, projects: 3, apps: 2, live: 1, pendingApprovals: 1 });
+  assert.deepEqual(body.totals, { clients: 2, projects: 3, apps: 2, live: 2, pendingApprovals: 5 });
 
   const tenantA = body.clients.find((client: any) => client.tenantId === 'ten_a');
   assert.equal(tenantA.name, 'Tenant A');
@@ -199,26 +212,33 @@ test('factoryApi /factory/ops/apps is a super-admin cross-client app directory',
   assert.equal(projectA.everyapp.stale, false);
   assert.deepEqual(projectA.everyapp.reasons, []);
   assert.deepEqual(projectA.automations, { total: 2, enabled: 1 });
-  assert.equal(projectA.pendingApprovals, 1);
+  assert.equal(projectA.pendingApprovals, 5);
   assert.equal(projectA.apps.length, 2);
   assert.deepEqual(projectA.apps[0], {
     id: 'art-crm',
-    slug: 'crm',
-    name: 'CRM',
+    slug: 'crmapp',
+    name: 'CRM row name',
     mode: 'external_target',
+    runtime: 'everyapp',
+    releaseStage: 'live',
+    live: true,
     appKind: null,
     status: 'active',
     previewReleaseId: null,
-    productionReleaseId: 'rel-prod',
-    chassisVersion: 'v1',
+    productionReleaseId: null,
+    chassisVersion: 'none',
     updatedAt: 200,
   });
-  assert.equal(projectA.apps[1].name, 'notes');
+  assert.equal(projectA.apps[1].name, 'Notes row name');
+  assert.equal(projectA.apps[1].runtime, 'portal');
+  assert.equal(projectA.apps[1].releaseStage, 'production');
+  assert.equal(projectA.apps[1].live, true);
 
   const tenantB = body.clients.find((client: any) => client.tenantId === 'ten_b');
   assert.deepEqual(tenantB.projects.map((project: any) => project.projectId), ['proj-b', 'proj-d']);
   assert.equal(tenantB.projects[0].factoryEnabled, true);
   assert.equal(tenantB.projects[0].runtime, null);
+  assert.equal(tenantB.projects[0].everyapp, null);
   assert.deepEqual(tenantB.projects[0].apps, []);
   assert.equal(tenantB.projects[1].factoryEnabled, true);
   assert.deepEqual(tenantB.projects[1].apps, []);
@@ -676,4 +696,31 @@ test('K2 MCP factory tenant, meter, breaker, template, and export tools are type
   const exported = (await callClientTool(env, undefined as any, catToken, 'factory_export', { tenant_id: 'ten_a' })) as any;
   assert.equal(exported.formatVersion, 'sf-v3-export-1');
   assert.equal(exported.tenant.id, 'ten_a');
+});
+
+test('factory_apps is an admin-only owner tool over the same cross-client directory', async () => {
+  const { sql, env } = await fixture();
+  const tool = OWNER_TOOLS.find((candidate) => candidate.name === 'factory_apps');
+  assert.ok(tool, 'factory_apps is registered');
+  assert.equal(tool.readOnly, true);
+  assert.equal(tool.inputSchema.type, 'object');
+  assert.equal(
+    tool.description,
+    'List every client app the Factory builds and runs, grouped by client and project, with where it runs (PTech or the client\'s EveryApp gateway), release stage and what waits for approval.',
+  );
+  assert.equal(CLIENT_TOOLS.some((candidate) => candidate.name === 'factory_apps'), false);
+
+  const view = (await callClientTool(env, undefined as any, 'tok-admin', 'factory_apps', {})) as any;
+  assert.equal(typeof view.checkedAt, 'number');
+  assert.deepEqual(view.totals, { clients: 0, projects: 0, apps: 0, live: 0, pendingApprovals: 0 });
+  assert.deepEqual(view.clients, []);
+
+  await assert.rejects(() => callClientTool(env, undefined as any, 'tok-a', 'factory_apps', {}), /forbidden/);
+  const catToken = 'cat_factory_apps_admin_token';
+  sql.prepare(`INSERT INTO agent_tokens(token_hash,user_id,label,created_at) VALUES (?,?,?,100)`).run(
+    await sha256(catToken),
+    'ops-admin',
+    'factory_apps must not accept agent tokens',
+  );
+  await assert.rejects(() => callClientTool(env, undefined as any, catToken, 'factory_apps', {}), /unauthorized/);
 });
