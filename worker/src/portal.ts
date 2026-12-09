@@ -4741,7 +4741,7 @@ portal.post('/admin/projects/:id/site/rollback', async (c) => {
 
 /** An account id, or the address of one — the owner lookup create and PATCH share. */
 const userRef = (env: Env, identifier: string) =>
-  env.DB.prepare('SELECT id, email, name FROM users WHERE id = ? OR email = ?').bind(identifier, identifier).first<{ id: string; email: string; name: string | null }>();
+  env.DB.prepare('SELECT id, email, name, role FROM users WHERE id = ? OR email = ?').bind(identifier, identifier).first<{ id: string; email: string; name: string | null; role: string }>();
 
 /**
  * Where a project's code comes from, as the admin form asks it:
@@ -5089,7 +5089,11 @@ portal.patch('/admin/projects/:id', async (c) => {
     } else if (typeof body.ownerUserId === 'string' && body.ownerUserId.trim()) {
       const owner = await userRef(c.env, body.ownerUserId.trim());
       if (!owner) return reply(c, { error: 'owner_not_found' }, 400);
-      const attached = await c.env.DB.prepare('SELECT 1 FROM user_projects WHERE user_id = ? AND project_id = ?')
+      // An administrator sees every project without a membership row, so a
+      // PTech-run project can be owned by one directly; anyone else must be
+      // attached to the project first.
+      const ownerIsAdmin = owner.role === 'admin' || isAdminEmail(c.env, owner.email);
+      const attached = ownerIsAdmin || await c.env.DB.prepare('SELECT 1 FROM user_projects WHERE user_id = ? AND project_id = ?')
         .bind(owner.id, c.req.param('id')).first();
       if (!attached) return reply(c, { error: 'owner_not_on_project' }, 400);
       sets.push(['owner_user_id', owner.id]);

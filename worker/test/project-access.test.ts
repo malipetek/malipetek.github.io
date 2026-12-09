@@ -224,6 +224,10 @@ test('the project owner is set from an attached user only, and cleared on demand
   assert.equal(((await list.json()) as any).projects.find((p:any)=>p.id==='a').owner_email,'owner@example.com');
   const detail=await admin('GET','/admin/projects/a');
   assert.equal(((await detail.json()) as any).project.owner_email,'owner@example.com');
+  // An administrator sees every project without a membership row, so one can
+  // own a PTech-run project directly.
+  const byAdmin=await admin('PATCH','/admin/projects/a',{ownerUserId:'admin'});
+  assert.equal(byAdmin.status,200); assert.equal(owner('a'),'admin');
   // null clears the owner; the other fields keep working beside it.
   const cleared=await admin('PATCH','/admin/projects/a',{ownerUserId:null,name:'Renamed'});
   assert.equal(cleared.status,200);
