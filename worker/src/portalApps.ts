@@ -44,7 +44,10 @@ export interface AppOperationDef {
 export interface ArtifactRecord {
   id: string;
   tenantId: string;
-  projectId: string;
+  /** Set for a project's app; null for an app of the whole product. */
+  projectId: string | null;
+  /** Set for an app of the whole product; null for a project's app (its product is the project's). */
+  productId: string | null;
   slug: string;
   name: string;
   mode: ArtifactMode;
@@ -345,7 +348,8 @@ function toArtifact(row: SqlRow): ArtifactRecord {
   return {
     id: String(row.id),
     tenantId: String(row.tenant_id),
-    projectId: String(row.project_id),
+    projectId: row.project_id == null ? null : String(row.project_id),
+    productId: row.product_id == null ? null : String(row.product_id),
     slug: String(row.slug),
     name: String(row.name),
     mode: row.mode as ArtifactMode,
@@ -467,7 +471,9 @@ export async function createArtifact(
   env: Env,
   input: {
     tenantId: string;
-    projectId: string;
+    /** Exactly one of projectId and productId: what the app is attached to. */
+    projectId?: string | null;
+    productId?: string | null;
     slug: string;
     name: string;
     mode: ArtifactMode;
@@ -477,6 +483,16 @@ export async function createArtifact(
   },
 ): Promise<ArtifactRecord> {
   if (!SLUG_RE.test(input.slug)) throw new Error(`invalid_slug: ${input.slug}`);
+  const projectId = input.projectId || null;
+  const productId = input.productId || null;
+  if (!projectId && !productId) throw new Error('scope_required: attach the app to a project or a product');
+  if (projectId && productId) throw new Error('scope_ambiguous: attach the app to a project or a product, not both');
+  if (productId) {
+    // A product-level app lives in the product's own workspace.
+    const product = await firstRow(env, `SELECT owner_tenant_id FROM products WHERE id = ?`, [productId]);
+    if (!product) throw new Error(`product_not_found: ${productId}`);
+    if (product.owner_tenant_id !== input.tenantId) throw new Error(`product_not_in_tenant: ${productId}`);
+  }
   if (input.mode !== 'portal_app' && input.mode !== 'external_target') {
     throw new Error(`invalid_mode: ${input.mode}`);
   }
@@ -498,14 +514,15 @@ export async function createArtifact(
   const t = now();
   await env.DB.prepare(
     `INSERT INTO artifacts
-       (id, tenant_id, project_id, slug, name, mode, app_kind, visibility,
+       (id, tenant_id, project_id, product_id, slug, name, mode, app_kind, visibility,
         manifest_json, chassis_version, status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
   )
     .bind(
       id,
       input.tenantId,
-      input.projectId,
+      projectId,
+      productId,
       input.slug,
       input.name,
       input.mode,
@@ -522,7 +539,11 @@ export async function createArtifact(
   return created;
 }
 
-export async function listArtifacts(env: Env, tenantId: string, projectId?: string): Promise<ArtifactRecord[]> {
+export async function listArtifacts(env: Env, tenantId: string, projectId?: string, productId?: string): Promise<ArtifactRecord[]> {
+  if (productId && !projectId) {
+    const rows = await allRows(env, `SELECT * FROM artifacts WHERE tenant_id = ? AND product_id = ? ORDER BY created_at, id`, [tenantId, productId]);
+    return rows.map(toArtifact);
+  }
   const rows = projectId
     ? await allRows(
         env,
@@ -852,14 +873,19 @@ export async function invokePortalAppOperation(
   });
   if (!decision.allowed) return { ok: false, error: `forbidden:${decision.reason ?? 'denied'}` };
 
-  // P10/I3: an open breaker on the project halts app traffic.
-  const breaker = await getBreakerState(env, 'project', artifact.projectId);
+  // P10/I3: an open breaker on the project halts app traffic. A product-level
+  // app answers to its product's main project.
+  const breakerProjectId = artifact.projectId
+    ?? (artifact.productId
+      ? ((await firstRow(env, `SELECT main_project_id FROM products WHERE id = ?`, [artifact.productId]))?.main_project_id as string | null | undefined) ?? null
+      : null);
+  const breaker = breakerProjectId ? await getBreakerState(env, 'project', breakerProjectId) : null;
   if (breaker) return { ok: false, error: `breaker_open:${breaker.tripKind}` };
 
   // P10/I2: serving_compute ops answer only to serving/all-class budgets.
   const budget = await evaluateBudget(env, {
     tenantId: input.tenantId,
-    projectId: artifact.projectId,
+    projectId: artifact.projectId ?? undefined,
     category: 'serving_compute',
   });
   if (!budget.allowed) return { ok: false, error: `budget:${budget.action}` };
@@ -909,7 +935,7 @@ export async function invokePortalAppOperation(
   // I1: attribute the serving compute to tenant -> project -> principal.
   await recordMeterEvent(env, {
     tenantId: input.tenantId,
-    projectId: artifact.projectId,
+    projectId: artifact.projectId ?? undefined,
     principalId: input.principalId,
     category: 'serving_compute',
     units: 1,

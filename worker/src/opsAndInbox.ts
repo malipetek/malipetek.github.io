@@ -549,7 +549,8 @@ type OpsProjectRow = {
 type OpsArtifactRow = {
   id: string;
   tenant_id: string;
-  project_id: string;
+  project_id: string | null;
+  product_id?: string | null;
   slug: string;
   name: string | null;
   mode: string;
@@ -559,6 +560,17 @@ type OpsArtifactRow = {
   production_release_id: string | null;
   chassis_version: string | null;
   updated_at: number;
+};
+
+type OpsProductRow = {
+  id: string;
+  slug: string;
+  name: string | null;
+  is_default: number;
+  factory_enabled: number;
+  owner_tenant_id: string | null;
+  main_project_id: string | null;
+  main_project_name: string | null;
 };
 
 type OpsAutomationCountRow = { project_id: string | null; total: number | null; enabled: number | null };
@@ -603,8 +615,10 @@ export interface FactoryOpsProductProjectView extends FactoryOpsProjectView {
 }
 
 export interface FactoryOpsProductAppView extends FactoryOpsAppView {
-  projectId: string;
-  projectName: string;
+  /** 'product': an app of the whole product; 'project': one project's helper. */
+  attachedTo: 'product' | 'project';
+  projectId: string | null;
+  projectName: string | null;
 }
 
 export interface FactoryOpsProductView {
@@ -647,7 +661,7 @@ export async function getCrossTenantAppsView(env: Pick<Env, 'DB'>): Promise<{
   clients: FactoryOpsClientView[];
   totals: { clients: number; products: number; projects: number; apps: number; live: number; pendingApprovals: number };
 }> {
-  const [tenantRows, projectRows, artifactRows, automationRows, pendingRows, everyappCheckRows] = await Promise.all([
+  const [tenantRows, projectRows, artifactRows, automationRows, pendingRows, everyappCheckRows, productRows] = await Promise.all([
     env.DB.prepare(
       `SELECT t.id, t.slug, t.name, t.owner_user_id, u.name AS owner_name
          FROM tenants t LEFT JOIN users u ON u.id = t.owner_user_id`,
@@ -664,7 +678,7 @@ export async function getCrossTenantAppsView(env: Pick<Env, 'DB'>): Promise<{
          LEFT JOIN projects mp ON mp.id = pr.main_project_id`,
     ).all<OpsProjectRow>(),
     env.DB.prepare(
-      `SELECT id, tenant_id, project_id, slug, name, mode, app_kind, status,
+      `SELECT id, tenant_id, project_id, product_id, slug, name, mode, app_kind, status,
               preview_release_id, production_release_id, chassis_version, updated_at
          FROM artifacts`,
     ).all<OpsArtifactRow>(),
@@ -697,6 +711,12 @@ export async function getCrossTenantAppsView(env: Pick<Env, 'DB'>): Promise<{
       `SELECT project_id, integration, ok, detail, checked_at
          FROM project_integration_checks WHERE integration = 'everyapp'`,
     ).all<OpsEveryAppCheckRow>(),
+    env.DB.prepare(
+      `SELECT pr.id, pr.slug, pr.name, pr.is_default, pr.factory_enabled, pr.owner_tenant_id, pr.main_project_id,
+              mp.name AS main_project_name
+         FROM products pr LEFT JOIN projects mp ON mp.id = pr.main_project_id
+        WHERE pr.id IN (SELECT product_id FROM artifacts WHERE product_id IS NOT NULL)`,
+    ).all<OpsProductRow>(),
   ]);
 
   const tenants = tenantRows.results ?? [];
@@ -711,6 +731,34 @@ export async function getCrossTenantAppsView(env: Pick<Env, 'DB'>): Promise<{
     tenantsByOwner.set(tenant.owner_user_id, owned);
   }
   const artifactsByProject = groupRows(artifacts, (row) => row.project_id);
+  const artifactsByProduct = groupRows(artifacts, (row) => row.product_id ?? null);
+  const productGroupById = new Map<string, FactoryOpsProductView>();
+  const appView = (row: OpsArtifactRow, everyappTarget: unknown, everyappStatuses: Map<string, { id: string; status: string; ready: boolean }>): FactoryOpsAppView => {
+    const appRuntime: FactoryOpsAppView['runtime'] = row.mode === 'portal_app' ? 'portal' : everyappTarget ? 'everyapp' : 'external';
+    const everyappStatus = appRuntime === 'everyapp' ? everyappStatuses.get(row.slug) : undefined;
+    const provenanceStage = row.production_release_id
+      ? 'production'
+      : row.preview_release_id
+        ? 'preview'
+        : row.mode === 'portal_app'
+          ? 'draft'
+          : 'unknown';
+    return {
+      id: row.id,
+      slug: row.slug,
+      name: nonEmpty(row.name) ?? row.slug,
+      mode: row.mode,
+      runtime: appRuntime,
+      releaseStage: everyappStatus?.status ?? provenanceStage,
+      live: row.status === 'active' && (everyappStatus ? ['live', 'active'].includes(everyappStatus.status.toLowerCase()) : Boolean(row.production_release_id)),
+      appKind: row.app_kind ?? null,
+      status: row.status,
+      previewReleaseId: row.preview_release_id ?? null,
+      productionReleaseId: row.production_release_id ?? null,
+      chassisVersion: row.chassis_version ?? null,
+      updatedAt: Number(row.updated_at ?? 0),
+    };
+  };
   const automationsByProject = new Map(
     (automationRows.results ?? [])
       .filter((row) => row.project_id)
@@ -776,32 +824,7 @@ export async function getCrossTenantAppsView(env: Pick<Env, 'DB'>): Promise<{
       productGroupsByClient.set(client, new Map());
     }
 
-    const apps = appRows.map((row) => {
-      const appRuntime: FactoryOpsAppView['runtime'] = row.mode === 'portal_app' ? 'portal' : everyappTarget ? 'everyapp' : 'external';
-      const everyappStatus = appRuntime === 'everyapp' ? everyappStatuses.get(row.slug) : undefined;
-      const provenanceStage = row.production_release_id
-        ? 'production'
-        : row.preview_release_id
-          ? 'preview'
-          : row.mode === 'portal_app'
-            ? 'draft'
-            : 'unknown';
-      return {
-        id: row.id,
-        slug: row.slug,
-        name: nonEmpty(row.name) ?? row.slug,
-        mode: row.mode,
-        runtime: appRuntime,
-        releaseStage: everyappStatus?.status ?? provenanceStage,
-        live: row.status === 'active' && (everyappStatus ? ['live', 'active'].includes(everyappStatus.status.toLowerCase()) : Boolean(row.production_release_id)),
-        appKind: row.app_kind ?? null,
-        status: row.status,
-        previewReleaseId: row.preview_release_id ?? null,
-        productionReleaseId: row.production_release_id ?? null,
-        chassisVersion: row.chassis_version ?? null,
-        updatedAt: Number(row.updated_at ?? 0),
-      };
-    });
+    const apps = appRows.map((row) => appView(row, everyappTarget, everyappStatuses));
     const pendingApprovals = pendingByProject.get(project.id) ?? 0;
     const projectName = nonEmpty(project.name) ?? project.slug;
     const projectView: FactoryOpsProjectView = {
@@ -837,12 +860,13 @@ export async function getCrossTenantAppsView(env: Pick<Env, 'DB'>): Promise<{
         totals: { apps: 0, live: 0, pendingApprovals: 0 },
       };
       productGroups.set(productKey, productGroup);
+      if (project.product_id) productGroupById.set(project.product_id, productGroup);
     }
     productGroup.projects.push({
       ...projectView,
       isMain: project.product_id ? project.id === project.product_main_project_id : true,
     });
-    productGroup.apps.push(...apps.map((app) => ({ ...app, projectId: project.id, projectName })));
+    productGroup.apps.push(...apps.map((app) => ({ ...app, attachedTo: 'project' as const, projectId: project.id, projectName })));
     productGroup.totals.apps += apps.length;
     productGroup.totals.live += apps.filter((app) => app.live).length;
     productGroup.totals.pendingApprovals += pendingApprovals;
@@ -851,6 +875,42 @@ export async function getCrossTenantAppsView(env: Pick<Env, 'DB'>): Promise<{
     totals.apps += apps.length;
     totals.live += apps.filter((app) => app.live).length;
     totals.pendingApprovals += pendingApprovals;
+  }
+
+  // Apps of a whole product: into the product's group, or a group of their own
+  // under the product's workspace when none of its projects is listed.
+  for (const product of productRows.results ?? []) {
+    const rows = (artifactsByProduct.get(product.id) ?? []).slice().sort((a, b) => a.slug.localeCompare(b.slug));
+    if (rows.length === 0) continue;
+    let group = productGroupById.get(product.id);
+    if (!group) {
+      const tenant = (product.owner_tenant_id ? tenantById.get(product.owner_tenant_id) : undefined) ?? tenantById.get(rows[0].tenant_id);
+      const key = tenant ? `tenant:${tenant.id}` : `product:${product.id}`;
+      let client = clients.get(key);
+      if (!client) {
+        client = { tenantId: tenant?.id ?? null, name: nonEmpty(tenant?.name) ?? nonEmpty(tenant?.owner_name), ownerUserId: tenant?.owner_user_id ?? null, projects: [], products: [] };
+        clients.set(key, client);
+        productGroupsByClient.set(client, new Map());
+      }
+      group = {
+        productId: product.id,
+        name: nonEmpty(product.name) ?? nonEmpty(product.main_project_name) ?? product.slug,
+        isDefault: Boolean(product.is_default),
+        factoryEnabled: Boolean(product.factory_enabled),
+        mainProjectId: product.main_project_id ?? null,
+        projects: [],
+        apps: [],
+        totals: { apps: 0, live: 0, pendingApprovals: 0 },
+      };
+      productGroupsByClient.get(client)!.set(`product:${product.id}`, group);
+      productGroupById.set(product.id, group);
+    }
+    const apps = rows.map((row) => appView(row, null, new Map()));
+    group.apps.push(...apps.map((app) => ({ ...app, attachedTo: 'product' as const, projectId: null, projectName: null })));
+    group.totals.apps += apps.length;
+    group.totals.live += apps.filter((app) => app.live).length;
+    totals.apps += apps.length;
+    totals.live += apps.filter((app) => app.live).length;
   }
 
   const sortProjects = (a: FactoryOpsProjectView, b: FactoryOpsProjectView) =>
@@ -862,7 +922,8 @@ export async function getCrossTenantAppsView(env: Pick<Env, 'DB'>): Promise<{
           ...product,
           projects: product.projects.sort(sortProjects),
           apps: product.apps.sort(
-            (a, b) => a.projectName.localeCompare(b.projectName) || a.slug.localeCompare(b.slug) || a.id.localeCompare(b.id),
+            // Product apps first, then each project's helpers.
+            (a, b) => (a.projectName ?? '').localeCompare(b.projectName ?? '') || a.slug.localeCompare(b.slug) || a.id.localeCompare(b.id),
           ),
         }))
         .sort((a, b) => a.name.localeCompare(b.name) || (a.productId ?? '').localeCompare(b.productId ?? ''));

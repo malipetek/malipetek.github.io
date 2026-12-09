@@ -1103,7 +1103,7 @@ test('first preview: the client is not charged for it, and the run cost is still
 test('mcp: the admin connector can read the portfolio, its work and the clients', () => {
   const admin = toolsFor('portal', { kind: 'admin' } as never) as { name: string; annotations?: { readOnlyHint?: boolean } }[];
   const names = new Set(admin.map((tool) => tool.name));
-  for (const name of ['owner_projects', 'owner_project_work', 'owner_clients', 'owner_queue', 'owner_runs', 'owner_products', 'owner_product', 'owner_product_create', 'owner_product_update', 'product_set_main_project', 'owner_product_move_project', 'owner_product_delete', 'factory_apps']) {
+  for (const name of ['owner_projects', 'owner_project_work', 'owner_clients', 'owner_queue', 'owner_runs', 'owner_products', 'owner_product', 'owner_product_create', 'owner_product_update', 'product_set_main_project', 'owner_product_move_project', 'owner_product_delete', 'factory_apps', 'factory_add_app']) {
     assert.ok(names.has(name), `${name} is advertised to the admin`);
   }
   assert.equal(admin.find((tool) => tool.name === 'factory_apps')?.annotations?.readOnlyHint, true);

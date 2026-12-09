@@ -518,17 +518,38 @@ export const CLIENT_TOOLS: ClientTool[] = [
   {
     name: 'factory_artifacts',
     title: 'Tenant artifacts',
-    description: 'List Portal Apps and External/Adopted Targets for a tenant (optionally filtered by project_id).',
+    description: 'List Portal Apps and External/Adopted Targets for a tenant (optionally filtered by project_id, or by product_id for the apps of a whole product).',
     inputSchema: {
       type: 'object',
       properties: {
         tenant_id: { type: 'string' },
         project_id: { type: 'string' },
+        product_id: { type: 'string' },
       },
       required: ['tenant_id'],
       additionalProperties: false,
     },
     readOnly: true,
+  },
+  {
+    name: 'factory_add_app',
+    title: 'Add an app',
+    description: 'Add an app (a draft, no code yet) to a whole product or to one of its projects. Give product_id for an app of the whole product (a marketing app), or project_id for a helper of one project (an SEO tracker for the website); never both. tenant_id is the product\'s or project\'s workspace. mode is portal_app (hosted by PTech; needs app_kind) or external_target (runs on the client\'s EveryApp gateway).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tenant_id: { type: 'string' },
+        product_id: { type: 'string' },
+        project_id: { type: 'string' },
+        name: { type: 'string' },
+        slug: { type: 'string', description: 'lowercase letters, digits and dashes' },
+        mode: { type: 'string', enum: ['portal_app', 'external_target'] },
+        app_kind: { type: 'string', enum: ['web_ui', 'api', 'scheduled', 'bot', 'widget'] },
+      },
+      required: ['tenant_id', 'name', 'slug', 'mode'],
+      additionalProperties: false,
+    },
+    readOnly: false,
   },
   {
     name: 'factory_automations',
@@ -1034,8 +1055,23 @@ export async function callClientTool(env: Env, ctx: Ctx, token: string | null, n
     case 'factory_artifacts': {
       const tid = encodeURIComponent(String(args.tenant_id ?? '').trim());
       if (!tid) throw new Error('bad_request: tenant_id is required.');
-      const pid = typeof args.project_id === 'string' && args.project_id.trim() ? `?projectId=${encodeURIComponent(args.project_id.trim())}` : '';
+      const pid = typeof args.project_id === 'string' && args.project_id.trim()
+        ? `?projectId=${encodeURIComponent(args.project_id.trim())}`
+        : typeof args.product_id === 'string' && args.product_id.trim()
+          ? `?productId=${encodeURIComponent(args.product_id.trim())}`
+          : '';
       return factoryCall(env, ctx, token, 'GET', `/factory/tenants/${tid}/artifacts${pid}`);
+    }
+    case 'factory_add_app': {
+      const tid = encodeURIComponent(String(args.tenant_id ?? '').trim());
+      if (!tid) throw new Error('bad_request: tenant_id is required.');
+      const text = (key: string) => (typeof args[key] === 'string' && (args[key] as string).trim() ? (args[key] as string).trim() : undefined);
+      const productId = text('product_id');
+      const projectId = text('project_id');
+      if (!productId === !projectId) throw new Error('bad_request: pass product_id (an app of the whole product) or project_id (a helper of one project), not both.');
+      return factoryCall(env, ctx, token, 'POST', `/factory/tenants/${tid}/artifacts`, {
+        productId, projectId, name: text('name'), slug: text('slug'), mode: text('mode'), appKind: text('app_kind') ?? null,
+      });
     }
     case 'factory_automations': {
       const tid = encodeURIComponent(String(args.tenant_id ?? '').trim());

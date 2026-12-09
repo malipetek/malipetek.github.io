@@ -47,6 +47,7 @@ type ProductProjectRow = {
   name: string;
   slug: string;
   owner_user_id: string | null;
+  tenant_id: string | null;
   product_id: string;
 };
 
@@ -70,7 +71,7 @@ async function productViews(env: Env, rows: ProductRow[]) {
   const marks = inList(rows);
   const [projects, artifactCounts, pendingCounts] = await Promise.all([
     env.DB.prepare(
-      `SELECT id, name, slug, owner_user_id, product_id
+      `SELECT id, name, slug, owner_user_id, product_id, tenant_id
          FROM projects
         WHERE product_id IN (${marks})
         ORDER BY slug ASC`,
@@ -78,13 +79,14 @@ async function productViews(env: Env, rows: ProductRow[]) {
       .bind(...ids)
       .all<ProductProjectRow>(),
     env.DB.prepare(
-      `SELECT p.product_id,
+      // A product's apps: its own (product_id) and its projects' (project_id).
+      `SELECT COALESCE(a.product_id, p.product_id) AS product_id,
               COUNT(CASE WHEN a.status != 'archived' THEN 1 END) AS app_count,
               COUNT(CASE WHEN a.production_release_id IS NOT NULL THEN 1 END) AS live_count
-         FROM projects p
-         JOIN artifacts a ON a.project_id = p.id
-        WHERE p.product_id IN (${marks})
-        GROUP BY p.product_id`,
+         FROM artifacts a
+         LEFT JOIN projects p ON p.id = a.project_id
+        WHERE COALESCE(a.product_id, p.product_id) IN (${marks})
+        GROUP BY COALESCE(a.product_id, p.product_id)`,
     )
       .bind(...ids)
       .all<ArtifactCountRow>(),
@@ -128,6 +130,7 @@ async function productViews(env: Env, rows: ProductRow[]) {
         slug: project.slug,
         isMain: project.id === row.main_project_id,
         ownerUserId: project.owner_user_id ?? null,
+        tenantId: project.tenant_id ?? null,
       })),
       appCount: Number(counts?.app_count ?? 0),
       liveCount: Number(counts?.live_count ?? 0),
@@ -253,13 +256,14 @@ products.get('/admin/products/:id', async (c) => {
   if (!row) return reply(c, { error: 'not_found' }, 404);
   const artifacts = await env.DB.prepare(
     `SELECT a.id, a.slug, a.mode, a.app_kind, a.status, a.preview_release_id, a.production_release_id,
-            a.updated_at, a.manifest_json, p.id AS project_id, p.name AS project_name
+            a.updated_at, a.manifest_json, a.name AS artifact_name, a.tenant_id,
+            p.id AS project_id, p.name AS project_name
        FROM artifacts a
-       JOIN projects p ON p.id = a.project_id
-      WHERE p.product_id = ?
+       LEFT JOIN projects p ON p.id = a.project_id
+      WHERE a.product_id = ? OR p.product_id = ?
       ORDER BY a.updated_at DESC, a.id ASC`,
   )
-    .bind(id)
+    .bind(id, id)
     .all<{
       id: string;
       slug: string;
@@ -270,8 +274,10 @@ products.get('/admin/products/:id', async (c) => {
       production_release_id: string | null;
       updated_at: number;
       manifest_json: string;
-      project_id: string;
-      project_name: string;
+      artifact_name: string | null;
+      tenant_id: string;
+      project_id: string | null;
+      project_name: string | null;
     }>();
   const apps = (artifacts.results ?? []).map((artifact) => {
     let manifestName: string | null = null;
@@ -284,15 +290,18 @@ products.get('/admin/products/:id', async (c) => {
     return {
       id: artifact.id,
       slug: artifact.slug,
-      name: manifestName ?? artifact.slug,
+      name: manifestName ?? artifact.artifact_name ?? artifact.slug,
       mode: artifact.mode,
       appKind: artifact.app_kind ?? null,
       status: artifact.status,
       previewReleaseId: artifact.preview_release_id ?? null,
       productionReleaseId: artifact.production_release_id ?? null,
       updatedAt: artifact.updated_at,
-      projectId: artifact.project_id,
-      projectName: artifact.project_name,
+      tenantId: artifact.tenant_id,
+      // 'product': an app of the whole product; 'project': one project's helper.
+      attachedTo: artifact.project_id ? 'project' : 'product',
+      projectId: artifact.project_id ?? null,
+      projectName: artifact.project_name ?? null,
     };
   });
   return reply(c, { product: { ...(await productView(env, row)), apps } });

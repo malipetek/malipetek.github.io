@@ -275,7 +275,8 @@ factoryApi.get('/factory/tenants/:tenantId/artifacts', async (c) => {
   const check = await requireGrant(c, tenantId, 'artifact:read', `tenant:${tenantId}`);
   if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
   const projectId = c.req.query('projectId') || undefined;
-  const artifacts = await listArtifacts(c.env, tenantId, projectId);
+  const productId = c.req.query('productId') || undefined;
+  const artifacts = await listArtifacts(c.env, tenantId, projectId, productId);
   return c.json({ artifacts });
 });
 
@@ -285,6 +286,7 @@ factoryApi.post('/factory/tenants/:tenantId/artifacts', async (c) => {
   if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
   const body = (await c.req.json().catch(() => null)) as {
     projectId?: string;
+    productId?: string;
     slug?: string;
     name?: string;
     mode?: ArtifactMode;
@@ -292,13 +294,15 @@ factoryApi.post('/factory/tenants/:tenantId/artifacts', async (c) => {
     visibility?: string;
     manifest?: Record<string, unknown>;
   } | null;
-  if (!body?.projectId || !body.slug || !body.name || !body.mode) {
+  // An app is attached to a project or, for the whole product, to a product.
+  if ((!body?.projectId && !body?.productId) || !body.slug || !body.name || !body.mode) {
     return c.json({ error: 'bad_request' }, 400);
   }
   try {
     const artifact = await createArtifact(c.env, {
       tenantId,
       projectId: body.projectId,
+      productId: body.productId,
       slug: body.slug,
       name: body.name,
       mode: body.mode,

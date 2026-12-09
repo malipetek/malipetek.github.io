@@ -313,6 +313,7 @@ test('product list and detail expose the main project, project roster, app count
     slug: 'main-website',
     isMain: true,
     ownerUserId: 'owner',
+    tenantId: projectsById.get(mainProjectId).tenantId,
   });
   assert.equal(projectsById.get(helperProjectId).isMain, false);
   assert.equal(row.appCount, 1, 'archived artifacts do not count as apps');
@@ -336,10 +337,12 @@ test('product list and detail expose the main project, project roster, app count
     previewReleaseId: 'rel-preview',
     productionReleaseId: 'rel-prod',
     updatedAt: 10,
+    tenantId: 'ten_owner',
+    attachedTo: 'project',
     projectId: mainProjectId,
     projectName: 'Main Website',
   });
-  assert.equal(appsById.get('art-archived').name, 'old-dashboard', 'without a manifest name the slug is the app name');
+  assert.equal(appsById.get('art-archived').name, 'Old dashboard', 'without a manifest name the app keeps its own name');
   assert.equal(JSON.stringify(body).includes('secret-value'), false, 'manifests and secrets never leave the route');
   assert.equal((await admin('GET', '/admin/products/not-there')).status, 404);
   const owner = await f.request('owner');
@@ -471,4 +474,46 @@ test('the owner product tools reach the same admin endpoints and their permissio
 
   const clientToken = await session('owner', 'products-client-session');
   await assert.rejects(callClientTool(f.env, ctx, clientToken, 'owner_products', {}), /forbidden/);
+});
+
+test('an app attaches to a whole product or to one project, never both or neither', async () => {
+  const f = await fixture();
+  const admin = await f.request('admin');
+  f.sql.exec(`INSERT OR IGNORE INTO tenants(id,slug,name,owner_user_id,created_at,updated_at) VALUES
+    ('ten_owner','ten-owner','Owner','owner',1,1), ('ten_other','ten-other','Other','advanced',1,1);`);
+  const suite = (await (await admin('POST', '/admin/products', { name: 'Suite', ownerTenantId: 'ten_owner' })).json()) as any;
+  assert.equal((await admin('POST', '/admin/projects', { name: 'Website', slug: 'website', ownerUserId: 'owner', productId: suite.id })).status, 201);
+  const websiteId = f.sql.prepare("SELECT id FROM projects WHERE slug = 'website'").get()!.id as string;
+  const { createArtifact, listArtifacts } = await import('../src/portalApps.ts');
+
+  const marketing = await createArtifact(f.env, { tenantId: 'ten_owner', productId: suite.id, slug: 'marketing', name: 'Marketing', mode: 'external_target' });
+  assert.equal(marketing.productId, suite.id);
+  assert.equal(marketing.projectId, null);
+  const seo = await createArtifact(f.env, { tenantId: 'ten_owner', projectId: websiteId, slug: 'seo', name: 'SEO', mode: 'external_target' });
+  assert.equal(seo.projectId, websiteId);
+  assert.equal(seo.productId, null);
+
+  await assert.rejects(createArtifact(f.env, { tenantId: 'ten_owner', slug: 'none', name: 'None', mode: 'external_target' }), /scope_required/);
+  await assert.rejects(createArtifact(f.env, { tenantId: 'ten_owner', productId: suite.id, projectId: websiteId, slug: 'both', name: 'Both', mode: 'external_target' }), /scope_ambiguous/);
+  await assert.rejects(createArtifact(f.env, { tenantId: 'ten_other', productId: suite.id, slug: 'stray', name: 'Stray', mode: 'external_target' }), /product_not_in_tenant/);
+  assert.throws(() => f.sql.exec(`INSERT INTO artifacts(id,tenant_id,project_id,product_id,slug,name,mode,created_at,updated_at)
+    VALUES ('x','ten_owner','${websiteId}','${suite.id}','x','x','external_target',1,1)`), /CHECK/);
+
+  assert.deepEqual((await listArtifacts(f.env, 'ten_owner', undefined, suite.id)).map((a) => a.slug), ['marketing']);
+  assert.deepEqual((await listArtifacts(f.env, 'ten_owner', websiteId)).map((a) => a.slug), ['seo']);
+
+  const row = ((await (await admin('GET', '/admin/products')).json()) as any).products.find((p: any) => p.id === suite.id);
+  assert.equal(row.appCount, 2, 'the product counts its own apps and its projects\' apps');
+  const detail = ((await (await admin('GET', `/admin/products/${suite.id}`)).json()) as any).product;
+  const bySlug = new Map(detail.apps.map((app: any) => [app.slug, app]));
+  assert.equal(bySlug.get('marketing').attachedTo, 'product');
+  assert.equal(bySlug.get('marketing').projectId, null);
+  assert.equal(bySlug.get('seo').attachedTo, 'project');
+  assert.equal(bySlug.get('seo').projectName, 'Website');
+
+  const { getCrossTenantAppsView } = await import('../src/opsAndInbox.ts');
+  const view = await getCrossTenantAppsView(f.env);
+  const group = view.clients.flatMap((c) => c.products).find((p) => p.productId === suite.id)!;
+  assert.deepEqual(group.apps.map((a) => [a.slug, a.attachedTo]), [['marketing', 'product'], ['seo', 'project']]);
+  assert.equal(group.totals.apps, 2);
 });
