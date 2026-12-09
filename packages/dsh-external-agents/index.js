@@ -652,6 +652,11 @@ export class AcpConnection {
       configOptions: Array.isArray(result?.configOptions) ? result.configOptions : [],
       modes: result?.modes,
       transcript: [],
+      // The key this session answers to, and the prompt in flight — carried on
+      // the record so a queued turn knows whose session it holds and so a second
+      // prompt waits instead of racing it.
+      key,
+      queue: null,
       sink: null,
       permission: null,
       permissions: [],
@@ -764,6 +769,9 @@ export class AcpConnection {
       configOptions: Array.isArray(result?.configOptions) ? result.configOptions : [],
       modes: result?.modes,
       transcript: [],
+      /** The key this session answers to, and the prompt in flight. */
+      key,
+      queue: null,
       sink: null,
       /** Per-turn permission handler, when the caller supplied one. */
       permission: null,
@@ -878,6 +886,33 @@ export class AcpConnection {
   async prompt(text, options = {}) {
     const key = options.key ?? DEFAULT_KEY;
     const session = await this.ensureSession(options.cwd, key);
+    // ACP keeps one conversation per session, and this class keeps one update
+    // sink on it. A second prompt arriving while the first is in flight installs
+    // its own sink, so the first turn's text lands in the second caller's result
+    // and the first comes back empty. That is not hypothetical: a title request
+    // routed to the same session stole a whole answer and reported it as the
+    // title, while the turn the user was waiting for finished with no text at
+    // all. Prompts therefore queue per session; the turn in flight finishes
+    // first, whatever asked second.
+    const previousTurn = session.queue ?? Promise.resolve();
+    const turn = previousTurn.then(() => this.#promptOnce(text, session, options), () => this.#promptOnce(text, session, options));
+    session.queue = turn.catch(() => {});
+    return turn;
+  }
+
+  /**
+   * One prompt on an already-established session.
+   *
+   * Split from {@link prompt} so the queue has something to serialise: this is
+   * the body that installs the sink and reads it back.
+   *
+   * @param text - the task for the external agent.
+   * @param session - the session record this prompt owns while it runs.
+   * @param options - `timeoutMs`, an update sink, and an abort signal.
+   * @returns the assistant text, every update, and the ACP stop reason.
+   */
+  async #promptOnce(text, session, options) {
+    const key = session.key;
     const previous = session.sink;
     const previousPermission = session.permission;
     // A new turn supersedes anything the agent said after the previous one.

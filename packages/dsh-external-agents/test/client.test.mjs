@@ -130,6 +130,25 @@ test('a slow but progressing turn is not killed by the idle timer', async () => 
   }
 });
 
+test('two prompts on one session queue instead of stealing each other\'s answer', async () => {
+  // What a title request did: the harness asked the same ACP session for a title
+  // while the user's turn was in flight, the second prompt installed its own
+  // sink, and the user's answer arrived as the title while their turn finished
+  // with no text at all. Prompts queue per session now.
+  const connection = mockConnection();
+  try {
+    const [first, second] = await Promise.all([
+      connection.prompt('SLOW first turn'),
+      connection.prompt('second turn'),
+    ]);
+    assert.match(first.text, /SLOW-DONE/, 'the turn in flight keeps its own answer');
+    assert.doesNotMatch(first.text, /Hello/, 'and does not receive the other turn\'s text');
+    assert.match(second.text, /Hello/, 'the queued prompt is answered after it');
+  } finally {
+    connection.dispose();
+  }
+});
+
 test('a missing command reports which command was missing', async () => {
   const connection = mockConnection({ command: 'definitely-not-installed-xyz' });
   try {
