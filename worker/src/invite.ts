@@ -52,7 +52,7 @@ export function inviteAgentPrompt(input: {
   invite: NonNullable<Integration['invite']>;
 }): string {
   const { invite } = input;
-  const app = input.appId ? `the app ${input.appId} (${input.projectName})` : `the ${input.projectName} app`;
+  const app = input.appId ? `the app ${input.appId} (${input.projectName})` : `the app “${input.projectName}”`;
   return [
     `Please give PTech access to ${app} in ${input.label}, using my signed-in browser.`,
     '',
