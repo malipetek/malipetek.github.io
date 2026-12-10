@@ -20,7 +20,7 @@
 import { buildDefaultWorkPacket, parseHouseRules, parseProtectedAreas } from './factory.ts';
 import { normalizeGitHubRepo, verifyProjectGitHub, type GitHubVerificationResult, type GitHubVerifyReason } from './ghapp.ts';
 import { deriveEveryAppSteps, EVERYAPP_STEP_IDS } from './everyapp.ts';
-import { readDeployTarget, type DeployTarget } from './hosting.ts';
+import { describeTarget, readDeployTarget, type DeployTarget } from './hosting.ts';
 import { verifyIntegration } from './integrations.ts';
 import { portalLinks } from './links.ts';
 import { createXcodeCloudWorkflow, inspectProjectPipelines, type ProjectPipelines } from './pipelines.ts';
@@ -853,7 +853,7 @@ export function deriveOnboarding(facts: OnboardingFacts, viewerIn: OnboardingVie
     if (target) {
       const where = target.provider === 'everyapp'
         ? `EveryApp gateway ${target.gatewayDomain} · app ${target.appId} · branch ${target.productionBranch}`
-        : `${target.kind === 'workers' ? 'Workers' : 'Pages'} project ${target.name} · branch ${target.productionBranch}`;
+        : `${describeTarget(target)} · branch ${target.productionBranch}`;
       if (target.connectionId) {
         const grants = facts.ownerCloudflare;
         const grant = grants?.find((g) => g.id === target.connectionId) ?? null;

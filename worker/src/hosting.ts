@@ -64,7 +64,70 @@ export type EveryAppTarget = {
   builds: 'fleet';
 };
 
-export type DeployTarget = CloudflareTarget | EveryAppTarget;
+/**
+ * An app released through a store: the App Store (an iOS app, named by its
+ * bundle id) or Google Play (an Android app, named by its package name).
+ * `builds` says who turns a branch into a store build: 'provider' when the
+ * store's own CI builds the connected repo (Xcode Cloud), 'fleet' when our
+ * runners build and upload it with the project's store key, 'manual' when a
+ * person uploads builds by hand. Store credentials are API keys kept with the
+ * project's secrets; neither store offers OAuth for this.
+ */
+export type StoreTarget = {
+  provider: 'app-store' | 'google-play';
+  kind: 'ios-app' | 'android-app';
+  name: string;
+  productionBranch: string;
+  builds: 'provider' | 'fleet' | 'manual';
+  /** Whose store account it ships under, as people know it (an email or team name). */
+  account?: string;
+  /** Store targets never borrow a Cloudflare grant. */
+  connectionId?: undefined;
+  accountId?: undefined;
+};
+
+export type DeployTarget = CloudflareTarget | EveryAppTarget | StoreTarget;
+
+/** Where a target goes live, in the words people use: one wording for every surface. */
+export function describeTarget(target: {
+  provider: string; kind: string; name: string; gatewayDomain?: string; builds?: string; account?: string;
+}): string {
+  switch (target.provider) {
+    case 'everyapp':
+      return `EveryApp ${target.kind === 'gateway' ? 'gateway' : `app ${target.name}`} on ${target.gatewayDomain ?? 'your gateway'}`;
+    case 'app-store':
+      return `App Store app ${target.name}${target.builds === 'provider' ? ', built by Xcode Cloud' : target.builds === 'manual' ? ', uploaded by hand' : ''}${target.account ? ` (${target.account})` : ''}`;
+    case 'google-play':
+      return `Google Play app ${target.name}${target.builds === 'manual' ? ', uploaded by hand' : ''}${target.account ? ` (${target.account})` : ''}`;
+    default:
+      return target.kind === 'pages' ? `Cloudflare Pages (${target.name})` : `Cloudflare Workers (${target.name})`;
+  }
+}
+
+const STORE_KIND = { 'app-store': 'ios-app', 'google-play': 'android-app' } as const;
+/** A bundle id or package name: `com.example.app`, `malipetek.rentalmanagement`. */
+const STORE_APP_ID = /^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)+$/;
+
+function parseStoreTarget(body: Record<string, unknown>): StoreTarget | { error: string } {
+  const provider = body.provider as 'app-store' | 'google-play';
+  const kind = STORE_KIND[provider];
+  if (body.kind !== undefined && body.kind !== kind) return { error: 'bad_kind' };
+  const name = typeof body.name === 'string' ? body.name.trim() : '';
+  if (name.length > 155 || !STORE_APP_ID.test(name)) return { error: 'bad_name' };
+  const branch = body.productionBranch === undefined || body.productionBranch === '' ? 'main' : body.productionBranch;
+  if (typeof branch !== 'string' || !BRANCH.test(branch)) return { error: 'bad_branch' };
+  const builds = body.builds === undefined ? 'manual' : body.builds;
+  if (builds !== 'provider' && builds !== 'fleet' && builds !== 'manual') return { error: 'bad_builds' };
+  // Only the App Store has a store-side CI (Xcode Cloud).
+  if (builds === 'provider' && provider !== 'app-store') return { error: 'bad_builds' };
+  const target: StoreTarget = { provider, kind, name, productionBranch: branch, builds };
+  if (body.account !== undefined && body.account !== null && body.account !== '') {
+    const account = typeof body.account === 'string' ? body.account.trim() : '';
+    if (!account || account.length > 120) return { error: 'bad_account' };
+    target.account = account;
+  }
+  return target;
+}
 
 /** The project owner's Cloudflare grant, as the admin sees it. */
 /** A grant the project may use; `owner` when it is the project owner's own. */
@@ -484,6 +547,7 @@ export function parseDeployTarget(raw: unknown): DeployTarget | null | { error: 
   if (!raw || typeof raw !== 'object') return { error: 'bad_target' };
   const body = raw as Record<string, unknown>;
   if (body.provider === 'everyapp') return parseEveryAppTarget(body);
+  if (body.provider === 'app-store' || body.provider === 'google-play') return parseStoreTarget(body);
   if (body.provider !== undefined && body.provider !== 'cloudflare') return { error: 'bad_provider' };
   const kind = body.kind;
   if (kind !== 'pages' && kind !== 'workers') return { error: 'bad_kind' };
@@ -543,5 +607,8 @@ export function deployTargetEnv(target: DeployTarget | null, options: { everyapp
     PTECH_DEPLOY_NAME: target.name,
     PTECH_DEPLOY_PRODUCTION_BRANCH: target.productionBranch,
     PTECH_DEPLOY_BUILDS: target.builds ?? 'fleet',
+    ...(target.provider === 'app-store' || target.provider === 'google-play'
+      ? { PTECH_DEPLOY_APP_ID: target.name, ...(target.account ? { PTECH_DEPLOY_ACCOUNT: target.account } : {}) }
+      : {}),
   };
 }

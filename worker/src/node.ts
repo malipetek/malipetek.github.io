@@ -725,7 +725,9 @@ node.get('/node/runs/:runId/credentials', async (c) => {
   // minted — not even a read-only one.
   const target = readDeployTarget(project.deploy_target);
   let cloudflareAbsent: string | null = null;
-  if (target?.builds === 'provider') {
+  if (target?.builds === 'provider' || target?.provider === 'app-store' || target?.provider === 'google-play') {
+    // The provider builds it, or it ships to a store: the run is told where it
+    // goes (store keys, when the project holds them, come from its secrets).
     Object.assign(env, deployTargetEnv(target));
   } else if (target?.connectionId && target.accountId) {
     const grant = await connectionForAccount(c.env, project.id, target.connectionId, target.accountId).catch(() => null);

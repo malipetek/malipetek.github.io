@@ -1876,7 +1876,7 @@ portal.get('/portal/me', async (c) => {
               {
                 id: `target:${target.kind}:${target.name}`,
                 name: target.name,
-                url: target.provider === 'everyapp' ? `https://${target.gatewayDomain}` : target.kind === 'pages' ? `https://${target.name}.pages.dev` : null,
+                url: target.provider === 'everyapp' ? `https://${target.gatewayDomain}` : target.provider === 'cloudflare' && target.kind === 'pages' ? `https://${target.name}.pages.dev` : null,
                 live: true,
                 deploys: 1,
               },

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cloudflareApiBase, deployTargetEnv, detectProviderBuild, listDomains, listPages, listWorkerBuilds, listWorkers, normalizeRepo, parseDeployTarget, pickConnection, readDeployTarget, repointTarget } from '../src/hosting.ts';
+import { cloudflareApiBase, deployTargetEnv, describeTarget, detectProviderBuild, listDomains, listPages, listWorkerBuilds, listWorkers, normalizeRepo, parseDeployTarget, pickConnection, readDeployTarget, repointTarget } from '../src/hosting.ts';
 import { GH_API, githubApiBase } from '../src/ghapp.ts';
 import type { Env } from '../src/shared.ts';
 
@@ -282,4 +282,23 @@ test('hosting: reconnecting moves a target off the grant it replaced, never off 
   // A token-based target, or one already on the new grant.
   assert.equal(repointTarget({ ...target, connectionId: undefined }, [12], 12, [{ id: 'acc' }]), null);
   assert.equal(repointTarget({ ...target, connectionId: 12 }, [12], 12, [{ id: 'acc' }]), null);
+});
+
+test('hosting: an app-store or Google Play target names the app, who builds it and whose account', () => {
+  assert.deepEqual(parseDeployTarget({ provider: 'app-store', name: 'malipetek.rentalmanagement', builds: 'provider', account: 'malipetek@gmail.com' }), {
+    provider: 'app-store', kind: 'ios-app', name: 'malipetek.rentalmanagement', productionBranch: 'main', builds: 'provider', account: 'malipetek@gmail.com',
+  });
+  assert.deepEqual(parseDeployTarget({ provider: 'google-play', name: 'online.malipetek.rentalmanagement' }), {
+    provider: 'google-play', kind: 'android-app', name: 'online.malipetek.rentalmanagement', productionBranch: 'main', builds: 'manual',
+  });
+  // Google Play has no store-side CI; ids must look like ids; kinds must match the store.
+  assert.deepEqual(parseDeployTarget({ provider: 'google-play', name: 'a.b', builds: 'provider' }), { error: 'bad_builds' });
+  assert.deepEqual(parseDeployTarget({ provider: 'app-store', name: 'nodots' }), { error: 'bad_name' });
+  assert.deepEqual(parseDeployTarget({ provider: 'app-store', name: 'a.b', kind: 'android-app' }), { error: 'bad_kind' });
+  const env = deployTargetEnv(readDeployTarget(JSON.stringify({ provider: 'app-store', name: 'malipetek.rentalmanagement', builds: 'provider' })));
+  assert.equal(env.PTECH_DEPLOY_PROVIDER, 'app-store');
+  assert.equal(env.PTECH_DEPLOY_APP_ID, 'malipetek.rentalmanagement');
+  assert.equal(env.PTECH_DEPLOY_BUILDS, 'provider');
+  assert.equal(describeTarget({ provider: 'app-store', kind: 'ios-app', name: 'a.b', builds: 'provider' }), 'App Store app a.b, built by Xcode Cloud');
+  assert.equal(describeTarget({ provider: 'google-play', kind: 'android-app', name: 'a.b', builds: 'manual', account: 'x@y' }), 'Google Play app a.b, uploaded by hand (x@y)');
 });

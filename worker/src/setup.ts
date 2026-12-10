@@ -11,6 +11,7 @@
  * `unknown`, never `ready` — a panel that claims a site is ready because its
  * form was filled in is worse than one that says it does not know.
  */
+import { describeTarget } from './hosting.ts';
 import { nodesView } from './queue.ts';
 import { type Env } from './shared.ts';
 import type { SiteView } from './sites.ts';
@@ -200,11 +201,12 @@ export interface SetupInput {
    */
   deployTarget?: {
     provider: string;
-    kind: 'pages' | 'workers' | 'gateway' | 'app';
+    kind: 'pages' | 'workers' | 'gateway' | 'app' | 'ios-app' | 'android-app';
     name: string;
     productionBranch: string;
-    builds?: 'provider' | 'fleet';
+    builds?: 'provider' | 'fleet' | 'manual';
     gatewayDomain?: string;
+    account?: string;
   } | null;
 }
 
@@ -243,9 +245,7 @@ function siteChecks(input: SetupInput): SetupCheck[] {
   // hosting check is ready even when no site row of ours is (yet) there.
   const target = input.deployTarget ?? null;
   const adopted = target
-    ? make('preview', 'Live hosting', 'us', true, 'ready', target.provider === 'everyapp'
-        ? `EveryApp ${target.kind === 'gateway' ? 'gateway' : `app ${target.name}`} on ${target.gatewayDomain ?? 'your gateway'}`
-        : target.kind === 'pages' ? `Cloudflare Pages (${target.name})` : `Cloudflare Workers (${target.name})`)
+    ? make('preview', 'Live hosting', 'us', true, 'ready', describeTarget(target))
     : null;
   if (!site) {
     if (input.kind !== 'new') {
