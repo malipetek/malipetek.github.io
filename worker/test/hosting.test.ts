@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cloudflareApiBase, deployTargetEnv, detectProviderBuild, listDomains, listPages, listWorkers, normalizeRepo, parseDeployTarget, pickConnection, readDeployTarget } from '../src/hosting.ts';
+import { cloudflareApiBase, deployTargetEnv, detectProviderBuild, listDomains, listPages, listWorkerBuilds, listWorkers, normalizeRepo, parseDeployTarget, pickConnection, readDeployTarget } from '../src/hosting.ts';
 import { GH_API, githubApiBase } from '../src/ghapp.ts';
 import type { Env } from '../src/shared.ts';
 
@@ -114,6 +114,50 @@ test('hosting: Worker scripts come back newest first', async () => {
     { id: 'new', modified_on: '2026-11-20T00:00:00Z' },
   ] }));
   assert.deepEqual(workers.ok && workers.items.map((w) => w.name), ['new', 'old']);
+});
+
+test('hosting: Workers Builds names the repo a Worker is built from, by its tag', async () => {
+  const seen: string[] = [];
+  const fetchImpl = (async (url: string) => {
+    seen.push(String(url));
+    if (String(url).endsWith('/builds/workers/tag-site')) {
+      return new Response(JSON.stringify({ success: true, result: {
+        script_tag: 'tag-site',
+        git_repository: { repo_name: 'petekkoleji.com', provider_type: 'github', provider_account_name: 'petekkoleji', branch: 'main' },
+        previews_enabled: true,
+      } }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ success: false, errors: [{ code: 8000000 }] }), { status: 404 });
+  }) as typeof fetch;
+  const builds = await listWorkerBuilds('acc1', 'tok', [
+    { name: 'site', tag: 'tag-site', modifiedOn: null },
+    { name: 'mailer', tag: 'tag-mail', modifiedOn: null },
+    { name: 'untagged', tag: null, modifiedOn: null },
+  ], fetchImpl);
+  assert.deepEqual(builds, { ok: true, items: [{ name: 'site', repo: 'petekkoleji/petekkoleji.com', productionBranch: 'main', previews: true }] });
+  // A Worker without a tag cannot be asked about.
+  assert.equal(seen.length, 2);
+  const refused = await listWorkerBuilds('acc1', 'secret-token', [{ name: 'site', tag: 't', modifiedOn: null }],
+    answer(403, { success: false, errors: [{ code: 10000 }] }));
+  assert.equal(refused.ok, false);
+  assert.match(JSON.stringify(refused), /Workers Builds Configuration: Read/);
+  assert.doesNotMatch(JSON.stringify(refused), /secret-token/);
+});
+
+test('hosting: a live Worker built by Workers Builds is detected like a Pages project', () => {
+  const worker = { name: 'petekkoleji', repo: 'PetekKoleji/petekkoleji.com', productionBranch: 'main', previews: true };
+  // Same repo as the project records: named without repoDiffers.
+  assert.deepEqual(detectProviderBuild([], 'petekkoleji/petekkoleji.com', { workers: [worker] }), {
+    provider: 'cloudflare', kind: 'workers', name: 'petekkoleji', productionBranch: 'main', builds: 'provider', repo: 'petekkoleji/petekkoleji.com',
+  });
+  // Another repo, but a domain routes to it: the live site, repoDiffers.
+  assert.deepEqual(detectProviderBuild(null, 'malipetek/petekkoleji', { workers: [worker], servedWorkers: ['petekkoleji'] }), {
+    provider: 'cloudflare', kind: 'workers', name: 'petekkoleji', productionBranch: 'main', builds: 'provider', repo: 'petekkoleji/petekkoleji.com', repoDiffers: true,
+  });
+  // Served by nothing and not the target: nothing to say.
+  assert.equal(detectProviderBuild(null, 'malipetek/petekkoleji', { workers: [worker] }), null);
+  // The current Worker target counts as live.
+  assert.equal(detectProviderBuild(null, null, { workers: [worker], target: { provider: 'cloudflare', kind: 'workers', name: 'petekkoleji', productionBranch: 'main' } })?.kind, 'workers');
 });
 
 test('hosting: a deploy target is a Pages project or a Worker, with a production branch', () => {

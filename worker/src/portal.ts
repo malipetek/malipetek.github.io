@@ -149,7 +149,7 @@ import { accessFor, authorizeWorkbenchRoute, canWorkProject, isSuperAdmin, ownsP
 import { hasVaultKey } from './vault.ts';
 import { moveSite, moveTicket, promotePrimary } from './move.ts';
 import { runIntake } from './intake.ts';
-import { detectProviderBuild, listDomains, listPages, listWorkers, normalizeRepo, parseDeployTarget, pickConnection, readDeployTarget, type ConnectionSummary } from './hosting.ts';
+import { detectProviderBuild, listDomains, listPages, listWorkerBuilds, listWorkers, normalizeRepo, parseDeployTarget, pickConnection, readDeployTarget, type ConnectionSummary } from './hosting.ts';
 import { isAudioType, transcribe } from './transcribe.ts';
 import { checkUploads, fileCount, fileResponse, FILE_LIMITS, sizeText, storeFiles, withFiles, type FileMeta, type Upload } from './files.ts';
 import {
@@ -4884,11 +4884,8 @@ portal.get('/admin/projects/:id/cloudflare', async (c) => {
     if (!token) return reply(c, { connected: false, via: 'oauth', lapsed: true, connectionId: chosen.id, connections, owner: project.owner_email, projectRepo, detected: null, target });
     const accountId = (requested ? null : target?.connectionId === chosen.id ? target.accountId : null) ?? chosen.accounts[0]?.id ?? '';
     // A grant from before Pages was asked for answers "not allowed": the client reconnects.
-    const [pages, workers, domains] = await Promise.all([listPages(accountId, token), listWorkers(accountId, token), listDomains(accountId, token)]);
-    // When the provider itself builds the site from a Git repo, say so: such a
-    // site deploys by pushing branches, not by handing a run a deploy token.
-    const detected = detectProviderBuild(pages.ok ? pages.items : null, projectRepo, { served: servedPages(domains), target });
-    return reply(c, { connected: true, via: 'oauth', connectionId: chosen.id, accountId, connections, owner: project.owner_email, projectRepo, detected, pages, workers, domains, target });
+    const { pages, workers, workerBuilds, domains, detected } = await readHosting(accountId, token, projectRepo, target);
+    return reply(c, { connected: true, via: 'oauth', connectionId: chosen.id, accountId, connections, owner: project.owner_email, projectRepo, detected, pages, workers, workerBuilds, domains, target });
   }
   const rows = (await c.env.DB.prepare(`SELECT name, value_enc FROM project_secrets WHERE project_id=? AND name IN ('CLOUDFLARE_ACCOUNT_ID','CLOUDFLARE_API_TOKEN')`)
     .bind(id).all<{ name: string; value_enc: string }>()).results ?? [];
@@ -4905,14 +4902,32 @@ portal.get('/admin/projects/:id/cloudflare', async (c) => {
   } catch {
     return reply(c, { error: 'secrets_unavailable' }, 503);
   }
-  const [pages, workers, domains] = await Promise.all([listPages(accountId, token), listWorkers(accountId, token), listDomains(accountId, token)]);
-  const detected = detectProviderBuild(pages.ok ? pages.items : null, projectRepo, { served: servedPages(domains), target });
-  return reply(c, { connected: true, via: 'token', accountId, connections, owner: project.owner_email, projectRepo, detected, pages, workers, domains, target });
+  const { pages, workers, workerBuilds, domains, detected } = await readHosting(accountId, token, projectRepo, target);
+  return reply(c, { connected: true, via: 'token', accountId, connections, owner: project.owner_email, projectRepo, detected, pages, workers, workerBuilds, domains, target });
 });
 
-/** Pages projects the account's DNS points one of its hosts at. */
-const servedPages = (domains: Awaited<ReturnType<typeof listDomains>>) =>
-  domains.ok ? domains.items.filter((d) => d.kind === 'pages').map((d) => d.name) : [];
+/** Resources of one kind that a host on the account's domains points at. */
+const servedBy = (domains: Awaited<ReturnType<typeof listDomains>>, kind: 'pages' | 'workers') =>
+  domains.ok ? domains.items.filter((d) => d.kind === kind).map((d) => d.name) : [];
+
+/**
+ * Everything one hosting read reports, and which resource the provider itself
+ * builds from a Git repo (a Pages project or a Workers Builds Worker): such a
+ * site deploys by pushing branches, not by handing a run a deploy token.
+ * A grant from before Pages or Workers Builds was asked for answers "not
+ * allowed" for that listing: the client reconnects.
+ */
+async function readHosting(accountId: string, token: string, projectRepo: string | null, target: ReturnType<typeof readDeployTarget>) {
+  const [pages, workers, domains] = await Promise.all([listPages(accountId, token), listWorkers(accountId, token), listDomains(accountId, token)]);
+  const workerBuilds = await listWorkerBuilds(accountId, token, workers.ok ? workers.items : []);
+  const detected = detectProviderBuild(pages.ok ? pages.items : null, projectRepo, {
+    served: servedBy(domains, 'pages'),
+    servedWorkers: servedBy(domains, 'workers'),
+    workers: workerBuilds.ok ? workerBuilds.items : null,
+    target,
+  });
+  return { pages, workers, workerBuilds, domains, detected };
+}
 
 /** Choose (or clear, with `null`) where this project's work goes live. */
 portal.put('/admin/projects/:id/deploy-target', async (c) => {

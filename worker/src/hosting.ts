@@ -95,7 +95,13 @@ export type Listing<T> = { ok: true; items: T[] } | { ok: false; error: string; 
  */
 export type PagesSource = { type: 'github' | 'gitlab' | null; repo: string | null; productionBranch: string | null; previews: boolean };
 export type PagesProject = { name: string; subdomain: string | null; productionBranch: string | null; domains: string[]; source: PagesSource };
-export type WorkerScript = { name: string; modifiedOn: string | null };
+export type WorkerScript = { name: string; tag: string | null; modifiedOn: string | null };
+/**
+ * A Worker that Workers Builds builds from a connected Git repository. `repo`
+ * is `owner/name` as the provider reports it; `previews` is whether
+ * non-production branches get preview builds.
+ */
+export type WorkerBuild = { name: string; repo: string; productionBranch: string | null; previews: boolean };
 
 type Fetch = typeof fetch;
 const API = 'https://api.cloudflare.com/client/v4';
@@ -121,7 +127,11 @@ const baseOf = (options?: HostingCall | string): string => {
 };
 
 /** The permission a refused call needs, in the words the token form uses. */
-const NEEDS = { pages: 'Cloudflare Pages: Read (Edit to deploy)', workers: 'Workers Scripts: Read (Edit to deploy)' } as const;
+const NEEDS = {
+  pages: 'Cloudflare Pages: Read (Edit to deploy)',
+  workers: 'Workers Scripts: Read (Edit to deploy)',
+  builds: 'Workers Builds Configuration: Read',
+} as const;
 
 async function call(fetchImpl: Fetch, token: string, path: string, options?: HostingCall | string): Promise<{ status: number; body: any }> {
   const signal = AbortSignal.timeout(TIMEOUT_MS);
@@ -180,9 +190,52 @@ export async function listWorkers(accountId: string, token: string, fetchImpl: F
   const { status, body } = await call(fetchImpl, token, `/accounts/${encodeURIComponent(accountId)}/workers/scripts`, options);
   if (status !== 200 || body?.success !== true) return failure(status, body, NEEDS.workers);
   const items = (Array.isArray(body.result) ? body.result : [])
-    .map((s: any) => ({ name: String(s?.id ?? ''), modifiedOn: typeof s?.modified_on === 'string' ? s.modified_on : null }))
+    .map((s: any) => ({
+      name: String(s?.id ?? ''),
+      tag: typeof s?.tag === 'string' && s.tag ? s.tag : null,
+      modifiedOn: typeof s?.modified_on === 'string' ? s.modified_on : null,
+    }))
     .filter((s: WorkerScript) => s.name)
     .sort((a: WorkerScript, b: WorkerScript) => String(b.modifiedOn ?? '').localeCompare(String(a.modifiedOn ?? '')));
+  return { ok: true, items };
+}
+
+/** How many Workers one hosting read asks Workers Builds about. */
+const BUILD_READS = 30;
+
+/**
+ * The account's Workers that Workers Builds builds from a Git repository. The
+ * Builds API names a Worker by its tag; a 404 is a Worker with no repository
+ * connected. A refusal fails the whole listing with the permission it needs:
+ * a grant from before Workers Builds was asked for has to be reconnected.
+ */
+export async function listWorkerBuilds(
+  accountId: string,
+  token: string,
+  workers: WorkerScript[],
+  fetchImpl: Fetch = fetch,
+  options?: HostingCall | string,
+): Promise<Listing<WorkerBuild>> {
+  const tagged = workers.filter((w) => w.tag).slice(0, BUILD_READS);
+  const answers = await Promise.all(tagged.map(async (w) => ({
+    worker: w,
+    ...(await call(fetchImpl, token, `/accounts/${encodeURIComponent(accountId)}/builds/workers/${encodeURIComponent(String(w.tag))}`, options)),
+  })));
+  const items: WorkerBuild[] = [];
+  for (const { worker, status, body } of answers) {
+    if (status === 404) continue;
+    if (status !== 200 || body?.success === false) return failure(status, body, NEEDS.builds);
+    const git = (body?.result ?? body)?.git_repository;
+    const owner = typeof git?.provider_account_name === 'string' ? git.provider_account_name : '';
+    const repo = typeof git?.repo_name === 'string' ? git.repo_name : '';
+    if (!owner || !repo || (git?.provider_type !== 'github' && git?.provider_type !== 'gitlab')) continue;
+    items.push({
+      name: worker.name,
+      repo: `${owner}/${repo}`,
+      productionBranch: typeof git?.branch === 'string' && git.branch ? git.branch : null,
+      previews: (body?.result ?? body)?.previews_enabled === true,
+    });
+  }
   return { ok: true, items };
 }
 
@@ -244,20 +297,20 @@ export function normalizeRepo(repo: string | null | undefined): string | null {
 }
 
 /**
- * The Pages project the provider itself builds, said the way the fleet and the
- * superagent need it. Only an unambiguous answer counts.
+ * The Pages project or Worker the provider itself builds, said the way the
+ * fleet and the superagent need it. Only an unambiguous answer counts.
  *
- * First choice: exactly one git-connected Pages project whose repo is the
- * project's. Otherwise, when the project's site is already live there (exactly
- * one git-connected Pages project serves a custom domain, or is the current
- * deploy target) from another repo, that project is named with `repoDiffers`:
+ * First choice: exactly one git-connected Pages project or Worker whose repo
+ * is the project's. Otherwise, when the project's site is already live there
+ * (exactly one git-built resource serves a custom domain, or is the current
+ * deploy target) from another repo, that resource is named with `repoDiffers`:
  * the code lives in `repo`, not in what the project records (an onboarding
  * stub, a fork), and adopting it means recording `repo` too (rule 4: onboarding
  * adopts what the client already has).
  */
 export type ProviderBuilt = {
   provider: 'cloudflare';
-  kind: 'pages';
+  kind: 'pages' | 'workers';
   name: string;
   productionBranch: string | null;
   builds: 'provider';
@@ -267,24 +320,43 @@ export type ProviderBuilt = {
   repoDiffers?: true;
 };
 
+type Built = { kind: 'pages' | 'workers'; name: string; repo: string; productionBranch: string | null; live: boolean };
+
 const servesCustomDomain = (p: PagesProject) => p.domains.some((d) => !/\.pages\.dev$/i.test(d));
 
 export function detectProviderBuild(
   pages: PagesProject[] | null | undefined,
   projectRepo: string | null,
-  { served = [], target = null }: { served?: string[]; target?: DeployTarget | null } = {},
+  {
+    served = [],
+    servedWorkers = [],
+    workers = [],
+    target = null,
+  }: { served?: string[]; servedWorkers?: string[]; workers?: WorkerBuild[] | null; target?: DeployTarget | null } = {},
 ): ProviderBuilt | null {
-  if (!pages?.length) return null;
-  const built = pages.filter((p) => typeof p.source.repo === 'string' && p.source.repo !== '');
-  const said = (p: PagesProject, extra: Partial<ProviderBuilt> = {}): ProviderBuilt => ({
-    provider: 'cloudflare', kind: 'pages', name: p.name, productionBranch: p.source.productionBranch ?? p.productionBranch,
-    builds: 'provider', repo: String(p.source.repo).toLowerCase(), ...extra,
+  const servedPages = new Set(served.map((n) => n.toLowerCase()));
+  const servedScripts = new Set(servedWorkers.map((n) => n.toLowerCase()));
+  const isTarget = (kind: 'pages' | 'workers', name: string) => target?.kind === kind && target.name === name;
+  const built: Built[] = [
+    ...(pages ?? [])
+      .filter((p) => typeof p.source.repo === 'string' && p.source.repo !== '')
+      .map((p) => ({
+        kind: 'pages' as const, name: p.name, repo: String(p.source.repo).toLowerCase(),
+        productionBranch: p.source.productionBranch ?? p.productionBranch,
+        live: servesCustomDomain(p) || servedPages.has(p.name.toLowerCase()) || isTarget('pages', p.name),
+      })),
+    ...(workers ?? []).map((w) => ({
+      kind: 'workers' as const, name: w.name, repo: w.repo.toLowerCase(), productionBranch: w.productionBranch,
+      live: servedScripts.has(w.name.toLowerCase()) || isTarget('workers', w.name),
+    })),
+  ];
+  const said = (b: Built, extra: Partial<ProviderBuilt> = {}): ProviderBuilt => ({
+    provider: 'cloudflare', kind: b.kind, name: b.name, productionBranch: b.productionBranch, builds: 'provider', repo: b.repo, ...extra,
   });
-  const matches = projectRepo ? built.filter((p) => String(p.source.repo).toLowerCase() === projectRepo) : [];
+  const matches = projectRepo ? built.filter((b) => b.repo === projectRepo) : [];
   if (matches.length === 1) return said(matches[0]);
   if (matches.length > 1) return null;
-  const servedNames = new Set(served.map((n) => n.toLowerCase()));
-  const live = built.filter((p) => servesCustomDomain(p) || servedNames.has(p.name.toLowerCase()) || (target?.kind === 'pages' && target.name === p.name));
+  const live = built.filter((b) => b.live);
   return live.length === 1 ? said(live[0], { repoDiffers: true }) : null;
 }
 
