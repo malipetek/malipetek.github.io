@@ -136,7 +136,23 @@ test('project solutions and credentials honor admin scope and client membership'
   const text = await view.text();
   assert.ok(!text.includes(secret));
   const data = JSON.parse(text) as any;
-  assert.deepEqual(data.integrations[0], { id: 'shopify', label: 'Shopify', required: true, connected: true, missing: [], verifiedAt: null, verifyError: null });
+  assert.deepEqual(data.integrations[0], {
+    id: 'shopify', label: 'Shopify', required: true, connected: true, missing: [], via: 'keys',
+    // Shopify offers a sign-in; with no OAuth client configured it is not available yet.
+    oauth: { provider: 'shopify', why: 'Read and change the store, its theme and products.', available: false, connected: false, account: null },
+    verifiedAt: null, verifyError: null,
+  });
+  // A sign-in on the project's tenant connects the integration without any key.
+  sql.exec(`DELETE FROM project_secrets WHERE project_id='a';
+    INSERT OR IGNORE INTO tenants(id, slug, name, created_at, updated_at) VALUES ('ten_a', 'ten-a', 'A', 1, 1);
+    INSERT INTO connectors(id, tenant_id, slug, name, auth_kind, created_at, updated_at) VALUES ('native-shopify', 'ten_a', 'shopify', 'Shopify', 'oauth_broker', 1, 1);
+    UPDATE projects SET tenant_id='ten_a' WHERE id='a';
+    INSERT INTO connector_bindings(id, tenant_id, project_id, connector_id, label, config_json, status, created_at, updated_at)
+      VALUES ('b1', 'ten_a', 'a', 'native-shopify', 'Shopify', '{"provider":"shopify","scopes":[],"accountLabel":"test.myshopify.com"}', 'active', 1, 1);`);
+  const signedIn = (await (await member('GET', integrations)).json() as any).integrations[0];
+  assert.equal(signedIn.connected, true);
+  assert.equal(signedIn.via, 'oauth');
+  assert.equal(signedIn.oauth.account, 'test.myshopify.com');
 
   for (const [input, required] of [[{}, ['os:macos', 'xcode']], [{ requires: [] }, []], [{ requires: ['docker'] }, ['docker']]] as const) {
     const work = await admin('POST', '/admin/work', { projectId: 'a', title: 'Work', brief: 'Test routing', ...input });

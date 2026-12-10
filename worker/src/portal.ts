@@ -144,6 +144,7 @@ import {
 } from './sites.ts';
 import { grantedAccounts, connectionRow, projectGrantError, projectGrants } from './cfaccess.ts';
 import { pullFeedback, sourcesFor } from './feedback.ts';
+import { listNativeOAuthProviders, startNativeOAuth } from './nativeOAuth.ts';
 import { registerProjectCollaborationRoutes } from './projectCollaboration.ts';
 import { ensureRepo, useClientRepo, installationToken, verifyProjectGitHub } from './ghapp.ts';
 import { accessFor, authorizeWorkbenchRoute, canWorkProject, isSuperAdmin, ownsProject, projectScope, sealProjectSecret, openProjectSecret } from './projectAccess.ts';
@@ -1337,6 +1338,56 @@ const onboardingViewerFor = async (c: Ctx, projectId: string): Promise<Onboardin
 const refreshOnboarding = async (env: Env, projectId: string) => {
   await afterProjectFactsChanged(env, projectId);
 };
+/** The project's live OAuth sign-ins (native hub bindings on the project or its tenant): provider, scopes, account. */
+async function integrationSignIns(env: Env, projectId: string) {
+  const rows = (await env.DB.prepare(
+    `SELECT b.config_json FROM connector_bindings b JOIN projects p ON p.tenant_id = b.tenant_id
+      WHERE p.id = ? AND b.status = 'active' AND (b.project_id = p.id OR b.project_id IS NULL)`,
+  ).bind(projectId).all<{ config_json: string }>()).results ?? [];
+  return rows.map((row) => {
+    let config: { provider?: unknown; scopes?: unknown; accountLabel?: unknown } = {};
+    try { config = JSON.parse(row.config_json); } catch { /* unreadable: skip */ }
+    return {
+      provider: typeof config.provider === 'string' ? config.provider : '',
+      scopes: Array.isArray(config.scopes) ? config.scopes.map(String) : [],
+      account: typeof config.accountLabel === 'string' ? config.accountLabel : null,
+    };
+  }).filter((b) => b.provider);
+}
+
+/**
+ * Start an integration's sign-in for a project: the native OAuth hub, scoped
+ * to the project's tenant and the integration's own scopes. Returns the URL
+ * the person opens; the hub's callback returns them to the project.
+ */
+async function startIntegrationSignIn(c: Ctx, projectId: string, integrationId: string, returnTo: string) {
+  const entry = integrationCatalog.get(integrationId);
+  if (!entry?.oauth) return reply(c, { error: 'no_sign_in' }, 400);
+  const project = await c.env.DB.prepare('SELECT tenant_id FROM projects WHERE id = ?').bind(projectId).first<{ tenant_id: string | null }>();
+  if (!project) return reply(c, { error: 'not_found' }, 404);
+  if (!project.tenant_id) return reply(c, { error: 'owner_required' }, 400);
+  const body = await readJson<{ shop?: unknown }>(c);
+  try {
+    const out = await startNativeOAuth(c.env, {
+      tenantId: project.tenant_id,
+      projectId,
+      userId: c.get('user').id,
+      provider: entry.oauth.provider,
+      scopes: entry.oauth.scopes.length ? ['openid', 'email', ...entry.oauth.scopes] : undefined,
+      shop: typeof body?.shop === 'string' ? body.shop : undefined,
+      label: entry.label,
+      returnTo,
+    });
+    return reply(c, { authorizeUrl: out.authorizeUrl });
+  } catch (error) {
+    const raw = error instanceof Error ? error.message : 'oauth_start_error';
+    return reply(c, { error: /^[a-z0-9_:-]{1,80}$/i.test(raw) ? raw : 'oauth_start_error' }, 400);
+  }
+}
+
+portal.post('/admin/projects/:id/integrations/:integration/connect', (c) =>
+  startIntegrationSignIn(c, c.req.param('id'), c.req.param('integration'), `/portal/admin#/projects/${c.req.param('id')}`));
+
 async function integrationView(c: Ctx, project: { solutions: string } | null) {
   if (!project) return reply(c, { error: 'not_found' }, 404);
   const solutions = parseSolutions(project.solutions);
@@ -1347,11 +1398,25 @@ async function integrationView(c: Ctx, project: { solutions: string } | null) {
   ]);
   const names = new Set((secrets.results ?? []).map(row => row.name));
   const checked = new Map((checks.results ?? []).map(row => [row.integration, row]));
+  const signIns = await integrationSignIns(c.env, id ?? '');
+  const configured = new Set(listNativeOAuthProviders(c.env).filter((p) => p.configured).map((p) => p.slug));
   c.header('Cache-Control', 'no-store');
   return reply(c, { solutions, integrations: integrationsFor(solutions).map(({ id, optional }) => {
     const entry = integrationCatalog.get(id)!;
     const check = checked.get(id);
-    return { id, label: entry.label, required: !optional, ...projectIntegrationStatus(entry, names), verifiedAt: check?.checked_at ?? null, verifyError: check?.ok === 0 ? check.detail : null };
+    const keys = projectIntegrationStatus(entry, names);
+    // A sign-in covering the integration's scopes connects it without keys.
+    const signIn = entry.oauth ? signIns.find((b) => b.provider === entry.oauth!.provider && entry.oauth!.scopes.every((sc) => b.scopes.includes(sc))) ?? null : null;
+    const oauth = entry.oauth
+      ? { provider: entry.oauth.provider, why: entry.oauth.why, available: configured.has(entry.oauth.provider), connected: Boolean(signIn), account: signIn?.account ?? null }
+      : null;
+    return {
+      id, label: entry.label, required: !optional,
+      ...(signIn ? { connected: true, missing: [] } : keys),
+      via: signIn ? 'oauth' : keys.connected ? 'keys' : null,
+      oauth,
+      verifiedAt: check?.checked_at ?? null, verifyError: check?.ok === 0 ? check.detail : null,
+    };
   }) });
 }
 

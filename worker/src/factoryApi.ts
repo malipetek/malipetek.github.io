@@ -214,6 +214,10 @@ factoryApi.get('/factory/oauth/:provider/callback', async (c) => {
       code: c.req.query('code') ?? '',
       state: c.req.query('state') ?? '',
     });
+    // A connect started from a project returns to that project's page.
+    if (out.returnTo && /^\/portal[A-Za-z0-9/#?=&._-]*$/.test(out.returnTo)) {
+      return c.redirect(`${portal}${out.returnTo}${out.returnTo.includes('?') ? '&' : '?'}connected=${encodeURIComponent(out.provider)}`, 302);
+    }
     return redirect(`connected=${encodeURIComponent(out.provider)}`);
   } catch (err) {
     const raw = err instanceof Error ? err.message : 'oauth_callback_failed';

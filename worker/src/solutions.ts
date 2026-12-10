@@ -1,5 +1,11 @@
 export type Field = { name: string; label: string; secret: boolean; multiline?: boolean; fileAccept?: string; placeholder?: string; optional?: boolean };
-export type Integration = { id: string; label: string; vendor: string; fields: Field[]; steps: string[]; docs: string; scope: string };
+/**
+ * `oauth`: the sign-in that replaces the key fields when the provider allows
+ * one (through the native OAuth hub, nativeOAuth.ts). Keys stay as the
+ * fallback; a connected sign-in satisfies the integration on its own.
+ */
+export type IntegrationOAuth = { provider: string; scopes: string[]; why: string };
+export type Integration = { id: string; label: string; vendor: string; fields: Field[]; steps: string[]; docs: string; scope: string; oauth?: IntegrationOAuth };
 type IntegrationRef = { id: string; optional: boolean };
 /**
  * `runtime` names where the work runs when it is not the default delivery
@@ -104,6 +110,7 @@ export const INTEGRATION_CATALOG: Integration[] = [
     ],
     steps: ['Use the store’s permanent myshopify.com address, even if shoppers use another address.', 'Create a custom app for this store. Use Settings → Apps and sales channels → Develop apps for an existing admin-created custom app, or the Shopify Dev Dashboard for a new app.', 'Configure only the agreed Admin API scopes: read_themes/write_themes, read_products/write_products, and read_content/write_content as needed. Shopify may require approval for theme writes.', 'Install the app and provide its Admin API access token (shpat_…). If your app setup issues only short-lived tokens, ask us to arrange access before submitting it. Add a Storefront token only for Storefront API work, or a collaborator code if we need to request staff access.'],
     docs: 'https://shopify.dev/docs/apps/build/authentication-authorization/access-tokens', scope: 'Only the store and read/write scopes needed for the agreed theme, product, or content work.',
+    oauth: { provider: 'shopify', scopes: [], why: 'Read and change the store, its theme and products.' },
   },
   {
     id: 'app-store-connect', label: 'App Store Connect', vendor: 'Apple',
@@ -129,6 +136,7 @@ export const INTEGRATION_CATALOG: Integration[] = [
     ],
     steps: ['In Google Cloud, enable the Google Play Android Developer API and create a service account for this work.', 'In Play Console, open Users and permissions and invite the service account email. Give it access to the target app and permission to release to the agreed testing or production tracks.', 'Create and download a JSON key for that service account, if your organization allows it, and paste the whole file. Enter the app package name if you have it.'],
     docs: 'https://developers.google.com/android-publisher/getting_started', scope: 'Grant only the target apps and tracks needed for the release.',
+    oauth: { provider: 'google', scopes: ['https://www.googleapis.com/auth/androidpublisher'], why: 'Read the app, its reviews and releases in Google Play Console, and upload builds.' },
   },
   {
     id: 'expo', label: 'Expo', vendor: 'Expo',
@@ -174,6 +182,7 @@ export const INTEGRATION_CATALOG: Integration[] = [
     ],
     steps: ['Copy the Project ID from the Google Cloud project selector.', 'Under IAM & Admin → Service Accounts, create an account for this work. Grant only the roles needed on the relevant resources.', 'If permitted by your organization, create and download a JSON key and paste its full contents. For keyless access, ask for our service account email and grant it the agreed roles instead of creating a key; confirm that setup with us separately.'],
     docs: 'https://cloud.google.com/iam/docs/service-account-overview', scope: 'Grant the smallest roles possible on the specific project or resources; avoid Owner and Editor.',
+    oauth: { provider: 'google', scopes: ['https://www.googleapis.com/auth/cloud-platform'], why: 'Manage the services in your Google Cloud project.' },
   },
   {
     id: 'posthog', label: 'PostHog', vendor: 'PostHog',
@@ -193,6 +202,7 @@ export const INTEGRATION_CATALOG: Integration[] = [
     ],
     steps: ['In Google Analytics, open Admin → Property Details and copy the numeric Property ID.', 'In Google Cloud, enable the Google Analytics Data API and create a service account with a JSON key.', 'In Google Analytics → Property Access Management, add that service account email with the Viewer role only, then paste the Property ID and JSON key.'],
     docs: 'https://developers.google.com/analytics/devguides/reporting/data/v1', scope: 'Viewer-only access to the selected GA4 property.',
+    oauth: { provider: 'google', scopes: ['https://www.googleapis.com/auth/analytics.readonly'], why: 'Read traffic and conversion reports for the site.' },
   },
   {
     id: 'sentry', label: 'Sentry', vendor: 'Sentry',
