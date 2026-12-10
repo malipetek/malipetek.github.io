@@ -370,7 +370,8 @@ const blankReadme = ({ title, about }) =>
  */
 async function provisionRepo(config, slug, needsRepo) {
   if (repoCreateFailures.has(slug) && Date.now() - repoCreateFailures.get(slug) < 30 * 60_000) return;
-  const owner = config.githubOwner ?? 'malipetek';
+  // Repos PTech makes for clients without GitHub live in the PTech org.
+  const owner = config.githubOwner ?? 'PTechGroup';
   const name = String(needsRepo.name ?? needsRepo.site ?? slug).replace(/[^a-z0-9-]/g, '');
   if (!name) return;
   if (!(await onPath('gh'))) {
