@@ -1409,26 +1409,23 @@ async function startIntegrationSignIn(c: Ctx, projectId: string, integrationId: 
 portal.post('/admin/projects/:id/integrations/:integration/connect', (c) =>
   startIntegrationSignIn(c, c.req.param('id'), c.req.param('integration'), `/portal/admin#/projects/${c.req.param('id')}`));
 
-async function integrationView(c: Ctx, project: { solutions: string } | null) {
-  if (!project) return reply(c, { error: 'not_found' }, 404);
-  const solutions = parseSolutions(project.solutions);
-  const id = c.req.param('id');
+/** A project's integration rows: each needed integration, how it is connected, and how it can be. One shape for the page, the admin and the MCP. */
+async function integrationRows(env: Env, id: string, solutions: string[]) {
   const [secrets, checks] = await Promise.all([
-    c.env.DB.prepare('SELECT name FROM project_secrets WHERE project_id = ?').bind(id).all<{ name: string }>(),
-    c.env.DB.prepare('SELECT integration, ok, detail, checked_at FROM project_integration_checks WHERE project_id = ?').bind(id).all<{ integration: string; ok: number; detail: string | null; checked_at: number }>(),
+    env.DB.prepare('SELECT name FROM project_secrets WHERE project_id = ?').bind(id).all<{ name: string }>(),
+    env.DB.prepare('SELECT integration, ok, detail, checked_at FROM project_integration_checks WHERE project_id = ?').bind(id).all<{ integration: string; ok: number; detail: string | null; checked_at: number }>(),
   ]);
   const names = new Set((secrets.results ?? []).map(row => row.name));
   const checked = new Map((checks.results ?? []).map(row => [row.integration, row]));
-  const signIns = await integrationSignIns(c.env, id ?? '');
-  const configured = new Set(listNativeOAuthProviders(c.env).filter((p) => p.configured).map((p) => p.slug));
-  const identityEmail = googleIdentityEmail(c.env);
-  const projectRow = await c.env.DB.prepare('SELECT name, deploy_target FROM projects WHERE id = ?').bind(id ?? '').first<{ name: string; deploy_target: string | null }>();
+  const signIns = await integrationSignIns(env, id);
+  const configured = new Set(listNativeOAuthProviders(env).filter((p) => p.configured).map((p) => p.slug));
+  const identityEmail = googleIdentityEmail(env);
+  const projectRow = await env.DB.prepare('SELECT name, deploy_target FROM projects WHERE id = ?').bind(id).first<{ name: string; deploy_target: string | null }>();
   const releaseTarget = readDeployTarget(projectRow?.deploy_target);
   const appId = releaseTarget && (releaseTarget.provider === 'google-play' || releaseTarget.provider === 'app-store') ? releaseTarget.name : null;
-  c.header('Cache-Control', 'no-store');
-  return reply(c, { solutions, integrations: integrationsFor(solutions).map(({ id, optional }) => {
-    const entry = integrationCatalog.get(id)!;
-    const check = checked.get(id);
+  return integrationsFor(solutions).map(({ id: integrationId, optional }) => {
+    const entry = integrationCatalog.get(integrationId)!;
+    const check = checked.get(integrationId);
     const keys = projectIntegrationStatus(entry, names);
     // A sign-in covering the integration's scopes connects it without keys.
     const signIn = entry.oauth ? signIns.find((b) => b.provider === entry.oauth!.provider && entry.oauth!.scopes.every((sc) => b.scopes.includes(sc))) ?? null : null;
@@ -1441,15 +1438,53 @@ async function integrationView(c: Ctx, project: { solutions: string } | null) {
       agentPrompt: inviteAgentPrompt({ label: entry.label, projectName: projectRow?.name ?? 'this', appId, email: identityEmail, invite: entry.invite }),
     } : null;
     return {
-      id, label: entry.label, required: !optional,
-      ...(signIn || invited ? { connected: true, missing: [] } : keys),
+      id: integrationId, label: entry.label, required: !optional,
+      ...(signIn || invited ? { connected: true, missing: [] as string[] } : keys),
       via: signIn ? 'oauth' : invited ? 'invite' : keys.connected ? 'keys' : null,
       oauth,
       invite,
       verifiedAt: check?.checked_at ?? null, verifyError: check?.ok === 0 ? check.detail : null,
     };
-  }) });
+  });
 }
+
+async function integrationView(c: Ctx, project: { solutions: string } | null) {
+  if (!project) return reply(c, { error: 'not_found' }, 404);
+  const solutions = parseSolutions(project.solutions);
+  c.header('Cache-Control', 'no-store');
+  return reply(c, { solutions, integrations: await integrationRows(c.env, c.req.param('id') ?? '', solutions) });
+}
+
+/**
+ * What is waiting on the signed-in person across their projects: access PTech
+ * asked for that they can give, each with an instruction an AI agent can carry
+ * out in their signed-in browser. Read by the portal and by the MCP connector.
+ */
+portal.get('/portal/pending', async (c) => {
+  const user = c.get('user');
+  const projects = (await c.env.DB.prepare(
+    `SELECT DISTINCT p.id, p.name, p.solutions FROM projects p LEFT JOIN user_projects up ON up.project_id = p.id
+      WHERE p.owner_user_id = ? OR (up.user_id = ? AND COALESCE(up.project_role, 'approver') != 'reporter')`,
+  ).bind(user.id, user.id).all<{ id: string; name: string; solutions: string }>()).results ?? [];
+  const pending: Array<Record<string, unknown>> = [];
+  for (const project of projects) {
+    for (const row of await integrationRows(c.env, project.id, parseSolutions(project.solutions))) {
+      if (row.connected || !row.invite) continue;
+      pending.push({
+        kind: 'grant_access',
+        projectId: project.id,
+        project: project.name,
+        integration: row.id,
+        label: row.label,
+        required: row.required,
+        lastCheck: row.verifyError,
+        instruction: row.invite.agentPrompt,
+      });
+    }
+  }
+  c.header('Cache-Control', 'no-store');
+  return reply(c, { pending });
+});
 
 // The explicit portal paths serve the public contract; the aliases match the workbench conventions.
 for (const prefix of ['/portal/admin', '/admin']) {

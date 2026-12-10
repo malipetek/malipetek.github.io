@@ -57,6 +57,29 @@ export const CLIENT_TOOLS: ClientTool[] = [
     readOnly: true,
   },
   {
+    name: 'portal_pending',
+    title: 'Waiting on me',
+    description:
+      'What is waiting on this person across their projects: access PTech asked for that only they can give (for example inviting PTech in Google Play Console). Each item has an instruction to follow in their signed-in browser. Call it at the start of a conversation.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    readOnly: true,
+  },
+  {
+    name: 'portal_check_access',
+    title: 'Check access',
+    description: 'After a pending access item is done, check that PTech can now get in. Pass the project_id and integration from portal_pending.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project_id: { type: 'string', description: 'The project id, from portal_pending.' },
+        integration: { type: 'string', description: 'The integration id, from portal_pending (e.g. google-play).' },
+      },
+      required: ['project_id', 'integration'],
+      additionalProperties: false,
+    },
+    readOnly: false,
+  },
+  {
     name: 'portal_board',
     title: 'PTech portal',
     description:
@@ -840,6 +863,13 @@ export async function callClientTool(env: Env, ctx: Ctx, token: string | null, n
     }
     case 'portal_requests':
       return portalCall(env, ctx, token, 'GET', '/portal/tickets');
+    case 'portal_pending':
+      return portalCall(env, ctx, token, 'GET', '/portal/pending');
+    case 'portal_check_access': {
+      const projectId = typeof args.project_id === 'string' ? args.project_id : '';
+      const integration = typeof args.integration === 'string' ? args.integration : '';
+      return portalCall(env, ctx, token, 'POST', `/portal/projects/${encodeURIComponent(projectId)}/integrations/${encodeURIComponent(integration)}/verify`, {});
+    }
     case 'portal_board': {
       // One shape for the card: what the view draws, and what a text-only host reads.
       const [me, list] = await Promise.all([
