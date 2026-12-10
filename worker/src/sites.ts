@@ -599,7 +599,8 @@ export async function retryCloudflareSites(
   const { results } = await env.DB.prepare(
     `SELECT s.* FROM sites s JOIN user_projects up ON up.project_id = s.project_id
       WHERE up.user_id = ? AND s.host = 'cloudflare'
-        AND (s.cloudflare_error IS NOT NULL OR s.cloudflare_connection_id IS NULL)`,
+        AND (s.cloudflare_error IS NOT NULL OR s.cloudflare_connection_id IS NULL
+          OR s.cloudflare_connection_id IN (SELECT id FROM cloudflare_connections WHERE revoked_at IS NOT NULL))`,
   )
     .bind(userId)
     .all<SiteRow>();

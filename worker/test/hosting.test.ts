@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cloudflareApiBase, deployTargetEnv, detectProviderBuild, listDomains, listPages, listWorkerBuilds, listWorkers, normalizeRepo, parseDeployTarget, pickConnection, readDeployTarget } from '../src/hosting.ts';
+import { cloudflareApiBase, deployTargetEnv, detectProviderBuild, listDomains, listPages, listWorkerBuilds, listWorkers, normalizeRepo, parseDeployTarget, pickConnection, readDeployTarget, repointTarget } from '../src/hosting.ts';
 import { GH_API, githubApiBase } from '../src/ghapp.ts';
 import type { Env } from '../src/shared.ts';
 
@@ -270,4 +270,16 @@ test('hosting: the GitHub API base follows GH_API_BASE / GITHUB_API_BASE like th
   assert.equal(githubApiBase({ GH_API_BASE: 'http://gh.test/api/' } as Env), 'http://gh.test/api');
   // The shorter name wins when both are set.
   assert.equal(githubApiBase({ GH_API_BASE: 'http://a.test', GITHUB_API_BASE: 'http://b.test' } as Env), 'http://a.test');
+});
+
+test('hosting: reconnecting moves a target off the grant it replaced, never off a live one', () => {
+  const target = { provider: 'cloudflare' as const, kind: 'pages' as const, name: 'site', productionBranch: 'main', builds: 'provider' as const, connectionId: 9, accountId: 'acc' };
+  assert.deepEqual(repointTarget(target, [12], 12, [{ id: 'acc' }]), { ...target, connectionId: 12 });
+  // The old grant is still live: leave it.
+  assert.equal(repointTarget(target, [9, 12], 12, [{ id: 'acc' }]), null);
+  // The new grant does not reach the target's account.
+  assert.equal(repointTarget(target, [12], 12, [{ id: 'other' }]), null);
+  // A token-based target, or one already on the new grant.
+  assert.equal(repointTarget({ ...target, connectionId: undefined }, [12], 12, [{ id: 'acc' }]), null);
+  assert.equal(repointTarget({ ...target, connectionId: 12 }, [12], 12, [{ id: 'acc' }]), null);
 });

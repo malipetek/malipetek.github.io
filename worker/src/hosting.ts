@@ -407,6 +407,24 @@ export function detectEveryApp(
   return { provider: 'everyapp', gatewayWorker: EVERYAPP_GATEWAY_WORKER, gatewayDomain: gatewayHosts[0], appCandidates };
 }
 
+/**
+ * A deploy target moved onto a new grant of the same owner, or null when it
+ * stays as it is. Only a target whose grant is gone (revoked or deleted) moves,
+ * and only when the new grant still reaches the target's account: reconnecting
+ * Cloudflare must not leave deploys pointing at the grant it replaced.
+ */
+export function repointTarget(
+  target: DeployTarget | null,
+  liveConnectionIds: number[],
+  connectionId: number,
+  accounts: { id: string }[],
+): DeployTarget | null {
+  if (!target?.connectionId || target.connectionId === connectionId) return null;
+  if (liveConnectionIds.includes(target.connectionId)) return null;
+  if (!accounts.some((a) => a.id === target.accountId)) return null;
+  return { ...target, connectionId };
+}
+
 const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const BRANCH = /^[A-Za-z0-9._/-]{1,100}$/;
 const GATEWAY_DOMAIN = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;

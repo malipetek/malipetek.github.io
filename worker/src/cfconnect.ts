@@ -16,6 +16,7 @@
 import { Hono, type Context } from 'hono';
 import { now, sessionUser, siteUrl } from './portal.ts';
 import { retryCloudflareSites } from './sites.ts';
+import { readDeployTarget, repointTarget } from './hosting.ts';
 import { corsHeaders, oauthCallbackBase, type Env, type HonoEnv } from './shared.ts';
 import {
   apiBase,
@@ -171,6 +172,18 @@ cfconnect.get('/portal/cloudflare', async (c) => {
   });
 });
 
+/** Move the owner's project deploy targets off grants that are gone, onto the new one. */
+async function repointDeployTargets(env: Env, userId: string, connectionId: number, accounts: { id: string }[]) {
+  const live = ((await env.DB.prepare('SELECT id FROM cloudflare_connections WHERE user_id = ? AND revoked_at IS NULL')
+    .bind(userId).all<{ id: number }>()).results ?? []).map((r) => r.id);
+  const projects = (await env.DB.prepare('SELECT id, deploy_target FROM projects WHERE owner_user_id = ? AND deploy_target IS NOT NULL')
+    .bind(userId).all<{ id: string; deploy_target: string }>()).results ?? [];
+  for (const project of projects) {
+    const moved = repointTarget(readDeployTarget(project.deploy_target), live, connectionId, accounts);
+    if (moved) await env.DB.prepare('UPDATE projects SET deploy_target = ? WHERE id = ?').bind(JSON.stringify(moved), project.id).run();
+  }
+}
+
 /** Cloudflare's redirect after consent (or refusal). Always lands back on the portal's Connections page. */
 cfconnect.get('/portal/cloudflare/callback', async (c) => {
   const env = c.env;
@@ -208,6 +221,7 @@ cfconnect.get('/portal/cloudflare/callback', async (c) => {
   const connectionId = Number(inserted.meta.last_row_id);
   if (connectionId && accounts.length) {
     c.executionCtx.waitUntil(retryCloudflareSites(env, user.id, connectionId, accounts));
+    await repointDeployTargets(env, user.id, connectionId, accounts);
   }
   return back('connected');
 });
