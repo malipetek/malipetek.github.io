@@ -11,7 +11,9 @@
  * inbox and the backlog), or as a new ticket otherwise. Screenshots are
  * copied onto the ticket, because the provider's links expire.
  */
-import { signAppStoreConnectJwt } from './integrations.ts';
+import { googleServiceToken, signAppStoreConnectJwt } from './integrations.ts';
+import { inviteFields } from './invite.ts';
+import { INTEGRATION_CATALOG } from './solutions.ts';
 import { openProjectSecret } from './projectAccess.ts';
 import { readDeployTarget, type DeployTarget } from './hosting.ts';
 import { checkUploads } from './files.ts';
@@ -39,6 +41,8 @@ export type FeedbackSource = {
   provider: DeployTarget['provider'];
   /** Project secrets the source needs, by integration field name. */
   needs: string[];
+  /** The catalog integration it reads through; an invite to PTech's identity can stand in for the keys. */
+  integration: string;
   pull(input: { target: DeployTarget; fields: Fields; since: number | null }, fetchImpl?: Fetch): Promise<FeedbackItem[]>;
 };
 
@@ -96,6 +100,7 @@ export const FEEDBACK_SOURCES: FeedbackSource[] = [
     id: 'testflight',
     label: 'TestFlight feedback',
     provider: 'app-store',
+    integration: 'app-store-connect',
     needs: ['ASC_KEY_ID', 'ASC_PRIVATE_KEY'],
     async pull({ target, fields, since }, fetchImpl = fetch) {
       const { jwt } = await signAppStoreConnectJwt(fields);
@@ -119,6 +124,54 @@ export const FEEDBACK_SOURCES: FeedbackSource[] = [
     },
   },
 ];
+
+/** One Play review: the latest user comment, its stars, app version and device. */
+export function playReviewItem(review: any): FeedbackItem | null {
+  const user = (Array.isArray(review?.comments) ? review.comments : []).map((c: any) => c?.userComment).find(Boolean);
+  if (!user || !review?.reviewId) return null;
+  const stars = typeof user.starRating === 'number' ? '★'.repeat(user.starRating) + '☆'.repeat(Math.max(0, 5 - user.starRating)) : null;
+  return {
+    externalId: String(review.reviewId),
+    createdAt: Number(user.lastModified?.seconds) || Math.floor(Date.now() / 1000),
+    text: String(user.text ?? '').trim(),
+    reporter: typeof review.authorName === 'string' && review.authorName ? review.authorName : null,
+    context: [
+      stars,
+      user.appVersionName ? `Version ${user.appVersionName}` : null,
+      [user.device, user.androidOsVersion ? `Android API ${user.androidOsVersion}` : null].filter(Boolean).join(', ') || null,
+      user.reviewerLanguage ? `Language ${user.reviewerLanguage}` : null,
+    ].filter((line): line is string => Boolean(line)),
+    attachments: [],
+  };
+}
+
+FEEDBACK_SOURCES.push({
+  id: 'play-reviews',
+  label: 'Google Play review',
+  provider: 'google-play',
+  integration: 'google-play',
+  needs: ['GOOGLE_PLAY_SERVICE_ACCOUNT_JSON'],
+  async pull({ target, fields, since }, fetchImpl = fetch) {
+    const token = await googleServiceToken(fields.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON, 'https://www.googleapis.com/auth/androidpublisher', fetchImpl);
+    const items: FeedbackItem[] = [];
+    let next: string | null = null;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const url = new URL(`https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${encodeURIComponent(target.name)}/reviews`);
+      url.searchParams.set('maxResults', '100');
+      if (next) url.searchParams.set('token', next);
+      const res = await fetchImpl(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+      const body = await res.json().catch(() => null) as any;
+      if (!res.ok) throw new Error(`Google Play: ${body?.error?.message ?? `HTTP ${res.status}`}`);
+      for (const review of Array.isArray(body?.reviews) ? body.reviews : []) {
+        const item = playReviewItem(review);
+        if (item && (since === null || item.createdAt >= since)) items.push(item);
+      }
+      next = body?.tokenPagination?.nextPageToken ?? null;
+      if (!next) break;
+    }
+    return items;
+  },
+});
 
 export const feedbackSource = (id: string) => FEEDBACK_SOURCES.find((s) => s.id === id) ?? null;
 
@@ -199,9 +252,15 @@ export async function pullFeedback(
   if (!target || target.provider !== source.provider) {
     return done({ source: sourceId, filed: 0, skipped: 0, error: `This project does not ship to ${source.provider}.`, mode: null });
   }
-  const fields = await projectFields(env, projectId, source.needs);
+  let fields = await projectFields(env, projectId, source.needs);
+  if (source.needs.some((n) => !fields[n])) {
+    // No pasted key: the client may have invited PTech's own identity instead.
+    const entry = INTEGRATION_CATALOG.find((i) => i.id === source.integration);
+    const invited = entry ? await inviteFields(env, projectId, entry) : null;
+    if (invited) fields = { ...fields, ...invited };
+  }
   const missing = source.needs.filter((n) => !fields[n]);
-  if (missing.length) return done({ source: sourceId, filed: 0, skipped: 0, error: `Missing ${missing.join(', ')}: connect App Store Connect on the project.`, mode: null });
+  if (missing.length) return done({ source: sourceId, filed: 0, skipped: 0, error: `Missing ${missing.join(', ')}: connect ${INTEGRATION_CATALOG.find((i) => i.id === source.integration)?.label ?? source.integration} on the project.`, mode: null });
   const owner = project.owner_user_id ?? project.created_by;
   if (!owner) return done({ source: sourceId, filed: 0, skipped: 0, error: 'The project has no owner to file tickets for.', mode: null });
 
@@ -255,8 +314,8 @@ export function sourcesFor(target: DeployTarget | null): FeedbackSource[] {
 export async function pullAllFeedback(env: Env, post: Poster): Promise<void> {
   const rows = (await env.DB.prepare(
     `SELECT p.id, p.deploy_target, s.pulled_at FROM projects p
-       LEFT JOIN intake_state s ON s.project_id = p.id AND s.source = 'testflight'
-      WHERE p.deploy_target LIKE '%"app-store"%'`,
+       LEFT JOIN (SELECT project_id, max(pulled_at) AS pulled_at FROM intake_state GROUP BY project_id) s ON s.project_id = p.id
+      WHERE p.deploy_target LIKE '%"app-store"%' OR p.deploy_target LIKE '%"google-play"%'`,
   ).all<{ id: string; deploy_target: string; pulled_at: number | null }>()).results ?? [];
   const hourAgo = Math.floor(Date.now() / 1000) - 3600;
   for (const row of rows) {

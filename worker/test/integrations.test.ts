@@ -309,6 +309,7 @@ test('google-play opens and deletes an edit when a package name is given', async
   const { impl, calls } = recorder((call) => {
     if (call.url === 'https://oauth2.googleapis.com/token') return json({ access_token: 'ya29.play-token' });
     if (call.method === 'POST') return json({ id: 'edit-77', expiryTimeSeconds: '123' });
+    if (call.url.includes('/reviews')) return json({ reviews: [] });
     return new Response(null, { status: 204 });
   });
 
@@ -321,17 +322,16 @@ test('google-play opens and deletes an edit when a package name is given', async
   assert.equal(result.ok, true);
   assert.match(result.detail ?? '', /com\.acme\.app/);
   assert.match(result.detail ?? '', /play@project-123\.iam\.gserviceaccount\.com/);
-  assert.equal(calls.length, 3);
-
-  assert.equal(calls[1].method, 'POST');
-  assert.equal(calls[1].url, 'https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.acme.app/edits');
-  assert.equal(calls[1].headers.authorization, 'Bearer ya29.play-token');
-  assert.equal(calls[2].method, 'DELETE');
-  assert.equal(
-    calls[2].url,
-    'https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.acme.app/edits/edit-77',
-  );
+  assert.match(result.detail ?? '', /reviews readable, releases allowed/);
+  // Token, then reviews (read), then the edit opened and deleted (release).
+  assert.equal(calls.length, 4);
+  assert.equal(calls[1].method, 'GET');
+  assert.equal(calls[1].url, 'https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.acme.app/reviews?maxResults=1');
+  assert.equal(calls[2].method, 'POST');
+  assert.equal(calls[2].url, 'https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.acme.app/edits');
   assert.equal(calls[2].headers.authorization, 'Bearer ya29.play-token');
+  assert.equal(calls[3].method, 'DELETE');
+  assert.equal(calls[3].url, 'https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.acme.app/edits/edit-77');
 
   const assertion = new URLSearchParams(calls[0].body).get('assertion') ?? '';
   const checked = await checkJwt(assertion, publicKey, 'RS256');

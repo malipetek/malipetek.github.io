@@ -145,6 +145,7 @@ import {
 import { grantedAccounts, connectionRow, projectGrantError, projectGrants } from './cfaccess.ts';
 import { pullFeedback, sourcesFor } from './feedback.ts';
 import { listNativeOAuthProviders, startNativeOAuth } from './nativeOAuth.ts';
+import { googleIdentityEmail, inviteFields } from './invite.ts';
 import { registerProjectCollaborationRoutes } from './projectCollaboration.ts';
 import { ensureRepo, useClientRepo, installationToken, verifyProjectGitHub } from './ghapp.ts';
 import { accessFor, authorizeWorkbenchRoute, canWorkProject, isSuperAdmin, ownsProject, projectScope, sealProjectSecret, openProjectSecret } from './projectAccess.ts';
@@ -1338,6 +1339,26 @@ const onboardingViewerFor = async (c: Ctx, projectId: string): Promise<Onboardin
 const refreshOnboarding = async (env: Env, projectId: string) => {
   await afterProjectFactsChanged(env, projectId);
 };
+/**
+ * Check an invite-based integration with PTech's own identity: does the
+ * client's grant let it in? Null when the integration is not invite-based or
+ * the identity is not set up. Never echoes the identity's key.
+ */
+async function verifyByInvite(env: Env, projectId: string, entry: (typeof INTEGRATION_CATALOG)[number]) {
+  const fields = await inviteFields(env, projectId, entry);
+  if (!fields) return null;
+  try {
+    const checked = await verifyIntegration(entry.id, fields);
+    const message = checked.ok ? checked.detail : checked.error;
+    const safe = message && !Object.values(fields).some((v) => v.length > 40 && message.includes(v)) ? message.slice(0, 512) : undefined;
+    return checked.ok
+      ? { ok: true, detail: `Invited: ${safe ?? 'access confirmed'}` }
+      : { ok: false, error: `Not invited yet, or the invitation lacks a permission: ${safe ?? 'access refused'}` };
+  } catch {
+    return { ok: false, error: 'verification_failed' };
+  }
+}
+
 /** The project's live OAuth sign-ins (native hub bindings on the project or its tenant): provider, scopes, account. */
 async function integrationSignIns(env: Env, projectId: string) {
   const rows = (await env.DB.prepare(
@@ -1400,6 +1421,7 @@ async function integrationView(c: Ctx, project: { solutions: string } | null) {
   const checked = new Map((checks.results ?? []).map(row => [row.integration, row]));
   const signIns = await integrationSignIns(c.env, id ?? '');
   const configured = new Set(listNativeOAuthProviders(c.env).filter((p) => p.configured).map((p) => p.slug));
+  const identityEmail = googleIdentityEmail(c.env);
   c.header('Cache-Control', 'no-store');
   return reply(c, { solutions, integrations: integrationsFor(solutions).map(({ id, optional }) => {
     const entry = integrationCatalog.get(id)!;
@@ -1410,11 +1432,14 @@ async function integrationView(c: Ctx, project: { solutions: string } | null) {
     const oauth = entry.oauth
       ? { provider: entry.oauth.provider, why: entry.oauth.why, available: configured.has(entry.oauth.provider), connected: Boolean(signIn), account: signIn?.account ?? null }
       : null;
+    const invited = !signIn && !keys.connected && Boolean(entry.invite) && check?.ok === 1 && String(check.detail ?? '').startsWith('Invited');
+    const invite = entry.invite && identityEmail ? { email: identityEmail, where: entry.invite.where, steps: entry.invite.steps, connected: invited } : null;
     return {
       id, label: entry.label, required: !optional,
-      ...(signIn ? { connected: true, missing: [] } : keys),
-      via: signIn ? 'oauth' : keys.connected ? 'keys' : null,
+      ...(signIn || invited ? { connected: true, missing: [] } : keys),
+      via: signIn ? 'oauth' : invited ? 'invite' : keys.connected ? 'keys' : null,
       oauth,
+      invite,
       verifiedAt: check?.checked_at ?? null, verifyError: check?.ok === 0 ? check.detail : null,
     };
   }) });
@@ -1462,6 +1487,7 @@ for (const prefix of ['/portal/admin', '/admin']) {
         result = { ok: false, error: 'verification_failed' };
       }
     }
+    if (result.error === 'missing_fields') result = await verifyByInvite(c.env, id, entry) ?? result;
     // An in-flight check must not restore an old result after credential rotation.
     const recorded = await c.env.DB.prepare(`INSERT INTO project_integration_checks (project_id, integration, ok, detail, checked_at)
       SELECT id, ?, ?, ?, ? FROM projects WHERE id = ? AND solutions = ? AND (
@@ -1618,6 +1644,7 @@ portal.post('/portal/projects/:id/integrations/:integration/verify', requireBrow
       result = { ok: false, error: 'verification_failed' };
     }
   }
+  if (result.error === 'missing_fields') result = await verifyByInvite(c.env, id, entry) ?? result;
   await c.env.DB.prepare(`INSERT INTO project_integration_checks (project_id, integration, ok, detail, checked_at)
     VALUES (?, ?, ?, ?, ?) ON CONFLICT(project_id, integration) DO UPDATE SET ok=excluded.ok, detail=excluded.detail, checked_at=excluded.checked_at`)
     .bind(id, integration, result.ok ? 1 : 0, result.detail ?? result.error ?? null, now()).run();
@@ -5003,10 +5030,13 @@ portal.get('/admin/projects/:id/feedback', async (c) => {
   const have = new Set(((await c.env.DB.prepare('SELECT name FROM project_secrets WHERE project_id = ?').bind(id).all<{ name: string }>()).results ?? []).map((r) => r.name));
   const states = new Map(((await c.env.DB.prepare('SELECT source, pulled_at, filed, error FROM intake_state WHERE project_id = ?').bind(id)
     .all<{ source: string; pulled_at: number | null; filed: number; error: string | null }>()).results ?? []).map((r) => [r.source, r]));
-  const sources = sourcesFor(readDeployTarget(project.deploy_target)).map((s) => {
+  const sources = await Promise.all(sourcesFor(readDeployTarget(project.deploy_target)).map(async (s) => {
     const state = states.get(s.id);
-    return { id: s.id, label: s.label, missing: s.needs.filter((n) => !have.has(n)), pulledAt: state?.pulled_at ?? null, filed: state?.filed ?? 0, error: state?.error ?? null };
-  });
+    const entry = integrationCatalog.get(s.integration);
+    // An invite to PTech's identity stands in for pasted keys.
+    const invited = entry ? Boolean(await inviteFields(c.env, id, entry)) : false;
+    return { id: s.id, label: s.label, missing: invited ? [] : s.needs.filter((n) => !have.has(n)), pulledAt: state?.pulled_at ?? null, filed: state?.filed ?? 0, error: state?.error ?? null };
+  }));
   return reply(c, { sources });
 });
 

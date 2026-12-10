@@ -140,6 +140,7 @@ test('project solutions and credentials honor admin scope and client membership'
     id: 'shopify', label: 'Shopify', required: true, connected: true, missing: [], via: 'keys',
     // Shopify offers a sign-in; with no OAuth client configured it is not available yet.
     oauth: { provider: 'shopify', why: 'Read and change the store, its theme and products.', available: false, connected: false, account: null },
+    invite: null,
     verifiedAt: null, verifyError: null,
   });
   // A sign-in on the project's tenant connects the integration without any key.

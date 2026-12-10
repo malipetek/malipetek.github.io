@@ -107,6 +107,8 @@ export interface Env {
   /** Secrets — native OAuth provider clients (src/nativeOAuth.ts). */
   OAUTH_GOOGLE_CLIENT_ID?: string;
   OAUTH_GOOGLE_CLIENT_SECRET?: string;
+  /** PTech's own Google service account (JSON): the identity clients invite into Play Console, GA4 and Search Console. */
+  GOOGLE_SERVICE_ACCOUNT_JSON?: string;
   OAUTH_SLACK_CLIENT_ID?: string;
   OAUTH_SLACK_CLIENT_SECRET?: string;
   OAUTH_NOTION_CLIENT_ID?: string;

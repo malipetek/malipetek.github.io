@@ -428,6 +428,15 @@ async function googleAccessToken(
   return { token };
 }
 
+/** An access token for a Google service account JSON and one scope, for consumers outside verification. */
+export async function googleServiceToken(json: string, scope: string, fetchImpl: Fetch = fetch): Promise<string> {
+  const account = parseServiceAccount('service account', json);
+  if (typeof account === 'string') throw new Error(account);
+  const granted = await googleAccessToken({}, fetchImpl, account, scope);
+  if (!('token' in granted)) throw new Error(granted.error ?? 'google_token_failed');
+  return granted.token;
+}
+
 async function verifyGooglePlay(fields: Fields, fetchImpl: Fetch): Promise<VerifyResult> {
   const absent = missing(fields, 'GOOGLE_PLAY_SERVICE_ACCOUNT_JSON');
   if (absent) return { ok: false, error: absent };
@@ -445,13 +454,23 @@ async function verifyGooglePlay(fields: Fields, fetchImpl: Fetch): Promise<Verif
   const packageName = value(fields, 'GOOGLE_PLAY_PACKAGE_NAME');
   if (!packageName) return { ok: true, detail: `Google Play: token ok (${account.clientEmail})` };
 
-  const editsUrl = `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${encodeURIComponent(packageName)}/edits`;
+  const appUrl = `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${encodeURIComponent(packageName)}`;
+  // Reading reviews is the least a grant allows; releasing is checked after.
+  const reviews = await send(fetchImpl, `${appUrl}/reviews?maxResults=1`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${granted.token}`, Accept: 'application/json' },
+  });
+  const canRead = reviews.ok;
+  const editsUrl = `${appUrl}/edits`;
   const opened = await send(fetchImpl, editsUrl, {
     method: 'POST',
     headers: { Authorization: `Bearer ${granted.token}`, Accept: 'application/json' },
   });
   const edit = await readJson(opened);
-  if (!opened.ok) return httpFailure('google-play', opened.status, edit, fields);
+  if (!opened.ok) {
+    if (canRead) return { ok: true, detail: `Google Play: ${packageName} reviews readable; no release permission (${account.clientEmail})` };
+    return httpFailure('google-play', opened.status, edit, fields);
+  }
   const editId = typeof edit?.id === 'string' ? edit.id : '';
   if (!editId) return badResponse('google-play', edit, fields);
 
@@ -460,7 +479,7 @@ async function verifyGooglePlay(fields: Fields, fetchImpl: Fetch): Promise<Verif
     headers: { Authorization: `Bearer ${granted.token}` },
   });
   if (!closed.ok) return httpFailure('google-play', closed.status, await readJson(closed), fields);
-  return { ok: true, detail: `Google Play: ${packageName} edit opened and deleted (${account.clientEmail})` };
+  return { ok: true, detail: `Google Play: ${packageName} ${canRead ? 'reviews readable, ' : ''}releases allowed (${account.clientEmail})` };
 }
 
 async function verifyGcp(fields: Fields, fetchImpl: Fetch): Promise<VerifyResult> {

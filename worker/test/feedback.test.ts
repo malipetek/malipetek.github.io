@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
 import { generateKeyPairSync } from 'node:crypto';
-import { feedbackBody, feedbackTitle, pullFeedback, testflightItem } from '../src/feedback.ts';
+import { feedbackBody, feedbackTitle, playReviewItem, pullFeedback, testflightItem } from '../src/feedback.ts';
 import { sealProjectSecret } from '../src/projectAccess.ts';
 
 function fixture() {
@@ -115,4 +115,28 @@ test('without the App Store Connect key, a pull says what is missing and files n
   assert.equal(result.filed, 0);
   const state = f.sql.prepare("SELECT error FROM intake_state WHERE project_id='ios'").get() as any;
   assert.match(state.error, /Missing/);
+});
+
+test('a Google Play review is pulled with only an invite to PTech’s identity', async () => {
+  const f = fixture();
+  const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+  f.env.GOOGLE_SERVICE_ACCOUNT_JSON = JSON.stringify({ client_email: 'ptech-connect@ptechsolutions.iam.gserviceaccount.com', private_key: rsa });
+  f.sql.exec(`INSERT INTO projects(id,slug,name,created_at,owner_user_id,product_id,solutions,deploy_target) VALUES
+    ('android','muhtario-android','Muhtario Android',1,'owner','prod','["mobile-android"]','{"provider":"google-play","name":"online.malipetek.rentalmanagement","builds":"manual"}');`);
+  const seconds = Math.floor(Date.now() / 1000) - 3600;
+  const play = (async (url: string | URL) => {
+    const u = String(url);
+    if (u === 'https://oauth2.googleapis.com/token') return new Response(JSON.stringify({ access_token: 'ya29.t' }), { status: 200 });
+    if (u.includes('/applications/online.malipetek.rentalmanagement/reviews')) {
+      return new Response(JSON.stringify({ reviews: [{ reviewId: 'r1', authorName: 'Ayşe', comments: [{ userComment: {
+        text: 'Uygulama açılmıyor', starRating: 2, appVersionName: '1.4', device: 'a52', androidOsVersion: 34, lastModified: { seconds: String(seconds) },
+      } }] }] }), { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+  const result = await pullFeedback(f.env, 'android', 'play-reviews', async () => {}, play);
+  assert.deepEqual(result, { source: 'play-reviews', filed: 1, skipped: 0, error: null, mode: 'ticket' });
+  const ticket = f.sql.prepare("SELECT title, reporter_name FROM tickets WHERE project_id='android'").get() as any;
+  assert.deepEqual([ticket.title, ticket.reporter_name], ['Uygulama açılmıyor', 'Ayşe']);
+  assert.match(feedbackBody(playReviewItem({ reviewId: 'r', comments: [{ userComment: { text: 'x', starRating: 2, appVersionName: '1.4' } }] })!, 'Google Play review'), /★★☆☆☆ · Version 1\.4/);
 });

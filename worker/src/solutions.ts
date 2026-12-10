@@ -5,7 +5,14 @@ export type Field = { name: string; label: string; secret: boolean; multiline?: 
  * fallback; a connected sign-in satisfies the integration on its own.
  */
 export type IntegrationOAuth = { provider: string; scopes: string[]; why: string };
-export type Integration = { id: string; label: string; vendor: string; fields: Field[]; steps: string[]; docs: string; scope: string; oauth?: IntegrationOAuth };
+/**
+ * `invite`: the client grants PTech's own identity access in the provider's
+ * console (no key, no sign-in leaves their account). `fields` maps the
+ * identity onto the integration's key fields, so the existing verifier and
+ * every consumer work unchanged; `{package}` is the project's app id.
+ */
+export type IntegrationInvite = { identity: 'google'; where: string; steps: string[]; fields: Record<string, string> };
+export type Integration = { id: string; label: string; vendor: string; fields: Field[]; steps: string[]; docs: string; scope: string; oauth?: IntegrationOAuth; invite?: IntegrationInvite };
 type IntegrationRef = { id: string; optional: boolean };
 /**
  * `runtime` names where the work runs when it is not the default delivery
@@ -137,6 +144,18 @@ export const INTEGRATION_CATALOG: Integration[] = [
     steps: ['In Google Cloud, enable the Google Play Android Developer API and create a service account for this work.', 'In Play Console, open Users and permissions and invite the service account email. Give it access to the target app and permission to release to the agreed testing or production tracks.', 'Create and download a JSON key for that service account, if your organization allows it, and paste the whole file. Enter the app package name if you have it.'],
     docs: 'https://developers.google.com/android-publisher/getting_started', scope: 'Grant only the target apps and tracks needed for the release.',
     oauth: { provider: 'google', scopes: ['https://www.googleapis.com/auth/androidpublisher'], why: 'Read the app, its reviews and releases in Google Play Console, and upload builds.' },
+    invite: {
+      identity: 'google',
+      where: 'Google Play Console → Users and permissions → Invite new users',
+      steps: [
+        'Open Google Play Console with the account that owns the app.',
+        'Go to Users and permissions, then Invite new users.',
+        'Enter PTech\'s address (shown here), choose App permissions, and add only this app.',
+        'Allow "View app information and download bulk reports" and "Reply to reviews"; add "Release to testing tracks" if PTech should upload test builds.',
+        'Send the invitation. Google applies it within minutes; then press Check access.',
+      ],
+      fields: { GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: '{identity}', GOOGLE_PLAY_PACKAGE_NAME: '{package}' },
+    },
   },
   {
     id: 'expo', label: 'Expo', vendor: 'Expo',
