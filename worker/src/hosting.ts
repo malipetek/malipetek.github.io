@@ -67,7 +67,8 @@ export type EveryAppTarget = {
 export type DeployTarget = CloudflareTarget | EveryAppTarget;
 
 /** The project owner's Cloudflare grant, as the admin sees it. */
-export type ConnectionSummary = { id: number; email: string; accounts: { id: string; name: string }[] };
+/** A grant the project may use; `owner` when it is the project owner's own. */
+export type ConnectionSummary = { id: number; email: string; accounts: { id: string; name: string }[]; owner?: boolean };
 
 /**
  * Which of the owner's grants a project's hosting is read with: the one asked

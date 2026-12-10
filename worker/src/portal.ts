@@ -142,7 +142,7 @@ import {
   type SiteHost,
   type SiteRow,
 } from './sites.ts';
-import { grantedAccounts, connectionRow } from './cfaccess.ts';
+import { grantedAccounts, connectionRow, projectGrantError, projectGrants } from './cfaccess.ts';
 import { registerProjectCollaborationRoutes } from './projectCollaboration.ts';
 import { ensureRepo, useClientRepo, installationToken, verifyProjectGitHub } from './ghapp.ts';
 import { accessFor, authorizeWorkbenchRoute, canWorkProject, isSuperAdmin, ownsProject, projectScope, sealProjectSecret, openProjectSecret } from './projectAccess.ts';
@@ -4867,17 +4867,12 @@ portal.get('/admin/projects/:id/cloudflare', async (c) => {
   const target = readDeployTarget(project.deploy_target);
   const projectRepo = normalizeRepo(project.repo);
   c.header('Cache-Control', 'no-store');
-  // Without an owner there is no client credential to read with, and no
-  // grant of another user may stand in (rule 2).
-  if (!project.owner_user_id) return reply(c, { connected: false, needsOwner: true, connections: [], owner: null, projectRepo, detected: null, target });
-  const grants = (await c.env.DB.prepare(
-    'SELECT cc.id, cc.accounts FROM cloudflare_connections cc WHERE cc.user_id = ? AND cc.revoked_at IS NULL ORDER BY cc.created_at DESC',
-  )
-    .bind(project.owner_user_id)
-    .all<{ id: number; accounts: string }>()).results ?? [];
-  const connections: ConnectionSummary[] = grants.map((g) => ({ id: g.id, email: project.owner_email ?? '', accounts: grantedAccounts(g) }));
+  // The grants of the owner, the people on the project and PTech admins.
+  const grants = await projectGrants(c.env, id);
+  if (!grants.length && !project.owner_user_id) return reply(c, { connected: false, needsOwner: true, connections: [], owner: null, projectRepo, detected: null, target });
+  const connections: ConnectionSummary[] = grants.map((g) => ({ id: g.id, email: g.email, accounts: grantedAccounts(g), owner: Boolean(g.is_owner) }));
   const requested = Number(c.req.query('connection')) || null;
-  if (requested && !connections.some((conn) => conn.id === requested)) return reply(c, { error: 'connection_not_owned' }, 400);
+  if (requested && !connections.some((conn) => conn.id === requested)) return reply(c, { error: 'connection_not_on_project' }, 400);
   const chosen = pickConnection(connections, { requested, target });
   if (chosen) {
     const token = await cloudflareAccess(c.env, chosen.id).catch(() => null);
@@ -4936,14 +4931,11 @@ portal.put('/admin/projects/:id/deploy-target', async (c) => {
   const parsed = parseDeployTarget(body?.target === undefined ? undefined : body.target);
   if (parsed && 'error' in parsed) return reply(c, { error: parsed.error }, 400);
   if (parsed?.connectionId) {
-    const project = await c.env.DB.prepare('SELECT owner_user_id FROM projects WHERE id=?').bind(id).first<{ owner_user_id: string | null }>();
+    const project = await c.env.DB.prepare('SELECT id FROM projects WHERE id=?').bind(id).first<{ id: string }>();
     if (!project) return reply(c, { error: 'not_found' }, 404);
-    // Rule 2: a deploy target may only name the project owner's grant, and a
-    // project with no owner has no client credential to deploy with.
-    if (!project.owner_user_id) return reply(c, { error: 'owner_required' }, 400);
-    const grant = await connectionRow(c.env, parsed.connectionId);
-    if (!grant || grant.user_id !== project.owner_user_id) return reply(c, { error: 'connection_not_owned' }, 400);
-    if (!grantedAccounts(grant).some((a) => a.id === parsed.accountId)) return reply(c, { error: 'account_not_in_grant' }, 400);
+    // Only a grant the project may use: its owner's, its people's or a PTech admin's.
+    const refused = await projectGrantError(c.env, id, parsed.connectionId, parsed.accountId ?? "");
+    if (refused) return reply(c, { error: refused }, 400);
   }
   const result = await c.env.DB.prepare('UPDATE projects SET deploy_target=? WHERE id=?').bind(parsed ? JSON.stringify(parsed) : null, id).run();
   if (!result.meta.changes) return reply(c, { error: 'not_found' }, 404);

@@ -125,20 +125,64 @@ export async function cloudflareAccess(env: Env, connectionId: number): Promise<
 }
 
 /**
- * The grant a deploy target should use: the one it names while it is the
- * project owner's and live, else the owner's newest live grant that still
- * reaches the same account (an owner who reconnects gets a new grant and the
- * old one is revoked). Only the owner's grants are ever returned — a project
- * with no owner has no credential to deploy with. Null when none fits.
+ * Whose Cloudflare grants a project may use: its owner, the clients and
+ * developers on it, and PTech admins, who manage hosting for a client who has
+ * no account of their own. A person only ever connects their own accounts;
+ * this decides which of those connections a project can borrow. The owner's
+ * come first, then the newest.
  */
-export async function connectionForAccount(env: Env, ownerId: string | null, connectionId: number, accountId: string): Promise<number | null> {
-  if (!ownerId) return null;
-  const named = await connectionRow(env, connectionId);
-  if (named && named.user_id === ownerId && grantedAccounts(named).some((a) => a.id === accountId)) return named.id;
-  const { results } = await env.DB.prepare(
-    'SELECT id, accounts FROM cloudflare_connections WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC',
-  )
-    .bind(ownerId)
-    .all<{ id: number; accounts: string }>();
-  return (results ?? []).find((row) => grantedAccounts(row).some((a) => a.id === accountId))?.id ?? null;
+const PROJECT_GRANT_SQL = `
+  SELECT cc.id, cc.user_id, cc.accounts, u.email, (cc.user_id = p.owner_user_id) AS is_owner
+    FROM projects p
+    JOIN cloudflare_connections cc ON cc.revoked_at IS NULL
+    JOIN users u ON u.id = cc.user_id
+   WHERE p.id = ?
+     AND (cc.user_id = p.owner_user_id
+       OR cc.user_id IN (SELECT user_id FROM user_projects WHERE project_id = p.id)
+       OR cc.user_id IN (SELECT user_id FROM project_memberships WHERE project_id = p.id)
+       OR u.role = 'admin')`;
+
+export type ProjectGrant = { id: number; user_id: string; accounts: string; email: string; is_owner: number };
+
+/** Every live grant the project may use, owner's first, newest first. */
+export async function projectGrants(env: Env, projectId: string): Promise<ProjectGrant[]> {
+  const { results } = await env.DB.prepare(`${PROJECT_GRANT_SQL} ORDER BY is_owner DESC, cc.created_at DESC`)
+    .bind(projectId)
+    .all<ProjectGrant>();
+  return results ?? [];
+}
+
+/** One grant, when the project may use it and it is live; null otherwise. */
+export async function projectGrant(env: Env, projectId: string, connectionId: number): Promise<ProjectGrant | null> {
+  return env.DB.prepare(`${PROJECT_GRANT_SQL} AND cc.id = ?`).bind(projectId, connectionId).first<ProjectGrant>();
+}
+
+/**
+ * Why a deploy target cannot name this grant and account, or null when it can.
+ * Shared by every write that stores a grant on a project.
+ */
+export async function projectGrantError(env: Env, projectId: string, connectionId: number, accountId: string): Promise<string | null> {
+  const grant = await projectGrant(env, projectId, connectionId);
+  if (!grant) return 'connection_not_on_project';
+  if (!grantedAccounts(grant).some((a) => a.id === accountId)) return 'account_not_in_grant';
+  return null;
+}
+
+/**
+ * The grant a deploy target should use: the one it names while the project may
+ * use it and it is live, else the newest grant of the same person that the
+ * project may use and that still reaches the account (someone who reconnects
+ * gets a new grant and the old one is revoked). Never another person's grant:
+ * whose account deploys is chosen, not fallen back to. Null when none fits.
+ */
+export async function connectionForAccount(env: Env, projectId: string, connectionId: number, accountId: string): Promise<number | null> {
+  const reaches = (row: { accounts: string }) => grantedAccounts(row).some((a) => a.id === accountId);
+  const named = await projectGrant(env, projectId, connectionId);
+  if (named && reaches(named)) return named.id;
+  const maker = await env.DB.prepare('SELECT user_id FROM cloudflare_connections WHERE id = ?').bind(connectionId).first<{ user_id: string }>();
+  if (!maker) return null;
+  return (await projectGrants(env, projectId))
+    .filter((g) => g.user_id === maker.user_id)
+    .sort((a, b) => b.id - a.id)
+    .find(reaches)?.id ?? null;
 }

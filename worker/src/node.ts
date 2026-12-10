@@ -728,7 +728,7 @@ node.get('/node/runs/:runId/credentials', async (c) => {
   if (target?.builds === 'provider') {
     Object.assign(env, deployTargetEnv(target));
   } else if (target?.connectionId && target.accountId) {
-    const grant = await connectionForAccount(c.env, project.owner_user_id, target.connectionId, target.accountId).catch(() => null);
+    const grant = await connectionForAccount(c.env, project.id, target.connectionId, target.accountId).catch(() => null);
     const access = grant ? await cloudflareAccess(c.env, grant).catch(() => null) : null;
     if (access) {
       env.CLOUDFLARE_API_TOKEN = access;

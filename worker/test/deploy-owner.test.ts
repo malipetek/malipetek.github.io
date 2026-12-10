@@ -1,7 +1,8 @@
 /*
- * Rule 2 (docs/product/RULES.md): credentials a project uses come only from
- * the project owner's connections. These tests pin the hosting read, the
- * deploy-target write and the run-credential hand-off to the owner's grants.
+ * Rule 2 (docs/product/RULES.md): a project uses the connections of its
+ * owner, the people on it and PTech admins; never a stranger's. These tests
+ * pin the hosting read, the deploy-target write and the run-credential
+ * hand-off to those grants.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -59,26 +60,27 @@ function stubCloudflare() {
   return () => { globalThis.fetch = real; };
 }
 
-test('connectionForAccount resolves only the owner’s grants', async () => {
-  const { env, ids } = await fixture();
+test('connectionForAccount resolves the project’s grants, falling back only to the same person', async () => {
+  const f = await fixture();
+  const { env, ids } = f;
   const byUser = (user: string, created: number) => ids.find((g: any) => g.user_id === user && g.created_at === created)!.id as number;
   const ownerOld = byUser('owner', 100), stranger = byUser('stranger', 200), ownerRevoked = byUser('owner', 250), ownerOther = byUser('owner', 300);
-  // The named grant, when it is the owner's and live.
-  assert.equal(await connectionForAccount(env, 'owner', ownerOld, ACCOUNT), ownerOld);
-  assert.equal(await connectionForAccount(env, 'owner', ownerOther, OTHER_ACCOUNT), ownerOther);
-  // A named grant that is not the owner's falls back to the owner's newest
-  // live grant covering the account — never the stranger's, never a revoked one.
-  assert.equal(await connectionForAccount(env, 'owner', stranger, ACCOUNT), ownerOld);
-  assert.equal(await connectionForAccount(env, 'owner', ownerRevoked, ACCOUNT), ownerOld);
-  // No owner, or no live grant of the owner's covering the account: no
-  // credential — even when the named grant is another user's that would fit.
-  assert.equal(await connectionForAccount(env, null, ownerOld, ACCOUNT), null);
-  // An owner with no grant of their own never inherits another user's.
-  assert.equal(await connectionForAccount(env, 'admin', ownerOld, ACCOUNT), null);
-  assert.equal(await connectionForAccount(env, 'owner', ownerOld, '99999999999999999999999999999999'), null);
+  // The named grant, when the project may use it and it is live.
+  assert.equal(await connectionForAccount(env, 'a', ownerOld, ACCOUNT), ownerOld);
+  assert.equal(await connectionForAccount(env, 'a', ownerOther, OTHER_ACCOUNT), ownerOther);
+  // A revoked grant falls back to the same person's live grant covering the account.
+  assert.equal(await connectionForAccount(env, 'a', ownerRevoked, ACCOUNT), ownerOld);
+  // A stranger's grant is never used, and never falls back to anyone else's.
+  assert.equal(await connectionForAccount(env, 'a', stranger, ACCOUNT), null);
+  // Once the stranger is on the project, their own grant may be used.
+  f.sql.exec("INSERT INTO user_projects(user_id, project_id) VALUES ('stranger', 'a')");
+  assert.equal(await connectionForAccount(env, 'a', stranger, ACCOUNT), stranger);
+  // A project with nobody's grants covering it, or an account no grant reaches: none.
+  assert.equal(await connectionForAccount(env, 'b', ownerOld, ACCOUNT), null);
+  assert.equal(await connectionForAccount(env, 'a', ownerOld, '99999999999999999999999999999999'), null);
 });
 
-test('the hosting read lists and uses only the owner’s live grants', async () => {
+test('the hosting read lists the live grants of the project’s people, never a stranger’s', async () => {
   const f = await fixture();
   const request = await adminRequest(f);
   const restore = stubCloudflare();
@@ -89,8 +91,9 @@ test('the hosting read lists and uses only the owner’s live grants', async () 
     assert.equal(body.connected, true);
     assert.equal(body.via, 'oauth');
     assert.equal(body.owner, 'owner@example.com');
-    // The owner's live grants only: the stranger's and the revoked one are not listed.
+    // The owner's live grants, marked as the owner's: the stranger's and the revoked one are not listed.
     assert.deepEqual(body.connections.map((c: any) => c.email), ['owner@example.com', 'owner@example.com']);
+    assert.ok(body.connections.every((c: any) => c.owner === true));
     assert.ok(body.connections.every((c: any) => c.accounts.some((a: any) => a.id === ACCOUNT || a.id === OTHER_ACCOUNT)));
     assert.ok(!('onProject' in body.connections[0]));
     // No target and no request: the owner's newest live grant is the resolved one.
@@ -104,7 +107,11 @@ test('the hosting read lists and uses only the owner’s live grants', async () 
     const strangerId = (f.sql.prepare("SELECT id FROM cloudflare_connections WHERE user_id='stranger'").get() as any).id;
     const foreign = await request('GET', `/admin/projects/a/cloudflare?connection=${strangerId}`);
     assert.equal(foreign.status, 400);
-    assert.equal(((await foreign.json()) as any).error, 'connection_not_owned');
+    assert.equal(((await foreign.json()) as any).error, 'connection_not_on_project');
+    // Someone on the project lends theirs; it is listed with their own email.
+    f.sql.exec("INSERT INTO user_projects(user_id, project_id) VALUES ('stranger', 'a')");
+    const shared = await (await request('GET', '/admin/projects/a/cloudflare')).json() as any;
+    assert.deepEqual(shared.connections.map((c: any) => [c.email, c.owner]).sort(), [['owner@example.com', true], ['owner@example.com', true], ['stranger@example.com', false]]);
   } finally {
     restore();
   }
@@ -164,7 +171,7 @@ test('the deploy-target write validates who builds the deploys', async () => {
   assert.equal(JSON.parse(stored.deploy_target).builds, 'provider');
 });
 
-test('the deploy-target write accepts the owner’s grant and refuses anyone else’s', async () => {
+test('the deploy-target write accepts a grant the project may use and refuses a stranger’s', async () => {
   const f = await fixture();
   const request = await adminRequest(f);
   const strangerId = (f.sql.prepare("SELECT id FROM cloudflare_connections WHERE user_id='stranger'").get() as any).id;
@@ -173,7 +180,7 @@ test('the deploy-target write accepts the owner’s grant and refuses anyone els
 
   const foreign = await request('PUT', '/admin/projects/a/deploy-target', { target: target(strangerId) });
   assert.equal(foreign.status, 400);
-  assert.equal(((await foreign.json()) as any).error, 'connection_not_owned');
+  assert.equal(((await foreign.json()) as any).error, 'connection_not_on_project');
 
   const owned = await request('PUT', '/admin/projects/a/deploy-target', { target: target(ownerId) });
   assert.equal(owned.status, 200);
@@ -181,7 +188,7 @@ test('the deploy-target write accepts the owner’s grant and refuses anyone els
 
   const noOwner = await request('PUT', '/admin/projects/b/deploy-target', { target: target(ownerId) });
   assert.equal(noOwner.status, 400);
-  assert.equal(((await noOwner.json()) as any).error, 'owner_required');
+  assert.equal(((await noOwner.json()) as any).error, 'connection_not_on_project');
   // Clearing a target never needs an owner.
   assert.equal((await request('PUT', '/admin/projects/a/deploy-target', { target: null })).status, 200);
   const stored = f.sql.prepare("SELECT deploy_target FROM projects WHERE id='a'").get() as any;

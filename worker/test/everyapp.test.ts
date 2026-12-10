@@ -339,11 +339,11 @@ test('2. adopting an existing Gateway performs zero Cloudflare mutations and hon
   assert.ok(calls.every((call) => call.method === 'GET'), JSON.stringify(calls));
   assert.ok(calls.every((call) => call.url.startsWith('https://cf.test/')), 'no request reached the Gateway');
 
-  // Rule 2: only the project owner's grant, covering the account.
+  // Rule 2: only a grant the project may use, covering the account.
   const body = (overrides: Record<string, unknown>) => ({ gatewayDomain: GATEWAY, appId: 'crm', accountId: ACCOUNT, connectionId: ownerGrant, access: 'on', ...overrides });
-  assert.equal((await (await request(everyapp, 'PUT', '/admin/projects/p1/everyapp/adopt', 'tok-admin', body({ connectionId: strangerGrant }))).json() as any).error, 'connection_not_owned');
+  assert.equal((await (await request(everyapp, 'PUT', '/admin/projects/p1/everyapp/adopt', 'tok-admin', body({ connectionId: strangerGrant }))).json() as any).error, 'connection_not_on_project');
   assert.equal((await (await request(everyapp, 'PUT', '/admin/projects/p1/everyapp/adopt', 'tok-admin', body({ accountId: OTHER_ACCOUNT }))).json() as any).error, 'account_not_in_grant');
-  assert.equal((await (await request(everyapp, 'PUT', '/admin/projects/p-noowner/everyapp/adopt', 'tok-admin', body({}))).json() as any).error, 'owner_required');
+  assert.equal((await (await request(everyapp, 'PUT', '/admin/projects/p-noowner/everyapp/adopt', 'tok-admin', body({}))).json() as any).error, 'connection_not_on_project');
   assert.equal((await request(everyapp, 'PUT', '/admin/projects/p1/everyapp/adopt', 'tok-owner', body({}))).status, 403, 'adoption is an admin action');
 
   // A refused listing names the missing permission instead of answering [].

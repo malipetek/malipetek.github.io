@@ -23,7 +23,7 @@
  */
 import { Hono, type Context } from 'hono';
 import { appendJournal } from './changePolicy.ts';
-import { cloudflareAccess, connectionRow, grantedAccounts } from './cfaccess.ts';
+import { cloudflareAccess, connectionRow, grantedAccounts, projectGrantError } from './cfaccess.ts';
 import { detectEveryApp, listDomains, listWorkers, parseDeployTarget, readDeployTarget, type DeployTarget, type EveryAppTarget } from './hosting.ts';
 import { assertProjectAccess, authenticateNode } from './nodeAuth.ts';
 import { json, now, randomToken, sha256, type Env, type HonoEnv } from './shared.ts';
@@ -814,13 +814,10 @@ everyapp.post('/admin/projects/:id/everyapp/refresh', async (c) => {
   return reply(c, { ok: true, ticketId: row?.id ?? null, queued: true });
 });
 
-/** The project owner's live grant covering `accountId`, or the reason there is none (rule 2). */
+/** A live grant the project may use that covers `accountId`, or the reason there is none. */
 async function ownerGrant(env: Env, project: ProjectRow, connectionId: number, accountId: string): Promise<{ ok: true } | { ok: false; error: string }> {
-  if (!project.owner_user_id) return { ok: false, error: 'owner_required' };
-  const grant = await connectionRow(env, connectionId);
-  if (!grant || grant.user_id !== project.owner_user_id) return { ok: false, error: 'connection_not_owned' };
-  if (!grantedAccounts(grant).some((a) => a.id === accountId)) return { ok: false, error: 'account_not_in_grant' };
-  return { ok: true };
+  const refused = await projectGrantError(env, project.id, connectionId, accountId);
+  return refused ? { ok: false, error: refused } : { ok: true };
 }
 
 /**

@@ -419,7 +419,7 @@ test('p0/ready-needs-no-orphan-step: a read never stamps completion, an empty or
   }
 });
 
-test('p0/no-cross-user-credentials: another client’s Cloudflare or GitHub grant never satisfies a project owned by someone else', async () => {
+test('p0/no-cross-user-credentials: a stranger’s grant never satisfies a project; a member lends Cloudflare only by choice', async () => {
   const h = await startWorld();
   try {
     const admin = h.account(ADMIN_EMAIL, { role: 'admin' });
@@ -435,15 +435,18 @@ test('p0/no-cross-user-credentials: another client’s Cloudflare or GitHub gran
     // A repo under @acme belongs to the project owner, who has not connected GitHub.
     h.sql(`UPDATE projects SET repo = 'https://github.com/acme/site', repo_kind = 'repo' WHERE id = '${project.id}'`);
 
+    // Someone not on the project has a grant to the same account: never usable.
+    const stranger = h.account('stranger@vendor.test');
+    seedCloudflareGrant(h, stranger.user.id, 12, [{ id: ACCOUNT_STUDIO, name: 'Stranger Studio' }]);
     const refused = await adoptTarget(project.id, h, admin, {
       kind: 'pages',
       name: 'stolen-site',
       productionBranch: 'main',
-      connectionId: 11,
+      connectionId: 12,
       accountId: ACCOUNT_STUDIO,
     });
-    expectStatus(refused, 400, 'adopt with another user’s grant');
-    assert.equal(refused.data.error, 'connection_not_owned');
+    expectStatus(refused, 400, 'adopt with a stranger’s grant');
+    assert.equal(refused.data.error, 'connection_not_on_project');
     assert.equal(rows(h, `SELECT deploy_target FROM projects WHERE id = '${project.id}'`)[0].deploy_target, null);
 
     // The owner's own GitHub diagnosis is honest, and the other grant is not borrowed.
@@ -465,6 +468,16 @@ test('p0/no-cross-user-credentials: another client’s Cloudflare or GitHub gran
     assert.equal(ownerSnap.viewer, 'owner');
     assert.notEqual(stepOf(ownerSnap, 'hosting').state, 'done');
     assert.equal(stepOf(ownerSnap, 'github').reasonCode, 'owner_no_github');
+
+    // Rule 2 (2026-12-10): a member's own Cloudflare connection may be chosen for the project.
+    const lent = await adoptTarget(project.id, h, admin, {
+      kind: 'pages',
+      name: 'studio-site',
+      productionBranch: 'main',
+      connectionId: 11,
+      accountId: ACCOUNT_STUDIO,
+    });
+    expectStatus(lent, 200, 'adopt with a member’s grant');
   } finally {
     await h.stop();
   }

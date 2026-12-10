@@ -16,16 +16,24 @@ A change that breaks a rule is not done, even if its tests pass.
 - Remove the old path in the same change, or record it in the backlog
   (section 7) with what removes it.
 
-## 2. Ownership decides credentials
+## 2. The people on a project lend it their connections
 
-- A project has one owner (`projects.owner_user_id`). Clients attached
-  through `user_projects` can read the project; they do not lend credentials
-  to it.
-- Credentials a project uses (repo access, hosting, deploy) come only from
-  the owner's connections. No UI, endpoint or agent action lets anyone attach
-  another user's credential to a project. No fallback that picks "some grant
-  that covers the account".
-- A project with no owner cannot use client credentials until an owner is set.
+Decided by the owner on 2026-12-10, replacing "only the owner's connections".
+
+- A person connects only their own accounts, and any account they choose
+  (a client's master Gmail, an agency login, their own). Nobody attaches
+  another person's credential.
+- A project may use the live connections of its owner, of the people on it
+  (`user_projects`, `project_memberships`) and of PTech admins, who manage
+  hosting and code for clients with no account of their own (PTech's
+  Cloudflare and the PTechGroup GitHub org). Each connection says whose it is.
+- Which connection a project deploys with is a choice that is recorded on the
+  project. When that connection is revoked, only the same person's newer
+  connection to the same account replaces it, never another person's.
+- One helper decides this (`projectGrants` in `worker/src/cfaccess.ts`); the
+  hosting read, deploy targets, EveryApp adoption and runs all use it.
+- Connecting must be as easy as possible: an OAuth sign-in, never a pasted
+  key. Most clients' hardest step is handing over credentials.
 
 ## 3. Integrations are OAuth; nobody pastes keys for them
 
