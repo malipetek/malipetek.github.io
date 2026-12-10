@@ -152,7 +152,7 @@ export const INTEGRATION_CATALOG: Integration[] = [
         'Go to Users and permissions, then Invite new users.',
         'Enter PTech\'s address (shown here), choose App permissions, and add only this app.',
         'Allow "View app information and download bulk reports" and "Reply to reviews"; add "Release to testing tracks" if PTech should upload test builds.',
-        'Send the invitation. Google applies it within minutes; then press Check access.',
+        'Send the invitation. Google applies it within minutes; then press Verify.',
       ],
       fields: { GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: '{identity}', GOOGLE_PLAY_PACKAGE_NAME: '{package}' },
     },
