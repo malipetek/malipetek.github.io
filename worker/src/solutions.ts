@@ -11,7 +11,18 @@ export type IntegrationOAuth = { provider: string; scopes: string[]; why: string
  * identity onto the integration's key fields, so the existing verifier and
  * every consumer work unchanged; `{package}` is the project's app id.
  */
-export type IntegrationInvite = { identity: 'google'; where: string; steps: string[]; fields: Record<string, string> };
+export type IntegrationInvite = {
+  identity: 'google';
+  where: string;
+  /** Where a browser agent starts. */
+  url: string;
+  steps: string[];
+  /** The permissions to grant, in the console's own words; nothing beyond them. */
+  permissions: string[];
+  /** Permissions to grant only when PTech should also act (upload, publish). */
+  optionalPermissions?: string[];
+  fields: Record<string, string>;
+};
 export type Integration = { id: string; label: string; vendor: string; fields: Field[]; steps: string[]; docs: string; scope: string; oauth?: IntegrationOAuth; invite?: IntegrationInvite };
 type IntegrationRef = { id: string; optional: boolean };
 /**
@@ -147,6 +158,9 @@ export const INTEGRATION_CATALOG: Integration[] = [
     invite: {
       identity: 'google',
       where: 'Google Play Console → Users and permissions → Invite new users',
+      url: 'https://play.google.com/console/users-and-permissions',
+      permissions: ['View app information and download bulk reports (read-only)', 'Reply to reviews'],
+      optionalPermissions: ['Release to testing tracks'],
       steps: [
         'Open Google Play Console with the account that owns the app.',
         'Go to Users and permissions, then Invite new users.',

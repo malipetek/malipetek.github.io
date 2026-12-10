@@ -145,7 +145,7 @@ import {
 import { grantedAccounts, connectionRow, projectGrantError, projectGrants } from './cfaccess.ts';
 import { pullFeedback, sourcesFor } from './feedback.ts';
 import { listNativeOAuthProviders, startNativeOAuth } from './nativeOAuth.ts';
-import { googleIdentityEmail, inviteFields } from './invite.ts';
+import { googleIdentityEmail, inviteAgentPrompt, inviteFields } from './invite.ts';
 import { registerProjectCollaborationRoutes } from './projectCollaboration.ts';
 import { ensureRepo, useClientRepo, installationToken, verifyProjectGitHub } from './ghapp.ts';
 import { accessFor, authorizeWorkbenchRoute, canWorkProject, isSuperAdmin, ownsProject, projectScope, sealProjectSecret, openProjectSecret } from './projectAccess.ts';
@@ -1422,6 +1422,9 @@ async function integrationView(c: Ctx, project: { solutions: string } | null) {
   const signIns = await integrationSignIns(c.env, id ?? '');
   const configured = new Set(listNativeOAuthProviders(c.env).filter((p) => p.configured).map((p) => p.slug));
   const identityEmail = googleIdentityEmail(c.env);
+  const projectRow = await c.env.DB.prepare('SELECT name, deploy_target FROM projects WHERE id = ?').bind(id ?? '').first<{ name: string; deploy_target: string | null }>();
+  const releaseTarget = readDeployTarget(projectRow?.deploy_target);
+  const appId = releaseTarget && (releaseTarget.provider === 'google-play' || releaseTarget.provider === 'app-store') ? releaseTarget.name : null;
   c.header('Cache-Control', 'no-store');
   return reply(c, { solutions, integrations: integrationsFor(solutions).map(({ id, optional }) => {
     const entry = integrationCatalog.get(id)!;
@@ -1433,7 +1436,10 @@ async function integrationView(c: Ctx, project: { solutions: string } | null) {
       ? { provider: entry.oauth.provider, why: entry.oauth.why, available: configured.has(entry.oauth.provider), connected: Boolean(signIn), account: signIn?.account ?? null }
       : null;
     const invited = !signIn && !keys.connected && Boolean(entry.invite) && check?.ok === 1 && String(check.detail ?? '').startsWith('Invited');
-    const invite = entry.invite && identityEmail ? { email: identityEmail, where: entry.invite.where, steps: entry.invite.steps, connected: invited } : null;
+    const invite = entry.invite && identityEmail ? {
+      email: identityEmail, where: entry.invite.where, steps: entry.invite.steps, connected: invited,
+      agentPrompt: inviteAgentPrompt({ label: entry.label, projectName: projectRow?.name ?? 'this', appId, email: identityEmail, invite: entry.invite }),
+    } : null;
     return {
       id, label: entry.label, required: !optional,
       ...(signIn || invited ? { connected: true, missing: [] } : keys),
