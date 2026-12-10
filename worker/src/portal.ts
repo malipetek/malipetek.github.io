@@ -143,6 +143,7 @@ import {
   type SiteRow,
 } from './sites.ts';
 import { grantedAccounts, connectionRow, projectGrantError, projectGrants } from './cfaccess.ts';
+import { pullFeedback, sourcesFor } from './feedback.ts';
 import { registerProjectCollaborationRoutes } from './projectCollaboration.ts';
 import { ensureRepo, useClientRepo, installationToken, verifyProjectGitHub } from './ghapp.ts';
 import { accessFor, authorizeWorkbenchRoute, canWorkProject, isSuperAdmin, ownsProject, projectScope, sealProjectSecret, openProjectSecret } from './projectAccess.ts';
@@ -4925,6 +4926,34 @@ async function readHosting(accountId: string, token: string, projectRepo: string
   });
   return { pages, workers, workerBuilds, domains, detected };
 }
+
+/**
+ * Feedback sources that fit the project's target, with what each needs and
+ * how its last pull went. Reads nothing from the provider.
+ */
+portal.get('/admin/projects/:id/feedback', async (c) => {
+  const id = c.req.param('id');
+  const project = await c.env.DB.prepare('SELECT deploy_target FROM projects WHERE id = ?').bind(id).first<{ deploy_target: string | null }>();
+  if (!project) return reply(c, { error: 'not_found' }, 404);
+  const have = new Set(((await c.env.DB.prepare('SELECT name FROM project_secrets WHERE project_id = ?').bind(id).all<{ name: string }>()).results ?? []).map((r) => r.name));
+  const states = new Map(((await c.env.DB.prepare('SELECT source, pulled_at, filed, error FROM intake_state WHERE project_id = ?').bind(id)
+    .all<{ source: string; pulled_at: number | null; filed: number; error: string | null }>()).results ?? []).map((r) => [r.source, r]));
+  const sources = sourcesFor(readDeployTarget(project.deploy_target)).map((s) => {
+    const state = states.get(s.id);
+    return { id: s.id, label: s.label, missing: s.needs.filter((n) => !have.has(n)), pulledAt: state?.pulled_at ?? null, filed: state?.filed ?? 0, error: state?.error ?? null };
+  });
+  return reply(c, { sources });
+});
+
+/** Pull one feedback source now and file what is new (a proposal in factory mode, a ticket otherwise). */
+portal.post('/admin/projects/:id/feedback/pull', async (c) => {
+  const id = c.req.param('id');
+  const body = await readJson<{ source?: unknown }>(c);
+  const source = typeof body?.source === 'string' ? body.source : 'testflight';
+  const result = await pullFeedback(c.env, id, source, (ticketId, text, uploads, t) => postMessage(c.env, ticketId, 'client', text, false, uploads, t));
+  if (result.error === 'not_found') return reply(c, { error: 'not_found' }, 404);
+  return reply(c, result);
+});
 
 /** Choose (or clear, with `null`) where this project's work goes live. */
 portal.put('/admin/projects/:id/deploy-target', async (c) => {

@@ -14,6 +14,8 @@ import { runI18nSync } from './i18nSync.ts';
 import type { Env } from './shared.ts';
 import { advanceSites, pruneDeploys } from './sites.ts';
 import { runProjectWatchmen, sendWeeklyDigests } from './watchmen.ts';
+import { pullAllFeedback } from './feedback.ts';
+import { postMessage } from './portal.ts';
 import {
   handleFactoryEmailIngress,
   handleFactoryEventQueue,
@@ -133,6 +135,9 @@ export default {
         (env as Env & { SF_V3_REPLACE_LEGACY_CRON?: string }).SF_V3_REPLACE_LEGACY_CRON === '1'
           ? Promise.resolve()
           : sendWeeklyDigests(env).catch((error) => console.error('digest_failed', error)),
+        // Feedback from providers (TestFlight first) into each project's work, hourly per project.
+        pullAllFeedback(env, (ticketId, text, uploads, t) => postMessage(env, ticketId, 'client', text, false, uploads, t))
+          .catch((error) => console.error('feedback_failed', error)),
         // Software Factory v3: scheduled P5 automations and pending P6 event drain.
         runScheduledAutomations(env).catch((error) => console.error('factory_schedule_failed', error)),
       ]),
