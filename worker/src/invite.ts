@@ -69,3 +69,50 @@ export function inviteAgentPrompt(input: {
     `${invite.optionalPermissions?.length ? 9 : 8}. Send the invitation, then tell me it is done. I will press Verify in PTech.`,
   ].join('\n');
 }
+
+/** Links that open an AI app with the instruction already typed in. */
+export function agentLinks(prompt: string): { chatgpt: string; claude: string } {
+  const q = encodeURIComponent(prompt);
+  return { chatgpt: `https://chatgpt.com/?q=${q}`, claude: `https://claude.ai/new?q=${q}` };
+}
+
+const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]!));
+
+/**
+ * The "give PTech access" mail: one sentence on what and why, the buttons that
+ * open ChatGPT or Claude with the instruction filled in, and the plain steps
+ * for doing it by hand. Nothing in it is a secret.
+ */
+export function accessRequestMail(input: {
+  label: string;
+  projectName: string;
+  email: string;
+  where: string;
+  prompt: string;
+  portalUrl: string;
+}): { subject: string; text: string; html: string } {
+  const links = agentLinks(input.prompt);
+  const subject = `PTech needs access to ${input.projectName} in ${input.label}`;
+  const lead = `To work on ${input.projectName}, PTech needs to be invited in ${input.label}. No password or key is shared: you add PTech's address (${input.email}) for this one app, and you can remove it there at any time.`;
+  const text = [
+    lead,
+    '',
+    `Let ChatGPT do it in your browser: ${links.chatgpt}`,
+    `Or Claude: ${links.claude}`,
+    '',
+    'Or by hand:',
+    input.prompt,
+    '',
+    `When it is done, check access in the portal: ${input.portalUrl}`,
+  ].join('\n');
+  const button = (href: string, label: string) =>
+    `<a href="${escapeHtml(href)}" style="display:inline-block;padding:10px 16px;margin:0 8px 8px 0;border-radius:8px;background:#111;color:#fff;text-decoration:none;font-weight:600">${escapeHtml(label)}</a>`;
+  const html = [
+    `<p>${escapeHtml(lead)}</p>`,
+    `<p>${button(links.chatgpt, 'Do it with ChatGPT')}${button(links.claude, 'Do it with Claude')}</p>`,
+    `<p style="color:#555">The assistant opens with the instructions filled in. It works in your signed-in browser, adds PTech for this app only, and asks you before it sends anything.</p>`,
+    `<details><summary>Do it by hand</summary><pre style="white-space:pre-wrap;font-family:inherit">${escapeHtml(input.prompt)}</pre></details>`,
+    `<p><a href="${escapeHtml(input.portalUrl)}">Check access in the portal</a> when it is done.</p>`,
+  ].join('\n');
+  return { subject, text, html };
+}

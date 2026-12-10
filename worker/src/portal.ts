@@ -145,7 +145,7 @@ import {
 import { grantedAccounts, connectionRow, projectGrantError, projectGrants } from './cfaccess.ts';
 import { pullFeedback, sourcesFor } from './feedback.ts';
 import { listNativeOAuthProviders, startNativeOAuth } from './nativeOAuth.ts';
-import { googleIdentityEmail, inviteAgentPrompt, inviteFields } from './invite.ts';
+import { accessRequestMail, agentLinks, googleIdentityEmail, inviteAgentPrompt, inviteFields } from './invite.ts';
 import { registerProjectCollaborationRoutes } from './projectCollaboration.ts';
 import { ensureRepo, useClientRepo, installationToken, verifyProjectGitHub } from './ghapp.ts';
 import { accessFor, authorizeWorkbenchRoute, canWorkProject, isSuperAdmin, ownsProject, projectScope, sealProjectSecret, openProjectSecret } from './projectAccess.ts';
@@ -1406,6 +1406,30 @@ async function startIntegrationSignIn(c: Ctx, projectId: string, integrationId: 
   }
 }
 
+/**
+ * Mail the "give PTech access" request for an invite-based integration: to the
+ * address given (whoever owns that console), else the project owner. The mail
+ * opens ChatGPT or Claude with the instruction filled in.
+ */
+portal.post('/admin/projects/:id/integrations/:integration/request-access', async (c) => {
+  const id = c.req.param('id') ?? '';
+  const integration = c.req.param('integration') ?? '';
+  const body = await readJson<{ to?: unknown }>(c);
+  const project = await c.env.DB.prepare('SELECT p.name, p.solutions, u.email AS owner_email FROM projects p LEFT JOIN users u ON u.id = p.owner_user_id WHERE p.id = ?')
+    .bind(id).first<{ name: string; solutions: string; owner_email: string | null }>();
+  if (!project) return reply(c, { error: 'not_found' }, 404);
+  const row = (await integrationRows(c.env, id, parseSolutions(project.solutions))).find((r) => r.id === integration);
+  if (!row?.invite) return reply(c, { error: 'no_invite' }, 400);
+  const to = typeof body?.to === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.to.trim()) ? body.to.trim() : project.owner_email;
+  if (!to) return reply(c, { error: 'no_recipient' }, 400);
+  const mail = accessRequestMail({
+    label: row.label, projectName: project.name, email: row.invite.email, where: row.invite.where, prompt: row.invite.agentPrompt,
+    portalUrl: `${siteUrl(c.env)}/portal/`,
+  });
+  const sent = await mailClient(c.env, to, mail);
+  return sent ? reply(c, { ok: true, to }) : reply(c, { error: 'mail_failed' }, 502);
+});
+
 portal.post('/admin/projects/:id/integrations/:integration/connect', (c) =>
   startIntegrationSignIn(c, c.req.param('id'), c.req.param('integration'), `/portal/admin#/projects/${c.req.param('id')}`));
 
@@ -1437,6 +1461,7 @@ async function integrationRows(env: Env, id: string, solutions: string[]) {
       email: identityEmail, where: entry.invite.where, steps: entry.invite.steps, connected: invited,
       agentPrompt: inviteAgentPrompt({ label: entry.label, projectName: projectRow?.name ?? 'this', appId, email: identityEmail, invite: entry.invite }),
     } : null;
+    if (invite) Object.assign(invite, { agentLinks: agentLinks(invite.agentPrompt) });
     return {
       id: integrationId, label: entry.label, required: !optional,
       ...(signIn || invited ? { connected: true, missing: [] as string[] } : keys),
