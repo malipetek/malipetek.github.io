@@ -4537,7 +4537,7 @@ portal.get('/admin/projects', async (c) => {
       `SELECT p.id, p.slug, p.name, p.kind, p.brief, p.repo, p.repo_kind, p.repo_wanted, p.repo_error, p.repo_claim_node, p.repo_claim_at,
               p.github_installation_id, p.created_by, p.owner_user_id, p.onboarded_at, p.created_at, p.solutions,
               p.house_rules, p.protected_areas, p.monthly_budget_cents, p.slack_channel_id,
-              p.watchmen_config, p.digest_enabled, p.last_digest_week,
+              p.watchmen_config, p.digest_enabled, p.last_digest_week, p.deploy_target,
               u.email AS owner_email
          FROM projects p LEFT JOIN users u ON u.id = p.owner_user_id WHERE ${scope.sql} ORDER BY p.name`,
     ).bind(...scope.bindings).all<ProjectRow & { repo_wanted: number; repo_error: string | null; repo_claim_node: string | null; repo_claim_at: number | null; github_installation_id: number | null } & { owner_email: string | null }>(),
@@ -4623,6 +4623,8 @@ portal.get('/admin/projects', async (c) => {
         sites: rows.map((row) => siteView(row, sitesDomain)),
         githubAccount: installation?.account_login ?? null,
         githubInstallationId: project.github_installation_id ?? clientInstallation?.id ?? null,
+        // Where it goes live when the client's own provider hosts it (the map's live-site station).
+        deployTarget: readDeployTarget((project as { deploy_target?: string | null }).deploy_target ?? null),
         // Who can see this project: the clients Ali linked to it.
         clients: clientsByProject.get(project.id) ?? [],
         repoStatus: repoStatus(project),
