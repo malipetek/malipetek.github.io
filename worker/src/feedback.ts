@@ -219,6 +219,9 @@ export async function pullFeedback(
   let filed = 0;
   let skipped = 0;
   // Oldest first, so the backlog reads in the order people said things.
+  // Tickets are filed first (fast); the slow part, copying screenshots, runs
+  // a few at a time after, so one pull fits in a request.
+  const jobs: { ticketId: number; item: FeedbackItem }[] = [];
   for (const item of [...items].sort((a, b) => a.createdAt - b.createdAt)) {
     const claimed = await env.DB.prepare(
       'INSERT INTO intake_items (project_id, source, external_id, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING external_id',
@@ -232,8 +235,13 @@ export async function pullFeedback(
     if (!ticket) continue;
     await env.DB.prepare('UPDATE intake_items SET ticket_id = ? WHERE project_id = ? AND source = ? AND external_id = ?')
       .bind(ticket.id, projectId, sourceId, item.externalId).run();
-    await post(ticket.id, feedbackBody(item, source.label), await screenshots(item, fetchImpl), t);
+    jobs.push({ ticketId: ticket.id, item });
     filed++;
+  }
+  for (let i = 0; i < jobs.length; i += 4) {
+    await Promise.all(jobs.slice(i, i + 4).map(async ({ ticketId, item }) => {
+      await post(ticketId, feedbackBody(item, source.label), await screenshots(item, fetchImpl), t);
+    }));
   }
   return done({ source: sourceId, filed, skipped, error: null, mode: proposal ? 'proposal' : 'ticket' });
 }
