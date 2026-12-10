@@ -32,8 +32,10 @@ export const DEFAULT_CONTEXT_DIR = join(homedir(), '.dsh', 'context');
 /** Tiers a caller may ask for. Order in each list is preference order. */
 export const DEFAULT_ROUTES = {
   fast: ['opencode-go/deepseek-v4.1-flash', 'acp-devin/swe-2-flash-medium'],
-  code: ['opencode-go/glm-5.3', 'openai-codex/gpt-6.2-sol', 'acp-devin/swe-2-high'],
-  plan: ['acp-antigravity/gemini-4-carbon', 'acp-devin/gemini-4-neon-high', 'opencode-go/glm-5.3'],
+  // GLM-5.3 is deliberately absent: it burned the whole OpenCode Go allowance in
+  // a day, so it is not a default for anything. Its flash sibling stays.
+  code: ['openai-codex/gpt-6.2-sol', 'acp-devin/swe-2-high', 'opencode-go/deepseek-v4.1-flash'],
+  plan: ['acp-antigravity/gemini-4-carbon', 'acp-devin/gemini-4-neon-high', 'opencode-go/deepseek-v4.1-flash'],
   review: ['acp-claude/opus', 'acp-devin/claude-opus-5-5-medium'],
 };
 

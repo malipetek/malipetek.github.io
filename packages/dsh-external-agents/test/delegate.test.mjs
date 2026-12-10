@@ -424,7 +424,7 @@ test('tasks[] fan out in parallel in one call, each with its own result and stat
     assert.equal(peak, 3, 'all three ran at once');
     assert.match(text, /3 worker\(s\) in parallel/);
     assert.match(text, /2 done, 1 blocked/);
-    assert.match(text, /### 2\. B — BLOCKED \(opencode-go\/glm-5\.3/, 'tier code routes to the code chain');
+    assert.match(text, /### 2\. B — BLOCKED \(openai-codex\/gpt-6\.2-sol/, 'tier code routes to the code chain');
     assert.equal(reply.body.result.isError, undefined);
   } finally {
     endpoint.close();
