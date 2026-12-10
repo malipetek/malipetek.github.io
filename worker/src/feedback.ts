@@ -45,6 +45,7 @@ export type FeedbackSource = {
 const ASC = 'https://api.appstoreconnect.apple.com/v1';
 const TIMEOUT_MS = 15_000;
 const MAX_PAGES = 5;
+const FIRST_PULL_DAYS = 30;
 
 async function ascGet(path: string, jwt: string, fetchImpl: Fetch): Promise<any> {
   const res = await fetchImpl(path.startsWith('http') ? path : `${ASC}${path}`, {
@@ -209,7 +210,8 @@ export async function pullFeedback(
   let items: FeedbackItem[];
   try {
     // A day of overlap: dedupe makes re-reading safe, and late items still land.
-    items = await source.pull({ target, fields, since: last?.pulled_at ? last.pulled_at - 86_400 : null }, fetchImpl);
+    // The first pull reaches back 30 days: older feedback is about builds long gone.
+    items = await source.pull({ target, fields, since: last?.pulled_at ? last.pulled_at - 86_400 : t - FIRST_PULL_DAYS * 86_400 }, fetchImpl);
   } catch (error) {
     return done({ source: sourceId, filed: 0, skipped: 0, error: (error as Error).message.slice(0, 300), mode: null });
   }
