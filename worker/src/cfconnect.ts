@@ -47,6 +47,8 @@ export const CLOUDFLARE_SCOPES = [
   // Deploy previews and releases to a site the client already runs on Pages.
   'page.read',
   'page.write',
+  // Which GitHub repo Workers Builds builds each Worker from (hosting detection).
+  'workers-ci.read',
   // A refresh token; the client now allows it, so a grant no longer dies after an hour.
   'offline_access',
 ];
