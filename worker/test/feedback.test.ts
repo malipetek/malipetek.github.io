@@ -83,7 +83,9 @@ test('a pull files each new item once, as a ticket in regular mode', async () =>
   await withKey(f);
   const posts: { ticketId: number; uploads: number }[] = [];
   const post = async (ticketId: number, _text: string, uploads: unknown[]) => { posts.push({ ticketId, uploads: uploads.length }); };
-  const items = [submission('s1', 'Crashes on save', '2026-12-10T10:00:00Z'), submission('s2', '', '2026-12-09T10:00:00Z')];
+  // Recent, inside the pull's one-day overlap window whatever day the suite runs.
+  const ago = (hours: number) => new Date(Date.now() - hours * 3600_000).toISOString();
+  const items = [submission('s1', 'Crashes on save', ago(1)), submission('s2', '', ago(2))];
   const first = await pullFeedback(f.env, 'ios', 'testflight', post, apple(items));
   assert.deepEqual(first, { source: 'testflight', filed: 2, skipped: 0, error: null, mode: 'ticket' });
   const rows = f.sql.prepare("SELECT title, proposed, proposal_source, status FROM tickets WHERE project_id='ios' ORDER BY created_at").all() as any[];

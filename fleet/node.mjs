@@ -46,13 +46,17 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { ACCOUNT, DSH_FAMILY, DSH_MODELS, EXECUTORS, NEVER_PASS_ENV, agentProfileReady, fallbackChain, findSessionLog, isQuotaError, routeTask, run } from './executors.mjs';
 import { landWork, mainBranch, pushTarget, shareWork } from './share.mjs';
 import { health } from './health.mjs';
-import { REVIEW_DIR, buildFollowUp, buildPrompt, connectorProxySection, credentialSection, deploySection, factorySection, reviewSummary } from './prompt.mjs';
+import { FINISH_PROMPT, REVIEW_DIR, buildFollowUp, hasReport, buildPrompt, connectorProxySection, credentialSection, deploySection, factorySection, reviewSummary } from './prompt.mjs';
 import { connectorProxyEnv } from './connector-proxy.mjs';
 import { capture } from './shot.mjs';
 import { createCredentialGuard } from './varlock.mjs';
 
-const VERSION = '2.12.1';
+const VERSION = '2.13.0';
+/** How many times a run whose agent stopped without its report is asked to finish. */
+const FINISH_NUDGES = 2;
 const HEARTBEAT_MS = 30_000;
+/** How often the running items' leases are renewed; the lease is 180 s. */
+const RENEW_MS = 45_000;
 const PROJECT_SYNC_MS = 10 * 60_000;
 /**
  * The main loop must turn at least this often (minutes; `watchdogMinutes` in
@@ -939,6 +943,32 @@ export function stepSink(config, runId, token) {
   };
 }
 
+/** Evidence an agent left in .review/: step screenshots and recordings, oldest name first. */
+const EVIDENCE_TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm' };
+const EVIDENCE_LIMIT = { files: 5, bytes: 10 * 1024 * 1024 };
+export function evidenceFiles(dir) {
+  let names = [];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  return names
+    // before/after go up as the run's screenshot pair.
+    .filter((name) => name !== 'before.png' && name !== 'after.png' && EVIDENCE_TYPES[name.split('.').pop().toLowerCase()])
+    .sort()
+    .map((name) => ({ name, path: join(dir, name), type: EVIDENCE_TYPES[name.split('.').pop().toLowerCase()] }))
+    .filter((f) => {
+      try {
+        const size = statSync(f.path).size;
+        return size > 100 && size <= EVIDENCE_LIMIT.bytes;
+      } catch {
+        return false;
+      }
+    })
+    .slice(0, EVIDENCE_LIMIT.files);
+}
+
 /* ————— the prompt ————— */
 
 const RULES = `Rules that override anything in the brief:
@@ -946,8 +976,9 @@ const RULES = `Rules that override anything in the brief:
 - Commit your work when it is ready: stage with 'git add -A', then commit with a Conventional Commit message. Do not push, and do not change git config or remotes — the node pushes after you finish.
 - If you make no changes, do not create an empty commit.
 - If the request is unclear, unsafe, or not about this codebase, make no changes and explain why.
-- End with a review note inside <review></review>, at most 12 short lines, for a reviewer who will not read the code (the diff is on the ticket's git graph). In order: one or two lines on what changed, as the user sees it; "How to test:" as numbered steps (where to go, what to do, what should happen); "Not checked:" anything you could not verify, or "nothing". No file lists, diffs, commands, tool output or progress narration.
-- If you can run the app or page, save screenshots of the changed screen as PNG: .review/after.png, and .review/before.png from before your change. .review/ is never committed.`;
+- Nobody is watching this run and there is no later turn: never end your turn while something you started (a build, a test, a server, a simulator) is still running. Wait for it, read its result, and finish. Never say you will check back.
+- End with a report inside <review></review>, in Markdown, for a reviewer who will not read the code (the diff is on the ticket's git graph). In order: what changed, as the user sees it (a short paragraph or bullets); "**How to test**" as numbered steps (where to go, what to do, what should happen); "**Not checked**": anything you could not verify, or "nothing". No file lists, diffs, raw tool output or progress narration.
+- Show, do not tell. Save evidence in .review/ (never committed): a PNG screenshot of each step a reviewer would take, named in order (01-open-list.png, 02-edit-sheet.png, …), plus .review/before.png from before your change and .review/after.png after it; and, when you can record the screen (iOS simulator: xcrun simctl io booted recordVideo .review/flow.mp4; a browser), one short .mp4 of the changed flow, under 10 MB. When there is nothing to see (an API, a job, a library), put a Mermaid diagram (a \`\`\`mermaid block) of the flow you changed, or a small before/after table of real results, in the report instead.`;
 
 const CLIENT_SYSTEM = `You are working unattended on a client request for one of Ali's projects, inside a disposable git worktree.
 
@@ -1167,6 +1198,32 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
         signal,
         onStep: (step) => steps.push(step.kind, guard.redact(step.text)),
       });
+      // An agent that ended its turn without the report (it started a build in
+      // the background and said it would check back) is asked to finish, in the
+      // same conversation: there is no later turn in an unattended run.
+      for (let nudge = 0; nudge < FINISH_NUDGES && result.ok && !signal.aborted && !hasReport(result.text) && result.sessionId && DSH_FAMILY.includes(name); nudge += 1) {
+        steps.push('node', 'The agent stopped before its report; asking it to finish');
+        log(`#${ticket.id} no report yet; asking ${name} to finish (${nudge + 1}/${FINISH_NUDGES})`);
+        const more = await EXECUTORS[name]({
+          prompt: FINISH_PROMPT,
+          extraEnv: credentials.env,
+          guard,
+          resumeSessionId: result.sessionId,
+          cwd: dir,
+          system: '',
+          kind: ticket.kind,
+          config: exConfig,
+          signal,
+          onStep: (step) => steps.push(step.kind, guard.redact(step.text)),
+        });
+        result = {
+          ...more,
+          text: `${result.text}\n\n${more.text}`,
+          sessionId: more.sessionId ?? result.sessionId,
+          turns: (result.turns ?? 0) + (more.turns ?? 0) || undefined,
+          costUsd: typeof result.costUsd === 'number' || typeof more.costUsd === 'number' ? (result.costUsd ?? 0) + (more.costUsd ?? 0) : undefined,
+        };
+      }
       if (result.ok || signal.aborted || !isQuotaError(result.text)) break;
       const limitLine = guard.redact(lastLine(result.text).slice(0, 200));
       steps.push('node', `${name} hit a usage limit: ${limitLine}`);
@@ -1298,6 +1355,27 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
         ...(beforeShot ? { before: beforeShot } : {}),
         ...(afterShot ? { after: afterShot } : {}),
       }, runTokenFor(config, claim)).catch((error) => log(`#${ticket.id} screenshots not saved: ${error.message}`));
+    }
+
+    // The rest of .review/: each step's screenshot and the screen recordings.
+    if (!leakBlocked && signal.reason !== SHUTDOWN) {
+      const evidence = evidenceFiles(join(dir, REVIEW_DIR));
+      if (evidence.length) {
+        const form = new FormData();
+        for (const file of evidence) form.append('files', new Blob([readFileSync(file.path)], { type: file.type }), file.name);
+        form.append('caption', `Evidence from run ${claim.runId}: ${evidence.map((f) => f.name).join(', ')}`);
+        await fetch(`${config.endpoint}/node/runs/${claim.runId}/evidence`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${runTokenFor(config, claim) ?? config.token}` },
+          body: form,
+          signal: AbortSignal.timeout(NETWORK_MS),
+        })
+          .then(async (res) => {
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            steps.push('node', `Evidence uploaded: ${evidence.length} file(s)`);
+          })
+          .catch((error) => log(`#${ticket.id} evidence not saved: ${error.message}`));
+      }
     }
 
     const safeText = guard.redact(reviewSummary(result.text));
@@ -1678,13 +1756,7 @@ class Node {
         if (this.projectsShape !== undefined) this.projectsChanged = true;
         this.projectsShape = res.projects;
       }
-      for (const runId of res.cancel ?? []) {
-        const r = this.running.get(runId);
-        if (r && !r.controller.signal.aborted) {
-          log(`#${r.ticket.id} run ${runId}: stop requested`);
-          r.controller.abort('cancelled from the admin view, or the lease moved elsewhere');
-        }
-      }
+      this.stopRuns(res.cancel);
       // The admin can ask for a ticket's work to go to its main line; this node
       // holds the repo and the credentials, so it does the git.
       loop.phase = 'heartbeat: land';
@@ -1699,6 +1771,36 @@ class Node {
       log(this.lastError);
     }
     this.writeStatus();
+  }
+
+  /** Stop the runs the queue says are no longer ours (cancelled, or lease taken). */
+  stopRuns(ids) {
+    for (const runId of Array.isArray(ids) ? ids : []) {
+      const r = this.running.get(runId);
+      if (r && !r.controller.signal.aborted) {
+        log(`#${r.ticket.id} run ${runId}: stop requested`);
+        r.controller.abort('cancelled from the admin view, or the lease moved elsewhere');
+      }
+    }
+  }
+
+  /**
+   * Keep the running items' leases alive, on a timer of its own. The main loop
+   * can be slow (a health report, a land, a project sync under a heavy build);
+   * a run must not be lost to that. One renewal in flight at a time.
+   */
+  async renew() {
+    if (this.renewing || this.running.size === 0) return;
+    this.renewing = true;
+    try {
+      const res = await api(this.config, 'POST', '/node/runs/renew', { nodeId: this.config.nodeId, running: [...this.running.keys()] });
+      this.lastRenewAt = Date.now();
+      this.stopRuns(res.cancel);
+    } catch (error) {
+      log(`lease renewal: ${error.message}`);
+    } finally {
+      this.renewing = false;
+    }
   }
 
   /**
@@ -1928,6 +2030,8 @@ async function main() {
   // The outside pair of eyes for the health page.
   void probeHealth(config);
   setInterval(() => void probeHealth(config), PROBE_EVERY_MS);
+  // Leases are renewed apart from the main loop (see Node.renew).
+  setInterval(() => void node.renew(), RENEW_MS);
   let lastSync = Date.now();
   let configStamp = statSync(CONFIG_PATH).mtimeMs;
   let turnAt = Date.now();

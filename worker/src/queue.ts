@@ -355,6 +355,57 @@ async function slugsInProjectScope(env: Env, slugs: string[], allowedProjectIds:
 }
 
 /**
+ * Renew the leases of the runs a node says it holds, and answer which of them
+ * to stop: cancelled ones, and ones the queue no longer gives it.
+ *
+ * The heartbeat does this too, but a node also calls it on its own short timer
+ * (POST /node/runs/renew), so a slow heartbeat (a health report, a land, a
+ * build) never lets a working run's lease lapse.
+ */
+export async function renewRuns(env: Env, nodeId: string, running: number[], allowedProjectIds: string[] | null = null): Promise<number[]> {
+  const t = now();
+  const runScopeClause = allowedProjectIds !== null
+    ? `AND r.ticket_id IN (SELECT t.id FROM tickets t WHERE t.project_id IN (SELECT value FROM json_each(?)))`
+    : '';
+  // SQLite accepts an UPDATE target alias but does not resolve alias-qualified
+  // outer columns in its WHERE clause, so the update form stays unqualified.
+  const updateRunScopeClause = allowedProjectIds !== null
+    ? `AND ticket_id IN (SELECT t.id FROM tickets t WHERE t.project_id IN (SELECT value FROM json_each(?)))`
+    : '';
+  const runScopeBinds = allowedProjectIds !== null ? [JSON.stringify(allowedProjectIds)] : [];
+  const ids = running.filter((id) => Number.isInteger(id) && id > 0).slice(0, 16);
+  if (ids.length) {
+    await env.DB.prepare(
+      `UPDATE ticket_runs SET lease_expires_at = ?
+        WHERE node_id = ? AND status = 'running' AND cancel_requested = 0
+          AND id IN (${ids.map(() => '?').join(',')})
+          ${updateRunScopeClause}`,
+    ).bind(t + LEASE_SECONDS, nodeId, ...ids, ...runScopeBinds).run();
+  }
+  const [cancelled, lost] = await Promise.all([
+    env.DB.prepare(
+      `SELECT r.id FROM ticket_runs r
+        WHERE r.node_id = ? AND r.status = 'running' AND r.cancel_requested = 1
+          ${runScopeClause}`,
+    )
+      .bind(nodeId, ...runScopeBinds)
+      .all<{ id: number }>(),
+    // Runs the node thinks it holds but the queue no longer gives it: stop them.
+    ids.length
+      ? env.DB.prepare(
+          `SELECT r.id FROM ticket_runs r
+            WHERE r.id IN (${ids.map(() => '?').join(',')})
+              AND (r.node_id IS NOT ? OR r.status <> 'running')
+              ${runScopeClause}`,
+        )
+          .bind(...ids, nodeId, ...runScopeBinds)
+          .all<{ id: number }>()
+      : Promise.resolve({ results: [] as { id: number }[] }),
+  ]);
+  return [...(cancelled.results ?? []), ...(lost.results ?? [])].map((r) => r.id);
+}
+
+/**
  * Record a heartbeat and renew the leases of the runs the node says it holds.
  *
  * A run is only renewed for the node that owns it and only while it is still
@@ -371,15 +422,6 @@ export async function heartbeat(
 ) {
   const t = now();
   const visibleSlugs = await slugsInProjectScope(env, node.slugs, allowedProjectIds);
-  const runScopeClause = allowedProjectIds !== null
-    ? `AND r.ticket_id IN (SELECT t.id FROM tickets t WHERE t.project_id IN (SELECT value FROM json_each(?)))`
-    : '';
-  // SQLite accepts an UPDATE target alias but does not resolve alias-qualified
-  // outer columns in its WHERE clause, so the update form stays unqualified.
-  const updateRunScopeClause = allowedProjectIds !== null
-    ? `AND ticket_id IN (SELECT t.id FROM tickets t WHERE t.project_id IN (SELECT value FROM json_each(?)))`
-    : '';
-  const runScopeBinds = allowedProjectIds !== null ? [JSON.stringify(allowedProjectIds)] : [];
   const statements = [
     env.DB.prepare(
       `INSERT INTO nodes (id, hostname, os, capabilities, executors, slugs, slots, version, health, last_seen_at, created_at)
@@ -412,39 +454,10 @@ export async function heartbeat(
       ).bind(...visibleSlugs),
     );
   }
-  const ids = running.filter((id) => Number.isInteger(id) && id > 0).slice(0, 16);
-  if (ids.length) {
-    statements.push(
-      env.DB.prepare(
-        `UPDATE ticket_runs AS r SET lease_expires_at = ?
-          WHERE node_id = ? AND status = 'running' AND cancel_requested = 0
-            AND id IN (${ids.map(() => '?').join(',')})
-            ${updateRunScopeClause}`,
-      ).bind(t + LEASE_SECONDS, node.id, ...ids, ...runScopeBinds),
-    );
-  }
   await env.DB.batch(statements);
-
-  const [row, cancelled, lost] = await Promise.all([
+  const [row, cancel] = await Promise.all([
     env.DB.prepare('SELECT draining, overrides FROM nodes WHERE id = ?').bind(node.id).first<{ draining: number; overrides: string }>(),
-    env.DB.prepare(
-      `SELECT r.id FROM ticket_runs r
-        WHERE r.node_id = ? AND r.status = 'running' AND r.cancel_requested = 1
-          ${runScopeClause}`,
-    )
-      .bind(node.id, ...runScopeBinds)
-      .all<{ id: number }>(),
-    // Runs the node thinks it holds but the queue no longer gives it: stop them.
-    ids.length
-      ? env.DB.prepare(
-          `SELECT r.id FROM ticket_runs r
-            WHERE r.id IN (${ids.map(() => '?').join(',')})
-              AND (r.node_id IS NOT ? OR r.status <> 'running')
-              ${runScopeClause}`,
-        )
-          .bind(...ids, node.id, ...runScopeBinds)
-          .all<{ id: number }>()
-      : Promise.resolve({ results: [] as { id: number }[] }),
+    renewRuns(env, node.id, running, allowedProjectIds),
   ]);
   // Work the admin asked to land on its main line, for the projects this node
   // holds. The node does the git; the Worker has no repo credentials.
@@ -536,7 +549,7 @@ export async function heartbeat(
   return {
     projects: shape ? `${shape.n}:${shape.repos}:${shape.wanted}:${shape.allocating}:${shape.repoSig}` : '',
     draining: row?.draining === 1,
-    cancel: [...(cancelled.results ?? []), ...(lost.results ?? [])].map((r) => r.id),
+    cancel,
     leaseSeconds: LEASE_SECONDS,
     land: (land ?? []).map((item) => ({
       ticketId: item.ticket_id,

@@ -31,3 +31,19 @@ test('old node folders go, recent and in-use ones and other folders stay', async
   assert.deepEqual(readdirSync(root).sort(), ['shop', 'shop-build-9', 'shop-my-branch', 'shop-ticket-4-run5']);
   assert.match(result.summary, /^2 old run folders removed/);
 });
+
+test('evidence is the step pictures and recordings in .review/, not before/after, in name order', async () => {
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { evidenceFiles } = await import('./node.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'evidence-'));
+  const bytes = Buffer.alloc(200, 1);
+  for (const name of ['02-edit.png', '01-list.png', 'before.png', 'after.png', 'flow.mp4', 'notes.txt', 'tiny.png']) {
+    writeFileSync(join(dir, name), name === 'tiny.png' ? Buffer.alloc(10) : bytes);
+  }
+  assert.deepEqual(evidenceFiles(dir).map((f) => [f.name, f.type]), [
+    ['01-list.png', 'image/png'], ['02-edit.png', 'image/png'], ['flow.mp4', 'video/mp4'],
+  ]);
+  assert.deepEqual(evidenceFiles(join(dir, 'missing')), []);
+});

@@ -57,7 +57,8 @@ if [[ "$(uname)" == "Darwin" ]]; then
   </dict>
   <key>StandardOutPath</key><string>$LOG_DIR/node.log</string>
   <key>StandardErrorPath</key><string>$LOG_DIR/node.err.log</string>
-  <key>ProcessType</key><string>Background</string>
+  <!-- Not Background: macOS throttles a Background job's CPU, I/O and timers, and the node's check-ins stalled for 30+ min under Xcode builds. -->
+  <key>ProcessType</key><string>Standard</string>
 </dict>
 </plist>
 PLIST

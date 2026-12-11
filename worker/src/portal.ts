@@ -156,7 +156,8 @@ import { moveSite, moveTicket, promotePrimary } from './move.ts';
 import { runIntake } from './intake.ts';
 import { detectProviderBuild, listDomains, listPages, listWorkerBuilds, listWorkers, normalizeRepo, parseDeployTarget, pickConnection, readDeployTarget, type ConnectionSummary } from './hosting.ts';
 import { isAudioType, transcribe } from './transcribe.ts';
-import { checkUploads, fileCount, fileResponse, FILE_LIMITS, sizeText, storeFiles, withFiles, type FileMeta, type Upload } from './files.ts';
+import { mergeTickets } from './merge.ts';
+import { checkUploads, fileCount, fileResponse, FILE_LIMITS, sizeText, storeFiles, verifyFileView, withFiles, type FileMeta, type Upload } from './files.ts';
 import {
   LOOP_BREAKER_LIMIT,
   buildDefaultWorkPacket,
@@ -3377,7 +3378,7 @@ portal.get('/portal/tickets/:id', async (c) => {
           .first<{ id: number; title: string; status: string; first_preview: number | null; project_id: string | null }>()) ?? null;
     }
   }
-  const clientMessages = (await withFiles(c.env, ticket.id, messages, false)).map(({ judge_held: _jh, judge_note: _jn, ...m }) => ({
+  const clientMessages = (await withFiles(c.env, ticket.id, messages, false, siteUrl(c.env))).map(({ judge_held: _jh, judge_note: _jn, ...m }) => ({
     ...m,
     feedback: m.feedback ?? null,
   }));
@@ -3899,6 +3900,7 @@ portal.get('/admin/tickets/:id', async (c) => {
       ticket.id,
       await threadFor(c.env, ticket.id, await ticketMessages(c.env, ticket.id, true), 'ali', (p) => c.executionCtx.waitUntil(p)),
       true,
+      siteUrl(c.env),
     )
   ).map((m) => ({ ...m, feedback: m.feedback ?? null, judgeHeld: Boolean(m.judge_held), judgeNote: m.judge_note ?? null }));
   return reply(c, {
@@ -4166,6 +4168,20 @@ portal.post('/admin/tickets/:id/time', async (c) => {
   return reply(c, { humanSeconds: row?.human_seconds ?? ticket.human_seconds });
 });
 
+/**
+ * Merge other tickets of the same project into this one, so one run does them
+ * together (merge.ts). `run` approves the result for the fleet straight away.
+ */
+portal.post('/admin/tickets/:id/merge', async (c) => {
+  const ticket = await loadTicket(c, true);
+  if (!ticket) return reply(c, { error: 'not_found' }, 404);
+  const body = await readJson<{ tickets?: unknown; run?: unknown }>(c);
+  const ids = Array.isArray(body?.tickets) ? body.tickets.map(Number) : [];
+  const result = await mergeTickets(c.env, ticket.id as number, ids, { run: body?.run === true });
+  if (!result.ok) return reply(c, { error: result.error }, result.error === 'not_found' ? 404 : 409);
+  return reply(c, result);
+});
+
 portal.post('/admin/tickets/:id/messages', async (c) => {
   const env = c.env;
   const ticket = await loadTicket(c, true);
@@ -4350,6 +4366,20 @@ portal.patch('/admin/nodes/:id', async (c) => {
   if (!statements.length) return reply(c, { error: 'bad_node' }, 400);
   await c.env.DB.batch(statements);
   return reply(c, { ok: true });
+});
+
+/**
+ * A ticket's picture or recording, in place, behind a signed URL from the
+ * thread (an <img> cannot send the session header). Expires in an hour; only
+ * viewable types, never a download of anything else.
+ */
+portal.get('/file/:ticketId/:fileId', async (c) => {
+  const ticketId = Number(c.req.param('ticketId'));
+  const fileId = c.req.param('fileId');
+  if (!Number.isInteger(ticketId) || ticketId <= 0) return c.json({ error: 'not_found' }, 404);
+  if (!(await verifyFileView(c.env, ticketId, fileId, c.req.query('t') ?? ''))) return c.json({ error: 'not_found' }, 404);
+  const res = await fileResponse(c.env, ticketId, fileId, true, {}, true);
+  return res ?? c.json({ error: 'not_found' }, 404);
 });
 
 /** A signed screenshot URL for <img>: no session header needed, expires in an hour. */

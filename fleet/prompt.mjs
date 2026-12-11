@@ -252,6 +252,16 @@ export function factorySection(ticket = {}) {
 /** Where an agent leaves review screenshots; excluded from git by the node. */
 export const REVIEW_DIR = '.review';
 
+/** Whether the agent's output has its closing report. */
+export const hasReport = (text) => /<review>[\s\S]*?\S[\s\S]*?<\/review>/i.test(String(text ?? ''));
+
+/** What an agent that stopped before its report is told, in the same conversation. */
+export const FINISH_PROMPT = [
+  'Your turn ended before the task was finished: there is no report yet, and nobody will come back to this run later.',
+  'If you started anything in the background (a build, tests, a server, a simulator), wait for it now and read its result.',
+  'Then finish the task, commit, save the evidence in .review/, and end with the <review></review> report as the rules say.',
+].join(' ');
+
 /**
  * The note a reviewer reads: the agent's `<review>` block when it wrote one,
  * else its last message with the tool trace stripped. Bounded, so a run can
@@ -259,7 +269,7 @@ export const REVIEW_DIR = '.review';
  * @param text - everything the agent printed.
  * @returns the review note.
  */
-export function reviewSummary(text, max = 1500) {
+export function reviewSummary(text, max = 4000) {
   const raw = String(text ?? '');
   const blocks = [...raw.matchAll(/<review>([\s\S]*?)<\/review>/gi)];
   let note = blocks.length ? blocks[blocks.length - 1][1] : '';

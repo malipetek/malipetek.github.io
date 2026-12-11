@@ -9,6 +9,8 @@
  *                                   node's local folder, so other nodes can clone.
  *   POST /node/heartbeat            { node, running: [runId] } → upsert the node,
  *                                   renew its leases; answers { draining, cancel }.
+ *   POST /node/runs/renew          { nodeId, running } → renew those leases only;
+ *                                   answers { cancel }. The node's lease timer.
  *   POST /node/claim                { nodeId } → lease the best eligible approved
  *                                   item (queue.ts), or { ticket: null, reason }.
  *   POST /node/sites/:slug/repo     { repo } → a node created this site's source
@@ -70,7 +72,7 @@ import {
 import { mailAli, notifyRunFinished, replyAddress, siteUrl } from './portal.ts';
 import { finishRun, normalizeReport, sessionKey } from './runs.ts';
 import { completeFirstPreview } from './firstPreview.ts';
-import { claimForNode, cleanNodeReport, heartbeat } from './queue.ts';
+import { claimForNode, cleanNodeReport, heartbeat, renewRuns } from './queue.ts';
 import { finishNodeCommand } from './maintenance.ts';
 import { finishContentCycle } from './content.ts';
 import { finishGuideCycle, finishSeoCycle } from './seo.ts';
@@ -84,7 +86,7 @@ import { cloudflareAccess, connectionForAccount } from './cfaccess.ts';
 
 /** A node creating a repo holds the job this long before another may take it. */
 const REPO_CLAIM_SECONDS = 15 * 60;
-import { fileResponse } from './files.ts';
+import { checkUploads, fileResponse, fileType, storeFiles, VIEWABLE } from './files.ts';
 import { now } from './shared.ts';
 import { appendSteps, cleanSteps } from './steps.ts';
 import { saveScreenshots } from './screenshots.ts';
@@ -406,6 +408,21 @@ node.post('/node/heartbeat', async (c) => {
   const running = Array.isArray(body?.running) ? body.running.filter((id): id is number => typeof id === 'number') : [];
   const auth = c.get('nodeAuth');
   return c.json(await heartbeat(c.env, report, running, auth.kind === 'node' ? auth.allowedProjectIds : null));
+});
+
+/**
+ * Keep a node's runs alive between heartbeats. The node calls this on its own
+ * short timer, apart from its main loop, so a slow heartbeat or project sync
+ * never lets a working run's lease lapse. Answers which runs to stop.
+ */
+node.post('/node/runs/renew', async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { nodeId?: unknown; running?: unknown } | null;
+  const nodeId = typeof body?.nodeId === 'string' ? body.nodeId.trim().toLowerCase() : '';
+  if (!nodeId) return c.json({ error: 'bad_node' }, 400);
+  const auth = c.get('nodeAuth');
+  if (!assertNodeIdentity(auth, nodeId)) return c.json({ error: 'forbidden' }, 403);
+  const running = Array.isArray(body?.running) ? body.running.filter((id): id is number => typeof id === 'number') : [];
+  return c.json({ cancel: await renewRuns(c.env, nodeId, running, auth.kind === 'node' ? auth.allowedProjectIds : null) });
 });
 
 /** A node answers a maintenance command it was given in the heartbeat. */
@@ -910,6 +927,51 @@ node.post('/node/runs/:runId/screenshots', async (c) => {
   if (!body) return c.json({ error: 'bad_body' }, 400);
   const saved = await saveScreenshots(c.env, run.ticket_id, runId, body);
   return c.json({ ok: true, saved });
+});
+
+/**
+ * A run's evidence: screenshots of each step and short screen recordings the
+ * agent saved. They go on the ticket as a private run message with files, so
+ * every thread shows them in place, before the result closes the run.
+ */
+node.post('/node/runs/:runId/evidence', async (c) => {
+  const runId = Number(c.req.param('runId'));
+  if (!Number.isInteger(runId) || runId <= 0) return c.json({ error: 'not_found' }, 404);
+  const auth = c.get('nodeAuth');
+  const run = await c.env.DB.prepare(
+    `SELECT r.ticket_id, r.node_id, t.project_id FROM ticket_runs r JOIN tickets t ON t.id = r.ticket_id
+      WHERE r.id = ? AND r.status = 'running'`,
+  )
+    .bind(runId)
+    .first<{ ticket_id: number; node_id: string | null; project_id: string | null }>();
+  if (!run) return c.json({ error: 'not_running' }, 409);
+  if (!assertRunAccess(auth, runId, run.node_id)) return c.json({ error: 'forbidden' }, 403);
+  if (run.project_id && !assertProjectAccess(auth, run.project_id)) return c.json({ error: 'forbidden' }, 403);
+  if (!c.env.FILES) return c.json({ error: 'files_unavailable' }, 503);
+  let form: FormData;
+  try {
+    form = await c.req.raw.formData();
+  } catch {
+    return c.json({ error: 'bad_body' }, 400);
+  }
+  const files: { name: string; data: ArrayBuffer }[] = [];
+  for (const [key, value] of form.entries()) {
+    if (key === 'files' && typeof value !== 'string' && value.size > 0) files.push({ name: value.name, data: await value.arrayBuffer() });
+  }
+  // Evidence is not a client upload: the ticket's file cap does not count it.
+  const checked = checkUploads(files.filter((f) => VIEWABLE.has(fileType(f.name) ?? '')), 0);
+  if (!checked.ok) return c.json({ error: checked.error, name: checked.name }, 400);
+  if (!checked.uploads.length) return c.json({ ok: true, saved: [] });
+  const caption = typeof form.get('caption') === 'string' ? String(form.get('caption')).slice(0, 500) : '';
+  const t = now();
+  const row = await c.env.DB.prepare(
+    `INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, 'runner', ?, 1, ?) RETURNING id`,
+  )
+    .bind(run.ticket_id, caption || `Evidence from run ${runId}`, t)
+    .first<{ id: number }>();
+  if (!row) return c.json({ error: 'insert_failed' }, 500);
+  const saved = await storeFiles(c.env, run.ticket_id, row.id, checked.uploads);
+  return c.json({ ok: true, saved: saved.map((f) => f.name) });
 });
 
 node.post('/node/runs/:runId/result', async (c) => {

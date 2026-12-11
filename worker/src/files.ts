@@ -12,6 +12,7 @@
  * that cannot run at all.
  */
 import { now, type Env } from './shared.ts';
+import { shotToken, verifyShotToken } from './screenshots.ts';
 import { FILE_LIMITS, FILE_TYPES as TYPES, sizeText } from '../../src/lib/attachments.js';
 
 export { FILE_LIMITS, sizeText };
@@ -27,7 +28,22 @@ export interface FileMeta {
   name: string;
   type: string;
   size: number;
+  /** A signed URL that shows the file in place (pictures and recordings only). */
+  view?: string;
 }
+
+/** Types a page may show in place: pictures and screen recordings. Nothing that runs. */
+export const VIEWABLE = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'video/mp4', 'video/quicktime', 'video/webm']);
+
+const viewKind = (fileId: string) => `file-${fileId}`;
+
+/** A signed in-place URL for one file: an <img> or <video> cannot send the session header. */
+export async function fileViewUrl(env: Env, base: string, ticketId: number, fileId: string): Promise<string> {
+  return `${base}/api/file/${ticketId}/${fileId}?t=${await shotToken(env, ticketId, viewKind(fileId))}`;
+}
+
+export const verifyFileView = (env: Env, ticketId: number, fileId: string, token: string) =>
+  verifyShotToken(env, ticketId, viewKind(fileId), token);
 
 /** A file name safe to show and to send back in Content-Disposition. */
 export function cleanFileName(raw: unknown): string | null {
@@ -127,14 +143,24 @@ export async function filesByMessage(env: Env, ticketId: number, includeInternal
   return out;
 }
 
-/** Messages with their files attached as `files` (empty when none). */
+/**
+ * Messages with their files attached as `files` (empty when none). With
+ * `viewBase` (the site's origin), pictures and recordings also get a signed
+ * `view` URL, so a thread can show them in place.
+ */
 export async function withFiles<M extends { id: number }>(
   env: Env,
   ticketId: number,
   messages: M[],
   includeInternal: boolean,
+  viewBase?: string,
 ): Promise<(M & { files: FileMeta[] })[]> {
   const files = await filesByMessage(env, ticketId, includeInternal);
+  if (viewBase) {
+    for (const list of files.values()) {
+      for (const file of list) if (VIEWABLE.has(file.type)) file.view = await fileViewUrl(env, viewBase, ticketId, file.id);
+    }
+  }
   return messages.map((m) => ({ ...m, files: files.get(m.id) ?? [] }));
 }
 
@@ -148,6 +174,7 @@ export async function fileResponse(
   fileId: string,
   includeInternal: boolean,
   headers: Record<string, string> = {},
+  inline = false,
 ): Promise<Response | null> {
   if (!/^[0-9a-f]{24}$/.test(fileId) || !env.FILES) return null;
   const row = await env.DB.prepare(
@@ -156,7 +183,7 @@ export async function fileResponse(
   )
     .bind(fileId, ticketId)
     .first<{ name: string; type: string }>();
-  if (!row) return null;
+  if (!row || (inline && !VIEWABLE.has(row.type))) return null;
   const object = await env.FILES.get(objectKey(ticketId, fileId));
   if (!object) return null;
   return new Response(object.body, {
@@ -164,10 +191,10 @@ export async function fileResponse(
       ...headers,
       'content-type': row.type,
       'content-length': String(object.size),
-      'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(row.name)}`,
+      'content-disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(row.name)}`,
       'x-content-type-options': 'nosniff',
       'content-security-policy': "default-src 'none'; sandbox",
-      'cache-control': 'private, no-store',
+      'cache-control': inline ? 'private, max-age=3600' : 'private, no-store',
     },
   });
 }

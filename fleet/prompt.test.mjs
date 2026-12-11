@@ -79,5 +79,13 @@ test('reviewSummary keeps the last <review> block only', () => {
 test('reviewSummary without a block keeps the text after the last tool step, bounded', () => {
   const text = 'Starting.→ git status --short\n→ failed\nWriting code.→ Write a.swift\nThe restyle is done.\nCheck the tabs.';
   assert.equal(reviewSummary(text), 'The restyle is done.\nCheck the tabs.');
-  assert.ok(reviewSummary('x'.repeat(5000)).length <= 1501);
+  assert.ok(reviewSummary('x'.repeat(9000)).length <= 4001);
+});
+
+test('a run is finished only with a non-empty report block', async () => {
+  const { hasReport, FINISH_PROMPT } = await import('./prompt.mjs');
+  assert.equal(hasReport('Building in the background; I will check when it is done.'), false);
+  assert.equal(hasReport('<review>\n</review>'), false);
+  assert.equal(hasReport('done\n<review>Edit works now.</review>'), true);
+  assert.match(FINISH_PROMPT, /wait for it now/);
 });

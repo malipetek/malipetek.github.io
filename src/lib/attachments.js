@@ -27,6 +27,9 @@ export const FILE_TYPES = {
   m4a: 'audio/mp4',
   ogg: 'audio/ogg',
   wav: 'audio/wav',
+  // Screen recordings: a run's evidence, or a client showing what they see.
+  mp4: 'video/mp4',
+  mov: 'video/quicktime',
   pdf: 'application/pdf',
   txt: 'text/plain',
   log: 'text/plain',
