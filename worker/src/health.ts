@@ -529,6 +529,8 @@ async function runsCheck(env: Env) {
   });
 }
 
+const ACCESS_ERROR = /permission|missing|not connected|unauthori[sz]ed|forbidden|invalid (key|grant|credentials)|\b40[13]\b/i;
+
 /** Feedback sources whose last pull failed: a missing key, a revoked invite. */
 async function intakeCheck(env: Env) {
   return check('intake', async () => {
@@ -538,6 +540,18 @@ async function intakeCheck(env: Env) {
     ).all<{ project_id: string; source: string; error: string; slug: string }>();
     const broken = results ?? [];
     if (!broken.length) return { status: 'ok', detail: 'every feedback source pulled last time' };
+    // No access is not fixed by pulling again: someone has to connect or invite.
+    const access = broken.find((b) => ACCESS_ERROR.test(b.error));
+    if (access) {
+      return {
+        status: 'fail',
+        detail: broken.slice(0, 3).map((b) => `${b.slug} ${b.source}: ${oneLine(b.error, 100)}`).join(' · '),
+        fix: {
+          kind: 'manual',
+          label: `Give PTech access for ${access.slug} (${access.source}): its project page, Connections; the next hourly pull uses it`,
+        },
+      };
+    }
     return {
       status: 'fail',
       detail: broken.slice(0, 3).map((b) => `${b.slug} ${b.source}: ${oneLine(b.error, 100)}`).join(' · '),

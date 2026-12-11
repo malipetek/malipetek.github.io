@@ -41,7 +41,7 @@ export const nodeCommandFix = (kind: 'auto' | 'action', node: string, command: N
 
 /* ——————————————————————— why a run failed ——————————————————————— */
 
-export type RunCauseId = 'signed-out' | 'quota' | 'disk' | 'folder' | 'clone' | 'timeout' | 'unknown';
+export type RunCauseId = 'signed-out' | 'quota' | 'disk' | 'folder' | 'clone' | 'lost' | 'timeout' | 'unknown';
 
 export interface RunCause {
   id: RunCauseId;
@@ -55,7 +55,8 @@ const CAUSES: { id: RunCauseId; test: RegExp; text: (node: string) => string }[]
   { id: 'disk', test: /ENOSPC|no space left/i, text: (n) => `${n} ran out of disk` },
   { id: 'folder', test: /ENOTEMPTY|EBUSY|EPERM|EACCES|worktree .*(locked|already)|could not lock/i, text: (n) => `${n} could not prepare the run folder` },
   { id: 'clone', test: /could not clone|repository not found|could not read from remote|fatal: (unable|could not) access/i, text: (n) => `${n} could not fetch the repo` },
-  { id: 'timeout', test: /timed out|lease (lapsed|expired)/i, text: (n) => `the run on ${n} timed out` },
+  { id: 'lost', test: /stopped reporting|lease (lapsed|expired)/i, text: (n) => `${n} stopped reporting mid-run (restarted, asleep or offline)` },
+  { id: 'timeout', test: /timed out/i, text: (n) => `the run on ${n} ran out of time` },
 ];
 
 /** Read a failed run's summary for its cause. Pure. */

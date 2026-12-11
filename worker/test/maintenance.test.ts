@@ -38,6 +38,7 @@ test('a failed run reads as its cause, named for the machine', () => {
   assert.equal(runFailureCause("Node macbook error: ENOTEMPTY: directory not empty, rmdir '/x/DerivedData'", 'macbook').id, 'folder');
   assert.equal(runFailureCause('Claude usage limit reached', 'macbook').id, 'quota');
   assert.equal(runFailureCause('Stopped: timed out after 30 min.', 'macbook').id, 'timeout');
+  assert.equal(runFailureCause('Run 97 on macbook stopped reporting (lease expired, attempt 3).', 'macbook').text, 'macbook stopped reporting mid-run (restarted, asleep or offline)');
   assert.equal(runFailureCause('something odd', null).text, 'the node: something odd');
 });
 
