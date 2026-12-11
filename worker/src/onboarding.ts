@@ -352,7 +352,7 @@ export function pruneSkippedSteps(skipped: Iterable<string>, solutions: readonly
 
 const integrationById = new Map(INTEGRATION_CATALOG.map((entry) => [entry.id, entry]));
 
-const INTEGRATION_DEEP_LINKS: Record<string, { url: string; label: string; visual: string }> = {
+export const INTEGRATION_DEEP_LINKS: Record<string, { url: string; label: string; visual: string }> = {
   'app-store-connect': {
     url: 'https://appstoreconnect.apple.com/access/integrations/api',
     label: 'Open App Store Connect API keys',
@@ -794,6 +794,8 @@ export function deriveOnboarding(facts: OnboardingFacts, viewerIn: OnboardingVie
     const meta = INTEGRATION_DEEP_LINKS[ref.id];
     const actions: OnboardingStepAction[] = [];
     if (canAct && !verifiedOk) {
+      // First: let an AI agent in the person's browser do it (the instruction comes from the integration row).
+      if (!st.connected) actions.push(act('agent_help', 'Do it with ChatGPT', 'action', ref.id));
       actions.push(act('enter_credentials', st.connected ? `Update ${entry.label} values` : `Add ${entry.label} values`, 'modal', stepId));
       if (st.connected) actions.push(act('verify_integration', 'Verify now', 'action', ref.id));
       actions.push(act('open_vendor', meta?.label ?? `Open ${entry.label}`, 'link', meta?.url ?? entry.docs));

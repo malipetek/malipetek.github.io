@@ -86,14 +86,17 @@ const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (ch) => ({ '&': '&
 export function accessRequestMail(input: {
   label: string;
   projectName: string;
-  email: string;
+  /** PTech's address when access is an invite; null when a key is created and saved. */
+  email: string | null;
   where: string;
   prompt: string;
   portalUrl: string;
 }): { subject: string; text: string; html: string } {
   const links = agentLinks(input.prompt);
   const subject = `PTech needs access to ${input.projectName} in ${input.label}`;
-  const lead = `To work on ${input.projectName}, PTech needs to be invited in ${input.label}. No password or key is shared: you add PTech's address (${input.email}) for this one app, and you can remove it there at any time.`;
+  const lead = input.email
+    ? `To work on ${input.projectName}, PTech needs to be invited in ${input.label}. No password or key is shared: you add PTech's address (${input.email}) for this one app, and you can remove it there at any time.`
+    : `To work on ${input.projectName}, PTech needs a connection to ${input.label}. The assistant creates it in your browser and saves it straight into PTech; it never goes into a chat or an email, and you can cancel it in ${input.label} at any time.`;
   const text = [
     lead,
     '',
@@ -110,9 +113,39 @@ export function accessRequestMail(input: {
   const html = [
     `<p>${escapeHtml(lead)}</p>`,
     `<p>${button(links.chatgpt, 'Do it with ChatGPT')}${button(links.claude, 'Do it with Claude')}</p>`,
-    `<p style="color:#555">The assistant opens with the instructions filled in. It works in your signed-in browser, adds PTech for this app only, and asks you before it sends anything.</p>`,
+    `<p style="color:#555">The assistant opens with the instructions filled in. It works in your signed-in browser and asks you before it creates or sends anything.</p>`,
     `<details><summary>Do it by hand</summary><pre style="white-space:pre-wrap;font-family:inherit">${escapeHtml(input.prompt)}</pre></details>`,
     `<p><a href="${escapeHtml(input.portalUrl)}">Check access in the portal</a> when it is done.</p>`,
   ].join('\n');
   return { subject, text, html };
+}
+
+/**
+ * The instruction for an integration connected with keys: the agent creates
+ * the key in the vendor's site with the catalog's steps, then enters it in
+ * PTech's own form in the same browser, so the key never passes through the
+ * chat. Every key-based integration gets one from its catalog entry.
+ */
+export function keyAgentPrompt(input: {
+  label: string;
+  projectName: string;
+  startUrl: string;
+  steps: string[];
+  fieldLabels: string[];
+  portalUrl: string;
+}): string {
+  const lines = [
+    `Please connect ${input.label} to PTech for ${input.projectName}, using my signed-in browser.`,
+    '',
+    `1. Open ${input.startUrl}. If you are asked to sign in, stop and ask me to sign in. Never type a password.`,
+    ...input.steps.map((step, i) => `${i + 2}. ${step}`),
+  ];
+  let n = input.steps.length + 2;
+  lines.push(
+    `${n++}. Before you create anything, tell me what you will create and wait for me to confirm.`,
+    `${n++}. Open ${input.portalUrl}, find "${input.label}" under Connections, choose Connect, enter ${input.fieldLabels.join(', ')}, and save.`,
+    `${n++}. Do not paste any key, token or secret into this chat. Do not change any other setting.`,
+    `${n}. Tell me when it is saved.`,
+  );
+  return lines.join('\n');
 }

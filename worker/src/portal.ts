@@ -144,8 +144,9 @@ import {
 } from './sites.ts';
 import { grantedAccounts, connectionRow, projectGrantError, projectGrants } from './cfaccess.ts';
 import { pullFeedback, sourcesFor } from './feedback.ts';
+import { INTEGRATION_DEEP_LINKS } from './onboarding.ts';
 import { listNativeOAuthProviders, startNativeOAuth } from './nativeOAuth.ts';
-import { accessRequestMail, agentLinks, googleIdentityEmail, inviteAgentPrompt, inviteFields } from './invite.ts';
+import { accessRequestMail, agentLinks, googleIdentityEmail, inviteAgentPrompt, inviteFields, keyAgentPrompt } from './invite.ts';
 import { registerProjectCollaborationRoutes } from './projectCollaboration.ts';
 import { ensureRepo, useClientRepo, installationToken, verifyProjectGitHub } from './ghapp.ts';
 import { accessFor, authorizeWorkbenchRoute, canWorkProject, isSuperAdmin, ownsProject, projectScope, sealProjectSecret, openProjectSecret } from './projectAccess.ts';
@@ -1419,11 +1420,11 @@ portal.post('/admin/projects/:id/integrations/:integration/request-access', asyn
     .bind(id).first<{ name: string; solutions: string; owner_email: string | null }>();
   if (!project) return reply(c, { error: 'not_found' }, 404);
   const row = (await integrationRows(c.env, id, parseSolutions(project.solutions))).find((r) => r.id === integration);
-  if (!row?.invite) return reply(c, { error: 'no_invite' }, 400);
+  if (!row) return reply(c, { error: 'not_found' }, 404);
   const to = typeof body?.to === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.to.trim()) ? body.to.trim() : project.owner_email;
   if (!to) return reply(c, { error: 'no_recipient' }, 400);
   const mail = accessRequestMail({
-    label: row.label, projectName: project.name, email: row.invite.email, where: row.invite.where, prompt: row.invite.agentPrompt,
+    label: row.label, projectName: project.name, email: row.invite?.email ?? null, where: row.invite?.where ?? '', prompt: row.agent.prompt,
     portalUrl: `${siteUrl(c.env)}/portal/`,
   });
   const sent = await mailClient(c.env, to, mail);
@@ -1462,12 +1463,23 @@ async function integrationRows(env: Env, id: string, solutions: string[]) {
       agentPrompt: inviteAgentPrompt({ label: entry.label, projectName: projectRow?.name ?? 'this', appId, email: identityEmail, invite: entry.invite }),
     } : null;
     if (invite) Object.assign(invite, { agentLinks: agentLinks(invite.agentPrompt) });
+    // One click for every integration: invite PTech, or create the key and save it in PTech's form.
+    const agentPrompt = invite?.agentPrompt ?? keyAgentPrompt({
+      label: entry.label,
+      projectName: projectRow?.name ?? 'this project',
+      startUrl: INTEGRATION_DEEP_LINKS[integrationId]?.url ?? entry.docs,
+      steps: entry.steps,
+      fieldLabels: entry.fields.filter((f) => !f.optional).map((f) => f.label),
+      portalUrl: `${siteUrl(env)}/portal/#/project/${id}`,
+    });
+    const agent = { prompt: agentPrompt, links: agentLinks(agentPrompt) };
     return {
       id: integrationId, label: entry.label, required: !optional,
       ...(signIn || invited ? { connected: true, missing: [] as string[] } : keys),
       via: signIn ? 'oauth' : invited ? 'invite' : keys.connected ? 'keys' : null,
       oauth,
       invite,
+      agent,
       verifiedAt: check?.checked_at ?? null, verifyError: check?.ok === 0 ? check.detail : null,
     };
   });
@@ -1494,16 +1506,16 @@ portal.get('/portal/pending', async (c) => {
   const pending: Array<Record<string, unknown>> = [];
   for (const project of projects) {
     for (const row of await integrationRows(c.env, project.id, parseSolutions(project.solutions))) {
-      if (row.connected || !row.invite) continue;
+      if (row.connected) continue;
       pending.push({
-        kind: 'grant_access',
+        kind: row.invite ? 'grant_access' : 'connect',
         projectId: project.id,
         project: project.name,
         integration: row.id,
         label: row.label,
         required: row.required,
         lastCheck: row.verifyError,
-        instruction: row.invite.agentPrompt,
+        instruction: row.agent.prompt,
       });
     }
   }

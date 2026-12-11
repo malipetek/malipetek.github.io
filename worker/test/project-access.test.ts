@@ -141,8 +141,13 @@ test('project solutions and credentials honor admin scope and client membership'
     // Shopify offers a sign-in; with no OAuth client configured it is not available yet.
     oauth: { provider: 'shopify', why: 'Read and change the store, its theme and products.', available: false, connected: false, account: null },
     invite: null,
+    agent: data.integrations[0].agent,
     verifiedAt: null, verifyError: null,
   });
+  // Every integration carries a one-click agent instruction, keys included, that never puts the key in the chat.
+  assert.match(data.integrations[0].agent.prompt, /^Please connect Shopify to PTech for /);
+  assert.match(data.integrations[0].agent.prompt, /Do not paste any key, token or secret into this chat/);
+  assert.ok(data.integrations[0].agent.links.chatgpt.startsWith('https://chatgpt.com/?q='));
   // A sign-in on the project's tenant connects the integration without any key.
   sql.exec(`DELETE FROM project_secrets WHERE project_id='a';
     INSERT OR IGNORE INTO tenants(id, slug, name, created_at, updated_at) VALUES ('ten_a', 'ten-a', 'A', 1, 1);
