@@ -19,6 +19,7 @@
 import { now, oauthCallbackBase, type Env } from './shared.ts';
 import { CLOUDFLARE_SCOPES } from './cfconnect.ts';
 import { getSettings, nodesView, queueView } from './queue.ts';
+import { nodeCommandFix, parseFix, runFailureCause, type Fix } from './maintenance.ts';
 
 export type HealthStatus = 'ok' | 'fail' | 'skip';
 
@@ -27,6 +28,8 @@ export interface HealthResult {
   status: HealthStatus;
   detail: string;
   latencyMs: number | null;
+  /** How to fix the current failure, when there is a known way. */
+  fix?: Fix | null;
 }
 
 export interface HealthCheck extends HealthResult {
@@ -35,6 +38,9 @@ export interface HealthCheck extends HealthResult {
   failingSince: number | null;
   alertedAt: number | null;
   resolvedAt: number | null;
+  /** When the fix was last applied to this failure, and what came of it. */
+  fixedAt: number | null;
+  fixNote: string | null;
 }
 
 export interface HealthRun {
@@ -56,6 +62,9 @@ export interface HealthStateRow {
   failing_since: number | null;
   alerted_at: number | null;
   resolved_at: number | null;
+  fix?: string | null;
+  fixed_at?: number | null;
+  fix_note?: string | null;
 }
 
 const LABELS: Record<string, string> = {
@@ -71,6 +80,8 @@ const LABELS: Record<string, string> = {
   tickets: 'No approved work stuck without a node',
   sites: 'No site setup stopped',
   nodes: 'Nodes online',
+  runs: 'No ticket left on a failed run',
+  intake: 'Feedback sources pull',
 };
 
 export function healthLabel(name: string): string {
@@ -88,6 +99,8 @@ export function healthRank(name: string): number {
   if (name === 'repos') return 30;
   if (name === 'tickets') return 31;
   if (name === 'sites') return 32;
+  if (name === 'runs') return 33;
+  if (name === 'intake') return 34;
   return 40;
 }
 
@@ -163,12 +176,12 @@ async function bodyText(res: Response, max = 4000): Promise<string> {
 /** A check that returns ok/fail/skip and never throws out of the batch. */
 async function check(
   name: string,
-  fn: () => Promise<{ status: HealthStatus; detail: string }>,
+  fn: () => Promise<{ status: HealthStatus; detail: string; fix?: Fix | null }>,
 ): Promise<HealthResult> {
   const started = Date.now();
   try {
     const out = await fn();
-    return { name, status: out.status, detail: oneLine(out.detail), latencyMs: Date.now() - started };
+    return { name, status: out.status, detail: oneLine(out.detail), latencyMs: Date.now() - started, fix: out.status === 'fail' ? out.fix ?? null : null };
   } catch (error) {
     return {
       name,
@@ -447,20 +460,95 @@ async function nodeChecks(env: Env): Promise<HealthResult[]> {
         );
         const offlineSeconds = now() - node.lastSeenAt;
         const running = node.version || 'unknown';
-        if (expected && running !== expected) {
-          return { status: 'fail', detail: `runs ${running}, master has ${expected}` };
-        }
         if (offlineSeconds > Math.max(5, watched) * 60) {
           return {
             status: 'fail',
             detail: `last heartbeat ${Math.round(offlineSeconds / 60)}m ago (threshold ${watched}m) · ${node.hostname || node.id}`,
+            fix: { kind: 'manual', label: `Wake ${node.hostname || node.id} or restart its node service`, node: node.id },
           };
+        }
+        if (expected && running !== expected) {
+          return { status: 'fail', detail: `runs ${running}, master has ${expected}`, fix: nodeCommandFix('auto', node.id, 'update') };
+        }
+        const upkeep = nodeUpkeep(node.health);
+        if (upkeep.signedOut.length) {
+          return {
+            status: 'fail',
+            detail: `signed out, not offered: ${upkeep.signedOut.join(', ')}`,
+            fix: { kind: 'manual', label: `Sign Claude in on ${node.id}, then it is offered again within 10 minutes`, command: 'claude /login', node: node.id },
+          };
+        }
+        if (upkeep.diskFreeGb !== null && upkeep.diskFreeGb < LOW_DISK_GB) {
+          return { status: 'fail', detail: `${upkeep.diskFreeGb} GB disk free`, fix: nodeCommandFix('auto', node.id, 'clean') };
         }
         return { status: 'ok', detail: `online ${Math.round(offlineSeconds)}s ago · ${running}` };
       }),
     ),
   );
   return [capacity, ...perNode];
+}
+
+const LOW_DISK_GB = 5;
+
+/** The upkeep facts a node reports in its health: who is signed out, disk left. */
+export function nodeUpkeep(health: unknown): { signedOut: string[]; diskFreeGb: number | null } {
+  const h = (health && typeof health === 'object' ? health : {}) as {
+    maintenance?: { signedOut?: unknown };
+    system?: { disk?: { freeGb?: unknown } };
+  };
+  const signedOut = Array.isArray(h.maintenance?.signedOut) ? h.maintenance!.signedOut.filter((x): x is string => typeof x === 'string') : [];
+  const free = h.system?.disk?.freeGb;
+  return { signedOut, diskFreeGb: typeof free === 'number' ? free : null };
+}
+
+/**
+ * Tickets whose last run failed and that wait in review for it: each with the
+ * cause read from the failure, and one fix that puts them back in the queue.
+ */
+async function runsCheck(env: Env) {
+  return check('runs', async () => {
+    const { results } = await env.DB.prepare(
+      `SELECT t.id, r.node_id, r.summary FROM tickets t
+         JOIN ticket_runs r ON r.id = (SELECT id FROM ticket_runs WHERE ticket_id = t.id ORDER BY id DESC LIMIT 1)
+        WHERE t.status = 'review' AND r.status = 'failed' AND r.finished_at > ?
+        ORDER BY r.finished_at DESC LIMIT 20`,
+    ).bind(now() - 7 * 86400).all<{ id: number; node_id: string | null; summary: string | null }>();
+    const failed = results ?? [];
+    if (!failed.length) return { status: 'ok', detail: 'no ticket waits on a failed run' };
+    const detail = failed.slice(0, 4).map((r) => `#${r.id}: ${runFailureCause(r.summary, r.node_id).text}`).join(' · ');
+    return {
+      status: 'fail',
+      detail: `${failed.length} waiting — ${detail}`,
+      fix: {
+        kind: 'action',
+        label: `Retry ${failed.length === 1 ? `#${failed[0].id}` : `these ${failed.length} tickets`}`,
+        action: 'retry-tickets',
+        args: { tickets: failed.map((r) => r.id), reason: 'the cause of the failed run was looked at' },
+      },
+    };
+  });
+}
+
+/** Feedback sources whose last pull failed: a missing key, a revoked invite. */
+async function intakeCheck(env: Env) {
+  return check('intake', async () => {
+    const { results } = await env.DB.prepare(
+      `SELECT s.project_id, s.source, s.error, p.slug FROM intake_state s JOIN projects p ON p.id = s.project_id
+        WHERE s.error IS NOT NULL ORDER BY p.slug`,
+    ).all<{ project_id: string; source: string; error: string; slug: string }>();
+    const broken = results ?? [];
+    if (!broken.length) return { status: 'ok', detail: 'every feedback source pulled last time' };
+    return {
+      status: 'fail',
+      detail: broken.slice(0, 3).map((b) => `${b.slug} ${b.source}: ${oneLine(b.error, 100)}`).join(' · '),
+      fix: {
+        kind: 'action',
+        label: 'Pull again',
+        action: 'pull-feedback',
+        args: { sources: broken.map((b) => ({ project: b.project_id, source: b.source })) },
+      },
+    };
+  });
 }
 
 /* ——————————————————————— run + persist ——————————————————————— */
@@ -476,6 +564,9 @@ function toCheck(row: HealthStateRow): HealthCheck {
     failingSince: row.failing_since,
     alertedAt: row.alerted_at,
     resolvedAt: row.resolved_at,
+    fix: row.status === 'fail' ? parseFix(row.fix ?? null) : null,
+    fixedAt: row.fixed_at ?? null,
+    fixNote: row.fix_note ?? null,
   };
 }
 
@@ -521,6 +612,8 @@ export async function runHealthChecks(env: Env): Promise<HealthRun> {
     repoCheck(env),
     ticketCheck(env),
     siteSetupCheck(env),
+    runsCheck(env),
+    intakeCheck(env),
     ...(await nodeChecks(env)),
   ]);
 
@@ -536,13 +629,19 @@ export async function runHealthChecks(env: Env): Promise<HealthRun> {
     const failingSince = nowFail ? (wasFail ? before?.failing_since ?? t : t) : null;
     const alertedAt = nowFail ? (wasFail ? before?.alerted_at ?? null : null) : null;
     const resolvedAt = !nowFail && wasFail ? t : nowFail ? null : before?.resolved_at ?? null;
+    // The fix's last outcome belongs to this failure; a recovery clears it.
+    const fixedAt = nowFail ? before?.fixed_at ?? null : null;
+    const fixNote = nowFail ? before?.fix_note ?? null : null;
     const row: HealthCheck = {
       ...result,
+      fix: result.fix ?? null,
       label: healthLabel(result.name),
       checkedAt: t,
       failingSince,
       alertedAt,
       resolvedAt,
+      fixedAt,
+      fixNote,
     };
     checks.push(row);
     // Still failing but never mailed (the mailer was down) counts as fresh too.
@@ -550,12 +649,13 @@ export async function runHealthChecks(env: Env): Promise<HealthRun> {
     if (!nowFail && wasFail && result.status === 'ok') recovered.push(row);
     statements.push(
       env.DB.prepare(
-        `INSERT INTO health_checks (name, status, detail, latency_ms, checked_at, failing_since, alerted_at, resolved_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO health_checks (name, status, detail, latency_ms, checked_at, failing_since, alerted_at, resolved_at, fix, fixed_at, fix_note)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(name) DO UPDATE SET status = excluded.status, detail = excluded.detail,
            latency_ms = excluded.latency_ms, checked_at = excluded.checked_at,
            failing_since = excluded.failing_since, alerted_at = excluded.alerted_at,
-           resolved_at = excluded.resolved_at`,
+           resolved_at = excluded.resolved_at, fix = excluded.fix,
+           fixed_at = excluded.fixed_at, fix_note = excluded.fix_note`,
       ).bind(
         row.name,
         row.status,
@@ -565,6 +665,9 @@ export async function runHealthChecks(env: Env): Promise<HealthRun> {
         row.failingSince,
         row.alertedAt,
         row.resolvedAt,
+        row.fix ? JSON.stringify(row.fix) : null,
+        row.fixedAt,
+        row.fixNote,
       ),
     );
   }
@@ -601,7 +704,14 @@ export async function markHealthAlerted(env: Env, names: string[]): Promise<void
 
 /** The one mail a failure transition sends, and the one a recovery sends. */
 export function healthMail(run: Pick<HealthRun, 'fresh' | 'recovered' | 'failing'>, adminUrl: string): { subject: string; text: string } | null {
-  const lines = (rows: HealthCheck[]) => rows.map((c) => `${c.status === 'fail' ? 'FAIL' : 'OK'}  ${c.label} — ${c.detail}`);
+  const fixLine = (c: HealthCheck) => {
+    const fix = c.status === 'fail' ? c.fix : null;
+    if (!fix) return '';
+    if (fix.kind === 'auto') return `\n      Fixing itself: ${fix.label}.`;
+    if (fix.kind === 'action') return `\n      Fix: ${fix.label} (Health page).`;
+    return `\n      To do: ${fix.label}${'command' in fix && fix.command ? ` (\`${fix.command}\`)` : ''}.`;
+  };
+  const lines = (rows: HealthCheck[]) => rows.map((c) => `${c.status === 'fail' ? 'FAIL' : 'OK'}  ${c.label} — ${c.detail}${fixLine(c)}`);
   if (run.fresh.length) {
     const subject =
       run.failing === 1

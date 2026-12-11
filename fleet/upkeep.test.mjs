@@ -1,0 +1,33 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { housekeep, isNodeFolder } from './upkeep.mjs';
+
+test('only folders the node made count as its own', () => {
+  assert.equal(isNodeFolder('demo-bakery-build-910027', 'demo-bakery'), true);
+  assert.equal(isNodeFolder('rentalmanagement-ticket-910099-run97', 'rentalmanagement'), true);
+  assert.equal(isNodeFolder('rentalmanagement-task-12-3', 'rentalmanagement'), true);
+  assert.equal(isNodeFolder('rentalmanagement', 'rentalmanagement'), false, 'the project folder itself stays');
+  assert.equal(isNodeFolder('malipetek.github.io-feat-chat-page', 'malipetek.github.io'), false, 'a person’s worktree stays');
+  assert.equal(isNodeFolder('aw-integrations', 'aw'), false);
+});
+
+test('old node folders go, recent and in-use ones and other folders stay', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'upkeep-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const old = (Date.now() - 10 * 86_400_000) / 1000;
+  for (const name of ['shop-build-1', 'shop-ticket-2-run3', 'shop-ticket-4-run5', 'shop', 'shop-my-branch', 'shop-build-9']) {
+    mkdirSync(join(root, name));
+    if (name !== 'shop-build-9') utimesSync(join(root, name), old, old);
+  }
+  const result = await housekeep({
+    worktreeRoot: root, cloneRoot: null, projects: { shop: { path: root } },
+    inUse: new Set([join(root, 'shop-ticket-4-run5')]),
+  });
+  assert.deepEqual(result.removed.sort(), ['shop-build-1', 'shop-ticket-2-run3']);
+  for (let i = 0; i < 50 && readdirSync(root).some((n) => n.startsWith('.discarded-')); i++) await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(readdirSync(root).sort(), ['shop', 'shop-build-9', 'shop-my-branch', 'shop-ticket-4-run5']);
+  assert.match(result.summary, /^2 old run folders removed/);
+});

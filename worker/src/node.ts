@@ -71,6 +71,7 @@ import { mailAli, notifyRunFinished, replyAddress, siteUrl } from './portal.ts';
 import { finishRun, normalizeReport, sessionKey } from './runs.ts';
 import { completeFirstPreview } from './firstPreview.ts';
 import { claimForNode, cleanNodeReport, heartbeat } from './queue.ts';
+import { finishNodeCommand } from './maintenance.ts';
 import { finishContentCycle } from './content.ts';
 import { finishGuideCycle, finishSeoCycle } from './seo.ts';
 import { createDeploy, finishDeploy, reportSiteRepo } from './sites.ts';
@@ -405,6 +406,18 @@ node.post('/node/heartbeat', async (c) => {
   const running = Array.isArray(body?.running) ? body.running.filter((id): id is number => typeof id === 'number') : [];
   const auth = c.get('nodeAuth');
   return c.json(await heartbeat(c.env, report, running, auth.kind === 'node' ? auth.allowedProjectIds : null));
+});
+
+/** A node answers a maintenance command it was given in the heartbeat. */
+node.post('/node/commands/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  const body = (await c.req.json().catch(() => null)) as { nodeId?: unknown; ok?: unknown; output?: unknown } | null;
+  const nodeId = typeof body?.nodeId === 'string' ? body.nodeId.trim().toLowerCase() : '';
+  if (!Number.isInteger(id) || id <= 0 || !nodeId) return c.json({ error: 'not_found' }, 404);
+  const auth = c.get('nodeAuth');
+  if (!assertNodeIdentity(auth, nodeId) || (auth.kind === 'node' && auth.allowedProjectIds !== null)) return c.json({ error: 'forbidden' }, 403);
+  const done = await finishNodeCommand(c.env, nodeId, id, body?.ok === true, typeof body?.output === 'string' ? body.output : '');
+  return done ? c.json({ ok: true }) : c.json({ error: 'not_found' }, 404);
 });
 
 node.post('/node/claim', async (c) => {

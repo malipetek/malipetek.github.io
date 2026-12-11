@@ -28,6 +28,7 @@ import {
 } from './factory.ts';
 import { withFiles, type FileMeta } from './files.ts';
 import { requiresFor } from './solutions.ts';
+import { takeNodeCommands } from './maintenance.ts';
 import { portalLinks } from './links.ts';
 import { ensureProjectTenant } from './grants.ts';
 import { activeContextForScope, recordContextUsage } from './context.ts';
@@ -547,6 +548,9 @@ export async function heartbeat(
     // Applied by the node on receipt, and reported back as its effective config
     // on the next beat — so what the views show is what the node is doing.
     overrides: parseObject(row?.overrides),
+    // Maintenance asked of this machine (update, clean, recheck). Only the
+    // machine's own credential gets them, never a project-scoped one.
+    commands: allowedProjectIds === null ? await takeNodeCommands(env, node.id) : [],
   };
 }
 

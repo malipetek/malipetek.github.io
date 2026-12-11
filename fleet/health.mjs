@@ -161,5 +161,8 @@ export async function health(config, state) {
     },
     executors,
     services,
+    // What maintenance needs to know: agents left out because they are signed
+    // out, and when the node last tidied up after its runs.
+    maintenance: { signedOut: state.signedOut ?? [], lastUpkeep: state.lastUpkeep ?? null },
   };
 }

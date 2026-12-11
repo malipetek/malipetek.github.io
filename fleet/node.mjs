@@ -40,6 +40,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { sourceManifest } from './source.mjs';
 import { discardDir } from './discard.mjs';
+import { housekeep } from './upkeep.mjs';
 import { homedir, hostname, platform } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { ACCOUNT, DSH_FAMILY, DSH_MODELS, EXECUTORS, NEVER_PASS_ENV, agentProfileReady, fallbackChain, findSessionLog, isQuotaError, routeTask, run } from './executors.mjs';
@@ -50,7 +51,7 @@ import { connectorProxyEnv } from './connector-proxy.mjs';
 import { capture } from './shot.mjs';
 import { createCredentialGuard } from './varlock.mjs';
 
-const VERSION = '2.11.0';
+const VERSION = '2.12.0';
 const HEARTBEAT_MS = 30_000;
 const PROJECT_SYNC_MS = 10 * 60_000;
 /**
@@ -194,10 +195,13 @@ async function detectExecutors(config) {
     if (ok) found.push(name);
   }
   if (signedOut.size) log(`not signed in, not offered: ${[...signedOut].join(', ')}`);
+  lastSignedOut = [...signedOut];
   signedOut.clear();
   return found;
 }
 const signedOut = new Set();
+/** Executors left out at the last detection because their account is signed out; the health report carries it. */
+let lastSignedOut = [];
 
 /**
  * Whether the account an executor spends is signed in on this machine. A
@@ -1506,6 +1510,33 @@ function restoreAgentSettings(parked) {
   rmSync(parked.away, { recursive: true, force: true });
 }
 
+/* ————— maintenance ————— */
+
+const WHEN_IDLE = new Set(['update', 'clean']);
+const UPKEEP_EVERY_MS = 24 * 60 * 60_000;
+
+/**
+ * Move this node's own source checkout to origin/master. Only a detached,
+ * clean checkout is moved, so a developer's working copy is never touched;
+ * the caller restarts the node when it moved.
+ */
+async function updateSource() {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const inRepo = await run('git', ['rev-parse', '--is-inside-work-tree'], { cwd: root }).catch(() => ({ code: 1 }));
+  if (inRepo.code !== 0) return { ok: false, output: `${root} is not a git checkout; update it by hand` };
+  // A node's own checkout sits detached on a master commit; one on a branch is
+  // somebody's working copy, and stays where it is.
+  const branch = await run('git', ['symbolic-ref', '-q', '--short', 'HEAD'], { cwd: root }).catch(() => ({ code: 1, stdout: '' }));
+  if (branch.code === 0) return { ok: false, output: `${root} is a working copy on ${branch.stdout.trim()}; update it by hand` };
+  if (await git(root, 'status', '--porcelain', '--untracked-files=no')) return { ok: false, output: `${root} has local changes; not moved` };
+  const fetched = await run('git', ['fetch', '-q', 'origin', 'master'], { cwd: root, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+  if (fetched.code !== 0) return { ok: false, output: `fetch failed: ${fetched.stderr.trim().slice(0, 200)}` };
+  const [from, to] = [await git(root, 'rev-parse', 'HEAD'), await git(root, 'rev-parse', 'FETCH_HEAD')];
+  if (from === to) return { ok: true, output: `already at ${to.slice(0, 8)}` };
+  await git(root, 'checkout', '-q', '--detach', to);
+  return { ok: true, output: `updated ${from.slice(0, 8)} → ${to.slice(0, 8)}; restarting`, restart: true };
+}
+
 /* ————— the node ————— */
 
 class Node {
@@ -1520,6 +1551,10 @@ class Node {
     this.startedAt = Date.now();
     this.lastHeartbeatAt = null;
     this.lastError = null;
+    /** Maintenance commands from the portal, by id, until answered. */
+    this.commands = new Map();
+    /** When the node last tidied up after its runs: { at, summary }. */
+    this.lastUpkeep = null;
   }
 
   get slots() {
@@ -1551,7 +1586,7 @@ class Node {
 
   /** The heartbeat body: what the node is, plus how it is doing. */
   async report() {
-    const state = { startedAt: this.startedAt, lastError: this.lastError, version: VERSION };
+    const state = { startedAt: this.startedAt, lastError: this.lastError, version: VERSION, signedOut: lastSignedOut, lastUpkeep: this.lastUpkeep };
     let report = null;
     try {
       report = await health(this.config, state);
@@ -1621,11 +1656,63 @@ class Node {
       if (Array.isArray(res.land) && res.land.length > 0) await this.land(res.land);
       if (Array.isArray(res.builds)) for (const b of res.builds) await buildWork(this.config, b);
       if (Array.isArray(res.rebuilds)) for (const r of res.rebuilds) await rebuildPreview(this.config, r);
+      await this.maintain(Array.isArray(res.commands) ? res.commands : []);
     } catch (error) {
       this.lastError = `heartbeat: ${error.message}`;
       log(this.lastError);
     }
     this.writeStatus();
+  }
+
+  /**
+   * Maintenance: the commands the portal sent (update, clean, recheck), and a
+   * daily tidy-up. Update and clean wait until no run, build or land is going;
+   * the node takes no new work meanwhile. Each command is answered once.
+   */
+  async maintain(commands) {
+    for (const c of commands) if (c && Number.isInteger(c.id) && !this.commands.has(c.id)) this.commands.set(c.id, { ...c });
+    const idle = () => this.running.size === 0 && this.landing.size === 0;
+    for (const [id, c] of this.commands) {
+      if (c.started || (WHEN_IDLE.has(c.command) && !idle())) continue;
+      c.started = true;
+      let result;
+      try {
+        result = await this.runCommand(c.command);
+      } catch (error) {
+        result = { ok: false, output: error.message };
+      }
+      log(`maintenance ${c.command}: ${result.ok ? '' : 'failed: '}${result.output}`);
+      await api(this.config, 'POST', `/node/commands/${id}`, { nodeId: this.config.nodeId, ok: result.ok, output: result.output })
+        .catch((error) => log(`maintenance ${c.command}: answer not recorded: ${error.message}`));
+      this.commands.delete(id);
+      if (result.restart) {
+        log('restarting on the new version');
+        process.exit(1); // the supervisor (launchd KeepAlive, systemd Restart=always) starts it again
+      }
+    }
+    if (idle() && (!this.lastUpkeep || Date.now() - this.lastUpkeep.at > UPKEEP_EVERY_MS)) {
+      const result = await this.runCommand('clean').catch((error) => ({ output: `failed: ${error.message}` }));
+      log(`daily upkeep: ${result.output}`);
+    }
+  }
+
+  async runCommand(command) {
+    if (command === 'recheck') {
+      this.detected = await detectExecutors(this.config);
+      return { ok: true, output: `offered: ${this.detected.join(', ') || 'none'}${lastSignedOut.length ? ` · signed out: ${lastSignedOut.join(', ')}` : ''}` };
+    }
+    if (command === 'clean') {
+      const { summary } = await housekeep({
+        worktreeRoot: this.config.worktreeRoot,
+        cloneRoot: this.config.cloneRoot,
+        projects: this.config.projects,
+        log,
+      });
+      this.lastUpkeep = { at: Date.now(), summary };
+      return { ok: true, output: summary };
+    }
+    if (command === 'update') return updateSource();
+    return { ok: false, output: `unknown command ${command}` };
   }
 
   /**
@@ -1666,7 +1753,9 @@ class Node {
   /** Claim while there are free slots. Returns how many were started. */
   async fill() {
     let started = 0;
-    while (!this.draining && this.running.size < this.slots) {
+    // An update or clean waiting for the node to be idle takes no new work.
+    const waiting = [...this.commands.values()].some((c) => !c.started && WHEN_IDLE.has(c.command));
+    while (!this.draining && !waiting && this.running.size < this.slots) {
       let claim;
       try {
         claim = await api(this.config, 'POST', '/node/claim', { nodeId: this.config.nodeId });

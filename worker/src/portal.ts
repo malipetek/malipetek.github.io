@@ -63,7 +63,8 @@ import { previewStrings, tFor } from '../../src/i18n/eager.js';
 import { closestLocale, fromAcceptLanguage, TRANSLATION_ENGINES, type TranslationEngine } from '../../src/lib/locales.js';
 import { readSteps } from './steps.ts';
 import { i18nStatus, requestI18nSync, setI18nAuto } from './i18nSync.ts';
-import { healthMail, healthView, markHealthAlerted, runHealthChecks } from './health.ts';
+import { healthMail, healthView, markHealthAlerted, runHealthChecks, type HealthCheck } from './health.ts';
+import { applyFix, AUTO_FIX_EVERY_SECONDS, NODE_COMMAND_TEXT, NODE_COMMANDS, queueNodeCommand, type FixDeps, type NodeCommand } from './maintenance.ts';
 import { latestReview, reviewLine, reviewRun } from './review.ts';
 import { maybeAutoApprove } from './approve.ts';
 import { completeFirstPreview, limitCentsFor } from './firstPreview.ts';
@@ -571,6 +572,13 @@ export async function mailAli(env: Env, mail: Mail): Promise<boolean> {
  */
 export async function runAndNotifyHealth(env: Env) {
   const run = await runHealthChecks(env);
+  // Safe fixes apply themselves, at most every half hour per failure.
+  const t = now();
+  for (const check of run.checks) {
+    if (check.status !== 'fail' || check.fix?.kind !== 'auto') continue;
+    if (check.fixedAt && t - check.fixedAt < AUTO_FIX_EVERY_SECONDS) continue;
+    await recordFix(env, check, await applyFix(env, check.fix, 'maintenance', fixDeps(env)).catch((e) => ({ ok: false, note: String(e?.message ?? e) })));
+  }
   const mail = healthMail(run, `${siteUrl(env)}/portal/admin`);
   if (mail) {
     // Only mark a failure reported when the mail really went out, so a mailer
@@ -4355,6 +4363,44 @@ portal.get('/shot/:runId/:kind', async (c) => {
   if (!(await verifyShotToken(c.env, runId, kind, token))) return c.json({ error: 'not_found' }, 404);
   const res = await screenshotResponse(c.env, runId, kind);
   return res ?? c.json({ error: 'not_found' }, 404);
+});
+
+function fixDeps(env: Env): FixDeps {
+  return {
+    pullFeedback: (projectId, source) =>
+      pullFeedback(env, projectId, source, (ticketId, text, uploads, t) => postMessage(env, ticketId, 'client', text, false, uploads, t)),
+  };
+}
+
+async function recordFix(env: Env, check: Pick<HealthCheck, 'name'>, result: { ok: boolean; note: string }) {
+  await env.DB.prepare('UPDATE health_checks SET fixed_at = ?, fix_note = ? WHERE name = ?')
+    .bind(now(), `${result.ok ? '' : 'failed: '}${result.note}`.slice(0, 300), check.name)
+    .run();
+}
+
+/** Apply a failing check's fix now (an action or an auto fix; manual ones are a person's). */
+portal.post('/admin/health/fix', async (c) => {
+  const body = await readJson<{ name?: unknown }>(c);
+  const name = typeof body?.name === 'string' ? body.name : '';
+  const check = (await healthView(c.env)).checks.find((x) => x.name === name);
+  if (!check) return reply(c, { error: 'not_found' }, 404);
+  if (check.status !== 'fail' || !check.fix) return reply(c, { error: 'nothing_to_fix' }, 409);
+  if (check.fix.kind === 'manual') return reply(c, { error: 'manual_fix', fix: check.fix }, 409);
+  const result = await applyFix(c.env, check.fix, c.get('user')?.email ?? 'admin', fixDeps(c.env));
+  await recordFix(c.env, check, result);
+  return reply(c, { ...result, ...(await healthView(c.env)) });
+});
+
+/** Ask a node for maintenance: update to master, clean up old run folders, or recheck its agents. */
+portal.post('/admin/nodes/:id/command', async (c) => {
+  const body = await readJson<{ command?: unknown }>(c);
+  const command = typeof body?.command === 'string' ? body.command : '';
+  if (!(NODE_COMMANDS as readonly string[]).includes(command)) return reply(c, { error: 'bad_command', allowed: NODE_COMMANDS }, 400);
+  const nodeId = c.req.param('id');
+  const exists = await c.env.DB.prepare('SELECT 1 FROM nodes WHERE id = ?').bind(nodeId).first();
+  if (!exists) return reply(c, { error: 'not_found' }, 404);
+  const queued = await queueNodeCommand(c.env, nodeId, command as NodeCommand, c.get('user')?.email ?? 'admin');
+  return reply(c, { ...queued, text: NODE_COMMAND_TEXT[command as NodeCommand] });
 });
 
 /** The health page: every check, its last result and when it last changed. */

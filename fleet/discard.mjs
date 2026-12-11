@@ -27,12 +27,13 @@ export function discardDir(dir, log = () => {}) {
   sweep(parent, log);
 }
 
-/** Delete everything discarded under `parent` earlier, in the background. */
-function sweep(parent, log) {
+/** Delete everything discarded under `parent` earlier, in the background. Returns how many. */
+export function sweep(parent, log = () => {}) {
   let names = [];
-  try { names = readdirSync(parent).filter((n) => n.startsWith(TRASH)); } catch { return; }
+  try { names = readdirSync(parent).filter((n) => n.startsWith(TRASH)); } catch { return 0; }
   for (const name of names) {
     rm(join(parent, name), { recursive: true, force: true, maxRetries: 5, retryDelay: 500 })
       .catch((error) => log(`could not delete ${name} yet (${error.code ?? error.message}); retried later`));
   }
+  return names.length;
 }
