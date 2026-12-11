@@ -413,6 +413,20 @@ test('claimForNode: claim carries houseRules, protectedAreas and workPacket', as
   assert.deepEqual(claim.ticket.workPacket, packet);
 });
 
+test('claimForNode: a project\'s solutions bind its tickets, however they were filed', async () => {
+  const { sql, env } = fixture();
+  seedBase(sql);
+  seedProject(sql);
+  sql.exec(`UPDATE projects SET solutions = '["mobile-ios"]'`);
+  seedTicket(sql); // filed with requires '[]', as feedback intake did
+  seedNode(sql);
+  const linux = await claimForNode(env, 'macbook');
+  assert.equal(linux.claim, null, 'a node without macOS and Xcode does not take an iOS ticket');
+  sql.exec(`UPDATE nodes SET capabilities = '["os:macos","xcode"]'`);
+  const mac = await claimForNode(env, 'macbook');
+  assert.ok(mac.claim, mac.reason);
+});
+
 test('claimForNode: monthly spend cap blocks with monthly_budget_reached', async () => {
   const { sql, env } = fixture();
   seedBase(sql);

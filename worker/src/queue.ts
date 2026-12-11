@@ -27,6 +27,7 @@ import {
   type WorkPacket,
 } from './factory.ts';
 import { withFiles, type FileMeta } from './files.ts';
+import { requiresFor } from './solutions.ts';
 import { portalLinks } from './links.ts';
 import { ensureProjectTenant } from './grants.ts';
 import { activeContextForScope, recordContextUsage } from './context.ts';
@@ -658,6 +659,26 @@ export interface NodeClaim {
 }
 
 /**
+ * What a ticket needs from a node: its own requirements plus its project's.
+ * A project's solutions (an iOS app needs macOS and Xcode) bind every ticket
+ * on it, however the ticket was filed.
+ */
+export function ticketRequires(ticketRequires: string | null, projectSolutions: string | null): string[] {
+  let solutions: unknown = [];
+  try { solutions = JSON.parse(projectSolutions ?? '[]'); } catch { /* none */ }
+  return [...new Set([...parseList(ticketRequires ?? '[]'), ...requiresFor(solutions)])];
+}
+
+/** The projects among `slugs` whose solutions need a capability the node lacks. */
+async function projectsBeyond(env: Env, slugs: string, capabilities: string): Promise<string> {
+  const { results } = await env.DB.prepare('SELECT id, solutions FROM projects WHERE slug IN (SELECT value FROM json_each(?))')
+    .bind(slugs)
+    .all<{ id: string; solutions: string | null }>();
+  const has = new Set(parseList(capabilities));
+  return JSON.stringify((results ?? []).filter((p) => ticketRequires(null, p.solutions).some((r) => !has.has(r))).map((p) => p.id));
+}
+
+/**
  * Lease the best approved item this node can take.
  *
  * Eligible means: its project is one the node holds a folder for, every
@@ -691,6 +712,7 @@ export async function claimForNode(
   const scopeBinds = scoped ? [JSON.stringify(allowedProjectIds)] : [];
 
   const t = now();
+  const beyond = await projectsBeyond(env, node.slugs, node.capabilities);
 
   // Guardrails: a project past its monthly spend cap, or a ticket the loop
   // breaker paused, is never picked — however eligible it otherwise is.
@@ -702,11 +724,12 @@ export async function claimForNode(
         AND p.slug IN (SELECT value FROM json_each(?))
         AND NOT EXISTS (SELECT 1 FROM json_each(t.requires) r
                          WHERE r.value NOT IN (SELECT value FROM json_each(?)))
+        AND p.id NOT IN (SELECT value FROM json_each(?))
         AND (t.executor IS NULL OR t.executor IN (SELECT value FROM json_each(?)))
         ${scopeClause}
       ORDER BY t.priority DESC, t.updated_at LIMIT 20`,
   )
-    .bind(node.slugs, node.capabilities, node.executors, ...scopeBinds)
+    .bind(node.slugs, node.capabilities, beyond, node.executors, ...scopeBinds)
     .all<{ id: number; project_id: string; monthly_budget_cents: number | null }>();
   const excluded = new Set<number>();
   let capBlocked = false;
@@ -776,6 +799,7 @@ export async function claimForNode(
            AND p.slug IN (SELECT value FROM json_each(?))
            AND NOT EXISTS (SELECT 1 FROM json_each(t.requires) r
                             WHERE r.value NOT IN (SELECT value FROM json_each(?)))
+           AND p.id NOT IN (SELECT value FROM json_each(?))
            AND (t.executor IS NULL OR t.executor IN (SELECT value FROM json_each(?)))
            AND (t.budget_cents IS NULL OR ${SPENT_CENTS_SQL} < t.budget_cents)
            ${scopeClause}
@@ -783,7 +807,7 @@ export async function claimForNode(
          ORDER BY t.priority DESC, t.updated_at LIMIT 1)
       RETURNING id, kind, executor, budget_cents, human_seconds, ai_micro_usd, first_preview`,
   )
-    .bind(t, node.slugs, node.capabilities, node.executors, HOURLY_USD, ...scopeBinds)
+    .bind(t, node.slugs, node.capabilities, beyond, node.executors, HOURLY_USD, ...scopeBinds)
     .first<{
       id: number;
       kind: string;
@@ -987,6 +1011,7 @@ type QueueTicket = {
   executor: string | null;
   updated_at: number;
   project_id: string | null;
+  solutions: string | null;
   monthly_budget_cents: number | null;
   slug: string | null;
   repo: string | null;
@@ -1009,7 +1034,7 @@ export async function queueView(env: Env) {
   const [nodes, { results }] = await Promise.all([
     nodesView(env),
     env.DB.prepare(
-      `SELECT t.id, t.title, t.kind, t.source, t.priority, t.requires, t.executor, t.updated_at, t.project_id, p.monthly_budget_cents, p.slug, p.repo, p.repo_error, p.github_installation_id, u.email AS client_email,
+      `SELECT t.id, t.title, t.kind, t.source, t.priority, t.requires, t.executor, t.updated_at, t.project_id, p.solutions, p.monthly_budget_cents, p.slug, p.repo, p.repo_error, p.github_installation_id, u.email AS client_email,
               t.budget_cents, t.human_seconds, t.ai_micro_usd, t.first_preview
          FROM tickets t LEFT JOIN projects p ON p.id = t.project_id JOIN users u ON u.id = t.user_id
         WHERE t.status = 'approved' ORDER BY t.priority DESC, t.updated_at`,
@@ -1018,7 +1043,7 @@ export async function queueView(env: Env) {
 
   return Promise.all(
     (results ?? []).map(async (item) => {
-    const requires = parseList(item.requires);
+    const requires = ticketRequires(item.requires, item.solutions);
     // Factory guardrails outrank node mechanics: say plainly what holds the item.
     if (item.project_id && item.monthly_budget_cents !== null && item.monthly_budget_cents > 0) {
       const spent = await projectMonthlySpendCents(env, item.project_id);

@@ -39,6 +39,7 @@ import { existsSync, mkdirSync, cpSync, readdirSync, readFileSync, renameSync, r
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { sourceManifest } from './source.mjs';
+import { discardDir } from './discard.mjs';
 import { homedir, hostname, platform } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { ACCOUNT, DSH_FAMILY, DSH_MODELS, EXECUTORS, NEVER_PASS_ENV, agentProfileReady, fallbackChain, findSessionLog, isQuotaError, routeTask, run } from './executors.mjs';
@@ -304,7 +305,7 @@ async function syncProjects(config) {
         if (!actual || canonicalRepo(actual) !== want) {
           log(`${project.slug}: cached clone at ${cloneDir} points to ${actual ?? 'unknown'} instead of ${project.repo} — removing stale clone`);
           ghTokens.delete(project.slug);
-          rmSync(cloneDir, { recursive: true, force: true });
+          discardDir(cloneDir, log);
         } else {
           path = cloneDir;
         }
@@ -708,7 +709,7 @@ async function cloneProject(config, project) {
     }
   }
   const dir = join(config.cloneRoot, project.slug);
-  if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+  discardDir(dir, log);
   mkdirSync(config.cloneRoot, { recursive: true });
   const clone = (url) =>
     run(
@@ -918,7 +919,7 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
       if (project.path.startsWith(config.cloneRoot)) {
         ghTokens.delete(ticket.slug);
         delete config.projects[ticket.slug];
-        rmSync(project.path, { recursive: true, force: true });
+        discardDir(project.path, log);
       }
       throw new Error(`local checkout for ${ticket.slug} points to ${actualOrigin ?? 'unknown'}, expected ${expectedRepo}`);
     }
@@ -1302,7 +1303,7 @@ async function runFolder(config, repo, ticket, runId, branch) {
   // Whatever the last run left there: a worktree of this repo, or of another.
   if (existsSync(fixed)) {
     const removed = await run('git', ['worktree', 'remove', '--force', fixed], { cwd: repo });
-    if (removed.code !== 0) rmSync(fixed, { recursive: true, force: true });
+    if (removed.code !== 0) discardDir(fixed, log);
     await git(repo, 'worktree', 'prune');
   }
   // Tell the Host side which folder is which project's runs, and what to call it.
