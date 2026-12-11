@@ -51,7 +51,7 @@ import { connectorProxyEnv } from './connector-proxy.mjs';
 import { capture } from './shot.mjs';
 import { createCredentialGuard } from './varlock.mjs';
 
-const VERSION = '2.13.1';
+const VERSION = '2.13.2';
 /** How many times a run whose agent stopped without its report is asked to finish. */
 const FINISH_NUDGES = 2;
 const HEARTBEAT_MS = 30_000;
@@ -990,6 +990,14 @@ const SYSTEM_SYSTEM = `You are working unattended on a task Ali filed for one of
 
 ${RULES}`;
 
+/**
+ * A developer can open this conversation later in the Harness, on this same
+ * machine, and talk to the agent. Then it is no longer unattended, and it can
+ * show the work running here.
+ */
+export const laterChat = (config, dir) =>
+  `- If a developer later continues this conversation, you are talking with them on the machine that ran it (${config.nodeId}, ${OS}), in ${dir}. You are no longer unattended then: when they ask to see the change, check its branch out here and run it for them (iOS simulator, Android emulator or the local dev server), and wait for builds to finish before you answer.`;
+
 /* ————— one item ————— */
 
 async function work(config, claim, signal, available = [], steps = stepSink(config, null)) {
@@ -1188,7 +1196,7 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
         // The sidebar names a session after its system prompt's first line. Make
         // that line this ticket and run, so four runs of one ticket are four
         // different names instead of four identical "You are working unattended…".
-        system: `${ticket.kind === 'client' ? 'Ticket' : 'Task'} #${ticket.id} — ${ticket.title}\n\n${ticket.kind === 'client' ? CLIENT_SYSTEM : SYSTEM_SYSTEM}`,
+        system: `${ticket.kind === 'client' ? 'Ticket' : 'Task'} #${ticket.id} — ${ticket.title}\n\n${ticket.kind === 'client' ? CLIENT_SYSTEM : SYSTEM_SYSTEM}\n${laterChat(config, dir)}`,
         kind: ticket.kind,
         // The client's budget caps the run: never more than what is left of it.
         config:

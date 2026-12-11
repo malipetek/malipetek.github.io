@@ -47,3 +47,11 @@ test('evidence is the step pictures and recordings in .review/, not before/after
   ]);
   assert.deepEqual(evidenceFiles(join(dir, 'missing')), []);
 });
+
+test('a run tells its agent that a later chat is on this machine, interactive', async () => {
+  const { laterChat } = await import('./node.mjs');
+  const line = laterChat({ nodeId: 'macbook' }, '/w/app');
+  assert.match(line, /machine that ran it \(macbook, /);
+  assert.match(line, /no longer unattended/);
+  assert.match(line, /simulator/);
+});
