@@ -542,6 +542,34 @@ export const PRIME_PREAMBLE = '[Context from the DeepSeek Harness: this conversa
 export const PRIME_DELEGATED = '[Context from the DeepSeek Harness: another agent handled the turns below '
   + 'since your last reply. Treat them as part of the same conversation. The new request follows the separator.]';
 
+/**
+ * The opening line of the harness's own compaction request.
+ *
+ * `dsh-compaction-basic` asks for a summary by replaying the conversation and
+ * appending this directive as the final user message — deliberately, so a normal
+ * provider reuses its warm prefix cache. An ACP agent is not a normal provider:
+ * that prompt lands **inside the agent's live conversation**, so Devin was told
+ * mid-task "You are now acting as a compaction engine", answered it, and every
+ * later turn read as an agent with no memory of the work. Internal prompts go to
+ * a throwaway session of their own instead.
+ */
+export const COMPACTION_DIRECTIVE = 'You are now acting as a compaction engine for this AI coding assistant.';
+
+/**
+ * Whether a prompt is the harness talking to itself rather than the user's turn.
+ *
+ * Only the compaction directive is recognised. Titles were the other such call,
+ * but those are routed off the agent's model in the profile, and guessing wider
+ * would risk diverting a real turn into a session that is about to be closed.
+ *
+ * @param text - the prompt about to be sent.
+ * @returns true for a harness-internal summarization request.
+ */
+export function isInternalPrompt(text) {
+  if (typeof text !== 'string') return false;
+  return text.trimStart().startsWith(COMPACTION_DIRECTIVE);
+}
+
 /** Default history budget, in characters. ~12k tokens of handoff. */
 export const DEFAULT_PRIME_MAX_CHARS = 48_000;
 
@@ -1265,21 +1293,27 @@ export class AcpModelAdapter {
       : undefined;
     heartbeat?.unref?.();
 
+    // An internal prompt gets its own ACP session and is closed straight after:
+    // it must never be part of the conversation the user is having.
+    const internal = isInternalPrompt(text);
+    const promptKey = internal ? `${sessionKey}#internal` : sessionKey;
+    if (internal) this.note(`[${this.provider}] internal summarization prompt on a throwaway session`);
+
     const running = (async () => {
-      const session = await this.connection.ensureSession(this.resolveCwd(), sessionKey);
+      const session = await this.connection.ensureSession(this.resolveCwd(), promptKey);
       // The picker's model selection is the agent's own model selection, so the
       // chosen model is written back to the agent over ACP rather than kept here.
       if (typeof options?.model === 'string' && options.model.length > 0) {
         const choice = agentChoiceFor(this.models, options.model);
-        await this.connection.selectOption(sessionKey, 'model', choice.model);
+        await this.connection.selectOption(promptKey, 'model', choice.model);
         // A curated entry may pick a speed tier too (e.g. Devin's Ultrafast). A
         // plain entry puts the session back to standard, so a fast choice does
         // not carry over to the next model the user picks.
         const speedOption = session.configOptions?.find((entry) => entry?.id === 'speed');
         if (choice.speed !== undefined) {
-          await this.connection.selectOption(sessionKey, 'speed', choice.speed);
+          await this.connection.selectOption(promptKey, 'speed', choice.speed);
         } else if (speedOption !== undefined && speedOption.currentValue !== 'standard') {
-          await this.connection.selectOption(sessionKey, 'speed', 'standard');
+          await this.connection.selectOption(promptKey, 'speed', 'standard');
         }
       }
 
@@ -1299,11 +1333,11 @@ export class AcpModelAdapter {
       const requestId = options?.requestId === undefined || options?.requestId === null
         ? ''
         : String(options.requestId);
-      const retryOfPrimedTurn = requestId.length > 0 && this.primedRequest.get(sessionKey) === requestId;
+      const retryOfPrimedTurn = requestId.length > 0 && this.primedRequest.get(promptKey) === requestId;
       if (retryOfPrimedTurn) {
         this.note(`[${this.provider}] retry of an already-primed turn (${requestId}): not priming again`);
       } else if (session.primed !== true) {
-        const history = priorConversation(options?.messages, this.primeMaxChars);
+        const history = internal ? '' : priorConversation(options?.messages, this.primeMaxChars);
         if (history.length > 0) {
           forwarded = `${PRIME_PREAMBLE}\n\n${history}\n\n---\n\n${text}`;
           this.note(`[${this.provider}] primed a new session with ${history.length} chars of history (fork, switch or lost session)`);
@@ -1313,7 +1347,7 @@ export class AcpModelAdapter {
         // not a turn another provider answered while it was swapped out. Fill
         // only that hole. `undefined` means the anchor reply is gone (compaction,
         // restart), and then the honest move is the full history again.
-        const since = conversationSinceReply(options?.messages, this.lastReplies.get(sessionKey), this.primeMaxChars);
+        const since = internal ? '' : conversationSinceReply(options?.messages, this.lastReplies.get(promptKey), this.primeMaxChars);
         if (since === undefined) {
           const history = priorConversation(options?.messages, this.primeMaxChars);
           if (history.length > 0) {
@@ -1341,20 +1375,25 @@ export class AcpModelAdapter {
       const images = promptImages(options?.messages, this.resolveImage);
       if (images.length > 0) this.note(`[${this.provider}] turn carries ${images.length} image(s)`);
 
+      // The throwaway session is closed whatever happens: on success its answer
+      // is already in hand, on failure it is of no further use.
       const result = await this.connection.prompt(forwarded, {
         onUpdate,
         signal,
-        key: sessionKey,
+        key: promptKey,
         ...(images.length === 0 ? {} : { blocks: [{ type: 'text', text: forwarded }, ...images] }),
         onPermission: (params, context) => this.decidePermission(initiating, params, context),
+      }).finally(() => {
+        if (!internal) return;
+        void this.connection.closeSession(promptKey).catch(() => {});
       });
       // Only now does the agent hold the history; a failed turn must prime again.
-      this.connection.markPrimed(sessionKey);
+      if (!internal) this.connection.markPrimed(promptKey);
       // Remember which turn this was, so a retry of it is not primed twice.
-      if (requestId.length > 0) this.primedRequest.set(sessionKey, requestId);
+      if (!internal && requestId.length > 0) this.primedRequest.set(promptKey, requestId);
       // The anchor for the next turn's "what did I miss" check.
-      if (typeof result?.text === 'string' && result.text.length > 0) {
-        this.lastReplies.set(sessionKey, result.text.replace(/\s+/g, ' ').trim());
+      if (!internal && typeof result?.text === 'string' && result.text.length > 0) {
+        this.lastReplies.set(promptKey, result.text.replace(/\s+/g, ' ').trim());
       }
       return result;
     })();

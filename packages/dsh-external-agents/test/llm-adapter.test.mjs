@@ -17,7 +17,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
 import { AcpConnection, buildEnv, selectValues, xdgEnv } from '../index.js';
-import { AcpModelAdapter, TOOL_RECORD_TYPE, agentChoiceFor, chunkForUpdate, conversationSinceReply, describeMessages, finishReasonFor, matchesAny, matchesGlob, mergeToolRecord, estimateUsage, newestUserText, priorConversation, promptImages, stripRuntimeContext, usageFromResult } from '../llm-adapter.js';
+import { AcpModelAdapter, COMPACTION_DIRECTIVE, TOOL_RECORD_TYPE, agentChoiceFor, chunkForUpdate, conversationSinceReply, describeMessages, finishReasonFor, matchesAny, matchesGlob, mergeToolRecord, estimateUsage, newestUserText, priorConversation, promptImages, stripRuntimeContext, usageFromResult } from '../llm-adapter.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const mock = join(here, 'mock-agent.mjs');
@@ -322,6 +322,36 @@ test('reported usage replaces the estimate, cache reads included', async () => {
   }
   const usage = chunks.find((chunk) => chunk.type === 'usage');
   assert.deepEqual(usage.usage, { inputTokens: 500, outputTokens: 40, totalTokens: 540, cacheReadTokens: 400 });
+});
+
+test('a compaction request never enters the conversation the user is having', async () => {
+  // What happened to a Devin session: the harness asked for a summary through the
+  // same ACP session the work was happening in, so the agent was told mid-task
+  // "You are now acting as a compaction engine", answered it, and every turn
+  // after read as an agent with no memory. The summary goes to a throwaway
+  // session instead, and the user's conversation is left exactly as it was.
+  const keys = [];
+  const closed = [];
+  const userSession = { primed: true, sessionId: 'user' };
+  const connection = {
+    ensureSession: async (_cwd, key) => (key === 'k' ? userSession : { primed: false, sessionId: 'tmp' }),
+    selectOption: async () => undefined,
+    markPrimed: () => { throw new Error('an internal prompt must not mark the user session primed'); },
+    closeSession: async (key) => { closed.push(key); },
+    prompt: async (_text, options) => {
+      keys.push(options.key);
+      return { stopReason: 'end_turn', text: '## Primary Request and Intent', updates: [], permissions: [] };
+    },
+  };
+  const adapter = new AcpModelAdapter({
+    connection, provider: 'acp-mock', label: 'Mock', approvalPolicy: 'allow',
+    resolveSessionKey: () => 'k', resolveCwd: () => scratch,
+  });
+  const messages = [{ role: 'user', content: [{ type: 'text', text: `${COMPACTION_DIRECTIVE}\n\n## Primary Request and Intent` }] }];
+  // eslint-disable-next-line no-unused-vars
+  for await (const chunk of adapter.stream({ provider: 'acp-mock', messages })) { /* drain */ }
+  assert.deepEqual(keys, ['k#internal'], 'the summary ran on a session of its own');
+  assert.deepEqual(closed, ['k#internal'], 'and that session was closed afterwards');
 });
 
 test('standing instructions are sent once, at the start of a session', async () => {
