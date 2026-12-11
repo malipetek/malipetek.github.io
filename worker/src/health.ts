@@ -481,7 +481,10 @@ async function nodeChecks(env: Env): Promise<HealthResult[]> {
         if (upkeep.diskFreeGb !== null && upkeep.diskFreeGb < LOW_DISK_GB) {
           return { status: 'fail', detail: `${upkeep.diskFreeGb} GB disk free`, fix: nodeCommandFix('auto', node.id, 'clean') };
         }
-        return { status: 'ok', detail: `online ${Math.round(offlineSeconds)}s ago · ${running}` };
+        // A step that hung and was left behind: the node kept working, so it is
+        // not a failure, but it is worth seeing (and a repeat is a bug to find).
+        const hung = upkeep.stuck ? ` · went on past a hung step (${upkeep.stuck.phase}) ${Math.max(1, Math.round((Date.now() - upkeep.stuck.at) / 60_000))}m ago` : '';
+        return { status: 'ok', detail: `online ${Math.round(offlineSeconds)}s ago · ${running}${hung}` };
       }),
     ),
   );
@@ -491,14 +494,19 @@ async function nodeChecks(env: Env): Promise<HealthResult[]> {
 const LOW_DISK_GB = 5;
 
 /** The upkeep facts a node reports in its health: who is signed out, disk left. */
-export function nodeUpkeep(health: unknown): { signedOut: string[]; diskFreeGb: number | null } {
+export function nodeUpkeep(health: unknown): { signedOut: string[]; diskFreeGb: number | null; stuck: { phase: string; at: number } | null } {
   const h = (health && typeof health === 'object' ? health : {}) as {
-    maintenance?: { signedOut?: unknown };
+    maintenance?: { signedOut?: unknown; stuck?: { phase?: unknown; at?: unknown } | null };
     system?: { disk?: { freeGb?: unknown } };
   };
   const signedOut = Array.isArray(h.maintenance?.signedOut) ? h.maintenance!.signedOut.filter((x): x is string => typeof x === 'string') : [];
   const free = h.system?.disk?.freeGb;
-  return { signedOut, diskFreeGb: typeof free === 'number' ? free : null };
+  const stuck = h.maintenance?.stuck;
+  return {
+    signedOut,
+    diskFreeGb: typeof free === 'number' ? free : null,
+    stuck: stuck && typeof stuck.phase === 'string' && typeof stuck.at === 'number' ? { phase: stuck.phase, at: stuck.at } : null,
+  };
 }
 
 /**

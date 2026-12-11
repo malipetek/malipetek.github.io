@@ -80,8 +80,9 @@ test('a manual fix is never applied by the system', async () => {
 });
 
 test('a node reports who is signed out and the disk left; the alert mail says how to fix', () => {
-  assert.deepEqual(nodeUpkeep({ maintenance: { signedOut: ['claude', 'dsh-claude'] }, system: { disk: { freeGb: 3.2 } } }), { signedOut: ['claude', 'dsh-claude'], diskFreeGb: 3.2 });
-  assert.deepEqual(nodeUpkeep(null), { signedOut: [], diskFreeGb: null });
+  assert.deepEqual(nodeUpkeep({ maintenance: { signedOut: ['claude', 'dsh-claude'] }, system: { disk: { freeGb: 3.2 } } }), { signedOut: ['claude', 'dsh-claude'], diskFreeGb: 3.2, stuck: null });
+  assert.deepEqual(nodeUpkeep(null), { signedOut: [], diskFreeGb: null, stuck: null });
+  assert.deepEqual(nodeUpkeep({ maintenance: { stuck: { phase: 'heartbeat: health report', at: 5 } } }).stuck, { phase: 'heartbeat: health report', at: 5 });
   const row = { name: 'node:g500', label: 'Node g500', status: 'fail' as const, detail: 'signed out, not offered: claude', latencyMs: 1, checkedAt: 1, failingSince: 1, alertedAt: null, resolvedAt: null, fixedAt: null, fixNote: null,
     fix: { kind: 'manual' as const, label: 'Sign Claude in on g500', command: 'claude /login', node: 'g500' } };
   assert.match(healthMail({ fresh: [row], recovered: [], failing: 1 }, 'https://x')!.text, /To do: Sign Claude in on g500 \(`claude \/login`\)\./);

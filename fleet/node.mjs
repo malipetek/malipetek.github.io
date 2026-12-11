@@ -51,7 +51,7 @@ import { connectorProxyEnv } from './connector-proxy.mjs';
 import { capture } from './shot.mjs';
 import { createCredentialGuard } from './varlock.mjs';
 
-const VERSION = '2.12.0';
+const VERSION = '2.12.1';
 const HEARTBEAT_MS = 30_000;
 const PROJECT_SYNC_MS = 10 * 60_000;
 /**
@@ -769,6 +769,34 @@ async function cloneProject(config, project) {
 
 const log = (...args) => console.log(new Date().toISOString().slice(0, 19).replace('T', ' '), ...args);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * The main loop's steps, each with a time limit. A step that never settles (a
+ * promise nothing will resolve) used to hold the loop until the watchdog
+ * restarted the node 30 minutes later. Now the loop logs which step hung and
+ * goes on; the step is reported in the health, so the portal shows it.
+ */
+const loop = { phase: 'start', since: Date.now(), stuck: null };
+async function step(phase, ms, fn) {
+  loop.phase = phase;
+  loop.since = Date.now();
+  let timer;
+  const limit = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(STUCK), ms);
+  });
+  try {
+    const out = await Promise.race([Promise.resolve().then(fn), limit]);
+    if (out === STUCK) {
+      loop.stuck = { phase, at: Date.now(), limitSec: Math.round(ms / 1000) };
+      log(`main loop: ${phase} did not finish in ${Math.round(ms / 1000)}s; going on without it`);
+    }
+    return out === STUCK ? undefined : out;
+  } finally {
+    clearTimeout(timer);
+    loop.phase = 'idle';
+  }
+}
+const STUCK = Symbol('stuck');
 
 async function git(cwd, ...args) {
   const res = await run('git', args, { cwd });
@@ -1586,7 +1614,9 @@ class Node {
 
   /** The heartbeat body: what the node is, plus how it is doing. */
   async report() {
-    const state = { startedAt: this.startedAt, lastError: this.lastError, version: VERSION, signedOut: lastSignedOut, lastUpkeep: this.lastUpkeep };
+    // A step that hung within the hour is news; an older one is history.
+    const stuck = loop.stuck && Date.now() - loop.stuck.at < 60 * 60_000 ? loop.stuck : null;
+    const state = { startedAt: this.startedAt, lastError: this.lastError, version: VERSION, signedOut: lastSignedOut, lastUpkeep: this.lastUpkeep, stuck };
     let report = null;
     try {
       report = await health(this.config, state);
@@ -1628,7 +1658,11 @@ class Node {
 
   async heartbeat() {
     try {
-      const res = await api(this.config, 'POST', '/node/heartbeat', { node: await this.report(), running: [...this.running.keys()] });
+      loop.phase = 'heartbeat: health report';
+      const report = await this.report();
+      loop.phase = 'heartbeat: send';
+      const res = await api(this.config, 'POST', '/node/heartbeat', { node: report, running: [...this.running.keys()] });
+      loop.phase = 'heartbeat: apply';
       this.lastHeartbeatAt = Date.now();
       this.lastError = null;
       const overrides = res.overrides && typeof res.overrides === 'object' ? res.overrides : {};
@@ -1653,9 +1687,12 @@ class Node {
       }
       // The admin can ask for a ticket's work to go to its main line; this node
       // holds the repo and the credentials, so it does the git.
+      loop.phase = 'heartbeat: land';
       if (Array.isArray(res.land) && res.land.length > 0) await this.land(res.land);
+      loop.phase = 'heartbeat: builds';
       if (Array.isArray(res.builds)) for (const b of res.builds) await buildWork(this.config, b);
       if (Array.isArray(res.rebuilds)) for (const r of res.rebuilds) await rebuildPreview(this.config, r);
+      loop.phase = 'heartbeat: maintenance';
       await this.maintain(Array.isArray(res.commands) ? res.commands : []);
     } catch (error) {
       this.lastError = `heartbeat: ${error.message}`;
@@ -1899,7 +1936,7 @@ async function main() {
     if (!(minutes > 0)) return;
     const stalled = Date.now() - turnAt;
     if (stalled <= minutes * 60_000) return;
-    log(`watchdog: the main loop has not turned for ${Math.round(stalled / 60_000)} min — exiting so the supervisor restarts the node`);
+    log(`watchdog: the main loop has not turned for ${Math.round(stalled / 60_000)} min (in ${loop.phase} for ${Math.round((Date.now() - loop.since) / 60_000)} min) — exiting so the supervisor restarts the node`);
     process.exit(1);
   }, 60_000).unref();
   for (;;) {
@@ -1925,13 +1962,13 @@ async function main() {
     }
     if (Date.now() - lastSync > PROJECT_SYNC_MS || node.projectsChanged) {
       node.projectsChanged = false;
-      await syncProjects(config);
+      await step('project sync', 5 * 60_000, () => syncProjects(config));
       // Signing an agent in (or out) is picked up here, without a restart.
-      node.detected = await detectExecutors(config);
+      node.detected = (await step('detect executors', 2 * 60_000, () => detectExecutors(config))) ?? node.detected;
       lastSync = Date.now();
     }
-    await node.heartbeat();
-    await node.fill();
+    await step('heartbeat', 10 * 60_000, () => node.heartbeat());
+    await step('claim', 3 * 60_000, () => node.fill());
     await sleep(HEARTBEAT_MS);
   }
 }
