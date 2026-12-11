@@ -187,9 +187,35 @@ async function detectExecutors(config) {
     const bins = [ex.bin, ...(ex.agentCommand ? [ex.agentCommand] : [])];
     let ok = !ex.agentCommand || agentProfileReady(ex.profile, config.dshHome);
     for (const bin of bins) if (!(await onPath(bin))) ok = false;
+    if (ok && !(await accountSignedIn(ACCOUNT[name], config))) {
+      ok = false;
+      signedOut.add(name);
+    }
     if (ok) found.push(name);
   }
+  if (signedOut.size) log(`not signed in, not offered: ${[...signedOut].join(', ')}`);
+  signedOut.clear();
   return found;
+}
+const signedOut = new Set();
+
+/**
+ * Whether the account an executor spends is signed in on this machine. A
+ * binary on PATH is not enough: a logged-out Claude CLI fails every run with
+ * "Authentication required", so the node must not offer it. Only a clear
+ * "not logged in" counts; an unreadable answer leaves the executor offered.
+ */
+async function accountSignedIn(account, config) {
+  if (account !== 'anthropic') return true;
+  if (process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_CODE_OAUTH_TOKEN) return true;
+  const bin = config.executors.claude?.bin ?? 'claude';
+  const res = await run(bin, ['auth', 'status']).catch(() => null);
+  if (!res) return true;
+  try {
+    return JSON.parse(res.stdout).loggedIn !== false;
+  } catch {
+    return true;
+  }
 }
 
 const onPath = async (bin) => (await run('/bin/sh', ['-c', 'command -v "$0"', bin]).catch(() => ({ code: 1 }))).code === 0;
@@ -1811,6 +1837,8 @@ async function main() {
     if (Date.now() - lastSync > PROJECT_SYNC_MS || node.projectsChanged) {
       node.projectsChanged = false;
       await syncProjects(config);
+      // Signing an agent in (or out) is picked up here, without a restart.
+      node.detected = await detectExecutors(config);
       lastSync = Date.now();
     }
     await node.heartbeat();
