@@ -252,14 +252,23 @@ export function factorySection(ticket = {}) {
 /** Where an agent leaves review screenshots; excluded from git by the node. */
 export const REVIEW_DIR = '.review';
 
+/** The closing report: the text under the last "## Report" heading, else the last <review> block (older runs). */
+export function reportText(text) {
+  const raw = String(text ?? '');
+  const heading = [...raw.matchAll(/^#{1,3}\s*Report\s*$/gim)].pop();
+  if (heading) return raw.slice(heading.index + heading[0].length).trim();
+  const blocks = [...raw.matchAll(/<review>([\s\S]*?)<\/review>/gi)];
+  return blocks.length ? blocks[blocks.length - 1][1].trim() : '';
+}
+
 /** Whether the agent's output has its closing report. */
-export const hasReport = (text) => /<review>[\s\S]*?\S[\s\S]*?<\/review>/i.test(String(text ?? ''));
+export const hasReport = (text) => reportText(text) !== '';
 
 /** What an agent that stopped before its report is told, in the same conversation. */
 export const FINISH_PROMPT = [
   'Your turn ended before the task was finished: there is no report yet, and nobody will come back to this run later.',
   'If you started anything in the background (a build, tests, a server, a simulator), wait for it now and read its result.',
-  'Then finish the task, commit, save the evidence in .review/, and end with the <review></review> report as the rules say.',
+  'Then finish the task, commit, save the evidence in .review/, and end with the "## Report" section as the rules say.',
 ].join(' ');
 
 /**
@@ -271,8 +280,7 @@ export const FINISH_PROMPT = [
  */
 export function reviewSummary(text, max = 4000) {
   const raw = String(text ?? '');
-  const blocks = [...raw.matchAll(/<review>([\s\S]*?)<\/review>/gi)];
-  let note = blocks.length ? blocks[blocks.length - 1][1] : '';
+  let note = reportText(raw);
   if (!note.trim()) {
     // No block: keep what follows the last tool step ("→ …" lines and their
     // continuations), which is the agent's closing message.

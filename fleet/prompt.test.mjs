@@ -89,3 +89,11 @@ test('a run is finished only with a non-empty report block', async () => {
   assert.equal(hasReport('done\n<review>Edit works now.</review>'), true);
   assert.match(FINISH_PROMPT, /wait for it now/);
 });
+
+test('the report is the "## Report" section; an old <review> block still counts', async () => {
+  const { hasReport, reviewSummary } = await import('./prompt.mjs');
+  const text = 'Working…\n→ Bash xcodebuild\nDone.\n\n## Report\nEditing works now.\n\n**How to test**\n1. Open a document';
+  assert.equal(hasReport(text), true);
+  assert.match(reviewSummary(text), /^Editing works now\.\n\n\*\*How to test\*\*/);
+  assert.equal(hasReport('## Report\n'), false);
+});

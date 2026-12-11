@@ -51,7 +51,7 @@ import { connectorProxyEnv } from './connector-proxy.mjs';
 import { capture } from './shot.mjs';
 import { createCredentialGuard } from './varlock.mjs';
 
-const VERSION = '2.13.0';
+const VERSION = '2.13.1';
 /** How many times a run whose agent stopped without its report is asked to finish. */
 const FINISH_NUDGES = 2;
 const HEARTBEAT_MS = 30_000;
@@ -977,7 +977,7 @@ const RULES = `Rules that override anything in the brief:
 - If you make no changes, do not create an empty commit.
 - If the request is unclear, unsafe, or not about this codebase, make no changes and explain why.
 - Nobody is watching this run and there is no later turn: never end your turn while something you started (a build, a test, a server, a simulator) is still running. Wait for it, read its result, and finish. Never say you will check back.
-- End with a report inside <review></review>, in Markdown, for a reviewer who will not read the code (the diff is on the ticket's git graph). In order: what changed, as the user sees it (a short paragraph or bullets); "**How to test**" as numbered steps (where to go, what to do, what should happen); "**Not checked**": anything you could not verify, or "nothing". No file lists, diffs, raw tool output or progress narration.
+- End with your report: a last section that starts with the heading "## Report", in Markdown (no XML tags), for a reviewer who will not read the code (the diff is on the ticket's git graph). In order: what changed, as the user sees it (a short paragraph or bullets); "**How to test**" as numbered steps (where to go, what to do, what should happen); "**Not checked**": anything you could not verify, or "nothing". No file lists, diffs, raw tool output or progress narration.
 - Show, do not tell. Save evidence in .review/ (never committed): a PNG screenshot of each step a reviewer would take, named in order (01-open-list.png, 02-edit-sheet.png, …), plus .review/before.png from before your change and .review/after.png after it; and, when you can record the screen (iOS simulator: xcrun simctl io booted recordVideo .review/flow.mp4; a browser), one short .mp4 of the changed flow, under 10 MB. When there is nothing to see (an API, a job, a library), put a Mermaid diagram (a \`\`\`mermaid block) of the flow you changed, or a small before/after table of real results, in the report instead.`;
 
 const CLIENT_SYSTEM = `You are working unattended on a client request for one of Ali's projects, inside a disposable git worktree.
