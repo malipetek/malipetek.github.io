@@ -121,6 +121,7 @@ interface CapturedCall {
   userPrompt: string;
   systemPrompt: string;
   apiKey: string;
+  headers?: Record<string, string>;
 }
 
 /** A fetch stand-in that answers a "pass" verdict and records the request. */
@@ -134,6 +135,7 @@ function fakeFetch(calls: CapturedCall[], content = '{"verdict":"pass","headline
       url: String(url),
       model: body.model,
       apiKey: (init?.headers?.authorization ?? '').replace(/^Bearer /, ''),
+      headers: init?.headers ?? {},
       systemPrompt: body.messages.find((m) => m.role === 'system')?.content ?? '',
       userPrompt: body.messages.find((m) => m.role === 'user')?.content ?? '',
     });
@@ -447,6 +449,21 @@ test('pickReviewerTargets: OpenCode Go is the cheap cross-family reviewer for a 
   assert.ok(targets[0]?.kind === 'http' && targets[0].base.startsWith('https://opencode.ai/inference/go/v1'));
   assert.equal(targets[0]?.independent, true);
   assert.ok(targets.some((t) => t.model === '@cf/openai/gpt-oss-120b'));
+});
+
+test('reviewRun: the OpenCode Go reviewer is routed with its session header', async () => {
+  const { sql, env } = fixture({ OPENCODE_GO_API_KEY: 'gk' });
+  const { ticketId, runId } = seed(sql);
+  const calls: CapturedCall[] = [];
+  const review = await reviewRun(env, {
+    ticketId,
+    runId,
+    report: report({ model: 'opus', executor: 'dsh-claude' }),
+    fetchImpl: fakeFetch(calls),
+  });
+  assert.equal(calls[0]?.model, 'deepseek-v4.1-flash');
+  assert.ok(calls[0]?.headers?.['x-opencode-session']);
+  assert.equal(review?.independent, true);
 });
 
 test('reviewRun: an unusable answer falls through to the next reviewer instead of failing the review', async () => {
