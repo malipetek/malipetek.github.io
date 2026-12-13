@@ -333,6 +333,14 @@ test('nextActor is a fact about the item and covers every status', () => {
   assert.equal(computeNextActor(ticket({ status: 'in_progress', client_waiting_since: 1_500 })), 'ptech-admin');
 });
 
+test('failed assistant review belongs to staff even with an older publishable preview', () => {
+  const row = ticket({source: 'assistant', latest_run_status: 'failed', client_waiting_since: null});
+  const item = toWorkItemView(row, viewers().owner.viewer)!;
+  assert.equal(item.nextActor, 'ptech-admin');
+  assert.equal(item.latestRunStatus, 'failed');
+  assert.deepEqual(item.decision.actions, []);
+});
+
 test('decision is the caller-relative half: what this viewer can do now', () => {
   const staff = computeDecision(ticket({ status: 'new' }), 'admin');
   assert.deepEqual(staff, { kind: 'approve_work', actions: ['approve', 'decline'] });
@@ -972,6 +980,23 @@ test('/app/work keeps jobs out of every lens but system_jobs', async () => {
   // A project filter is honoured.
   const filtered = await get(env, `/app/work?lens=open&project=${PROJECT}`, auth);
   assert.ok(filtered.body.items.every((item: any) => item.projectId === PROJECT));
+});
+
+test('work list and detail agree after a lost lease and a late report from the previous attempt', async () => {
+  const {sql, env} = fixture();
+  const auth = await bearerFor(sql, OWNER);
+  sql.exec(`UPDATE tickets SET status='review',source='assistant' WHERE id=1;
+    INSERT INTO ticket_runs(id,ticket_id,executor,status,started_at,finished_at,summary)
+    VALUES(2,1,'dsh','failed',2000,2050,'private lease diagnostic');
+    UPDATE ticket_runs SET finished_at=2100 WHERE id=1`);
+  const list = await get(env, '/app/work?lens=open', auth);
+  const detail = await get(env, '/app/work/1', auth);
+  for (const item of [list.body.items.find((row: {id: number}) => row.id === 1), detail.body.item]) {
+    assert.equal(item.latestRunStatus, 'failed');
+    assert.equal(item.nextActor, 'ptech-admin');
+    assert.deepEqual(item.decision.actions, []);
+  }
+  assert.doesNotMatch(JSON.stringify(detail.body), /private lease diagnostic/);
 });
 
 test('/app/work scopes rows per actor and hides a project-less request', async () => {

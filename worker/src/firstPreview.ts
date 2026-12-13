@@ -169,6 +169,14 @@ async function previewUrlFor(env: Env, projectId: string): Promise<string | null
   return siteView(site, sitesDomain)?.previewUrl ?? null;
 }
 
+/** The ticket's newest run failed. Older runs can finish last, so order by id. */
+async function latestRunFailed(env: Env, ticketId: number): Promise<boolean> {
+  const run = await env.DB.prepare(`SELECT status FROM ticket_runs WHERE ticket_id = ? ORDER BY id DESC LIMIT 1`)
+    .bind(ticketId)
+    .first<{ status: string }>();
+  return run?.status === 'failed';
+}
+
 /**
  * Tell the client their first preview is ready (or that it stopped), once.
  *
@@ -193,6 +201,11 @@ export async function completeFirstPreview(env: Env, ticketId: number): Promise<
     }>();
   if (!row || row.first_preview_done_at !== null) return false;
 
+  // A failed run is not a ready preview. In review, Ali requeues it or marks
+  // it done, and the next call tells the client what really happened.
+  const failed = await latestRunFailed(env, ticketId);
+  if (failed && row.status === 'review') return false;
+
   const t = now();
   const claimed = await env.DB.prepare(
     `UPDATE tickets SET first_preview_done_at = ? WHERE id = ? AND first_preview_done_at IS NULL RETURNING id`,
@@ -206,7 +219,8 @@ export async function completeFirstPreview(env: Env, ticketId: number): Promise<
   const previewUrl = row.project_id ? await previewUrlFor(env, row.project_id) : null;
   const connections = portalLinks(env).connections;
 
-  if (!previewUrl) {
+  // Ali marking a failed run done accepts what is on the preview.
+  if (!previewUrl || (failed && row.status !== 'done')) {
     // Nothing to look at: the thread says so, Ali has the run's own report.
     await env.DB.prepare(
       `INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, 'system', ?, 0, ?)`,
@@ -242,6 +256,8 @@ export async function sweepFirstPreviews(env: Env): Promise<number> {
   const { results } = await env.DB.prepare(
     `SELECT t.id, t.status FROM tickets t
       WHERE t.first_preview = 1 AND t.first_preview_done_at IS NULL AND t.status IN ('review', 'done', 'declined')
+        AND NOT (t.status = 'review' AND COALESCE(
+          (SELECT r.status FROM ticket_runs r WHERE r.ticket_id = t.id ORDER BY r.id DESC LIMIT 1), '') = 'failed')
       LIMIT 20`,
   ).all<{ id: number; status: string }>();
   let done = 0;

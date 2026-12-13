@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
 import { portal } from '../src/portal.ts';
 import { setupFor } from '../src/setup.ts';
+import { reapExpired } from '../src/queue.ts';
 import { sha256 } from '../src/shared.ts';
 
 const TARGET = { provider: 'cloudflare', kind: 'pages', name: 'petekkoleji', productionBranch: 'main', builds: 'provider' };
@@ -97,8 +98,48 @@ async function fixture() {
       env,
       { waitUntil() {}, passThroughOnException() {} } as any,
     );
-  return { sql, request };
+  return { sql, request, env };
 }
+
+test('exhausted lease shows a failed review without exposing the machine or private note', async () => {
+  const { sql, request, env } = await fixture();
+  sql.exec(`INSERT INTO tickets(id,user_id,project_id,title,status,kind,created_at,updated_at)
+    VALUES (78,'client','a','Fix layout','in_progress','client',1,1);
+    INSERT INTO ticket_runs(ticket_id,executor,model,status,started_at,node_id,attempt,lease_expires_at)
+    VALUES (78,'agent','test','running',1,'private-machine',99,2)`);
+  assert.equal(await reapExpired(env), 1);
+  const res = await request('GET', '/portal/tickets/78');
+  assert.equal(res.status, 200);
+  const body = await res.json() as {ticket: Record<string, unknown>};
+  assert.equal(body.ticket.status, 'review');
+  assert.equal(body.ticket.latest_run_status, 'failed');
+  assert.doesNotMatch(JSON.stringify(body), /private-machine|lease expired|stopped reporting/);
+});
+
+test('ticket list and detail expose only the latest attempt outcome, not private run evidence', async () => {
+  const { sql, request } = await fixture();
+  sql.exec(`INSERT INTO tickets(id,user_id,project_id,title,status,kind,created_at,updated_at)
+    VALUES (77,'client','a','Fix layout','review','client',1,1)`);
+  async function check(expected: string | null) {
+    for (const path of ['/portal/tickets', '/portal/tickets/77']) {
+      const res = await request('GET', path);
+      assert.equal(res.status, 200);
+      const body = await res.json() as {ticket?: Record<string, unknown>; tickets?: Record<string, unknown>[]};
+      assert.equal((body.ticket ?? body.tickets?.[0])?.latest_run_status, expected);
+      assert.doesNotMatch(JSON.stringify(body), /private diagnostic/);
+    }
+  }
+  await check(null);
+  const add = sql.prepare(`INSERT INTO ticket_runs(ticket_id,executor,model,status,started_at,finished_at,summary)
+    VALUES (77,'agent','test',?,1,?,'private diagnostic')`);
+  add.run('ok', 90);
+  add.run('failed', 10);
+  await check('failed');
+  add.run('running', null);
+  await check('running');
+  sql.exec("UPDATE ticket_runs SET status='ok',finished_at=20 WHERE status='running'");
+  await check('ok');
+});
 
 test('GET /portal/me exposes a client-safe deployTarget, null without one', async () => {
   const { request } = await fixture();

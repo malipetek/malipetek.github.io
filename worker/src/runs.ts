@@ -569,6 +569,9 @@ async function newestRunId(env: Env, ticketId: number): Promise<number> {
   return row?.id ?? 0;
 }
 
+/** Ticket list and detail queries alias tickets as t. Older runs can finish last. */
+export const LATEST_RUN_STATUS_SQL = `(SELECT r.status FROM ticket_runs r WHERE r.ticket_id = t.id ORDER BY r.id DESC LIMIT 1) AS latest_run_status`;
+
 /** Every run recorded for one ticket, oldest first. */
 export async function ticketRuns(env: Env, ticketId: number) {
   const { results } = await env.DB.prepare(
