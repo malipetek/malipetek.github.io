@@ -48,7 +48,7 @@ import { landWork, mainBranch, pushTarget, shareWork } from './share.mjs';
 import { health } from './health.mjs';
 import { FINISH_PROMPT, REVIEW_DIR, buildFollowUp, hasReport, buildPrompt, connectorProxySection, credentialSection, deploySection, factorySection, reviewSummary } from './prompt.mjs';
 import { connectorProxyEnv } from './connector-proxy.mjs';
-import { capture } from './shot.mjs';
+import { capture, simulatorShot } from './shot.mjs';
 import { createCredentialGuard } from './varlock.mjs';
 
 const VERSION = '2.13.2';
@@ -978,7 +978,7 @@ const RULES = `Rules that override anything in the brief:
 - If the request is unclear, unsafe, or not about this codebase, make no changes and explain why.
 - Nobody is watching this run and there is no later turn: never end your turn while something you started (a build, a test, a server, a simulator) is still running. Wait for it, read its result, and finish. Never say you will check back.
 - End with your report: a last section that starts with the heading "## Report", in Markdown (no XML tags), for a reviewer who will not read the code (the diff is on the ticket's git graph). In order: what changed, as the user sees it (a short paragraph or bullets); "**How to test**" as numbered steps (where to go, what to do, what should happen); "**Not checked**": anything you could not verify, or "nothing". No file lists, diffs, raw tool output or progress narration.
-- Show, do not tell. Save evidence in .review/ (never committed): a PNG screenshot of each step a reviewer would take, named in order (01-open-list.png, 02-edit-sheet.png, …), plus .review/before.png from before your change and .review/after.png after it; and, when you can record the screen (iOS simulator: xcrun simctl io booted recordVideo .review/flow.mp4; a browser), one short .mp4 of the changed flow, under 10 MB. When there is nothing to see (an API, a job, a library), put a Mermaid diagram (a \`\`\`mermaid block) of the flow you changed, or a small before/after table of real results, in the report instead.`;
+- Show, do not tell. Save evidence in .review/ (never committed): a PNG screenshot of each step a reviewer would take, named in order (01-open-list.png, 02-edit-sheet.png, …), plus .review/before.png from before your change and .review/after.png after it; and, when you can record the screen (iOS simulator: xcrun simctl io booted recordVideo .review/flow.mp4; a browser), one short .mp4 of the changed flow, under 10 MB. On iOS, install and launch the build you changed on the booted simulator first, then take each step's picture with xcrun simctl io booted screenshot .review/01-open-list.png; a run on an app with no .review pictures is incomplete. When there is nothing to see (an API, a job, a library), put a Mermaid diagram (a \`\`\`mermaid block) of the flow you changed, or a small before/after table of real results, in the report instead.`;
 
 const CLIENT_SYSTEM = `You are working unattended on a client request for one of Ali's projects, inside a disposable git worktree.
 
@@ -1099,6 +1099,12 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
   // Only hosted sites have one; a missing Chrome just means no picture.
   let beforeShot = claim.site?.previewUrl ? await capture(claim.site.previewUrl) : null;
   if (beforeShot) steps.push('node', 'Preview photographed (before)');
+  // An app has no preview URL: the simulator already on this machine is the
+  // "before" picture, when one is booted.
+  if (!beforeShot && !claim.site) {
+    beforeShot = await simulatorShot();
+    if (beforeShot) steps.push('node', 'Simulator photographed (before)');
+  }
 
   // A usage limit is not the task failing: hand the same worktree to the next
   // executor this node runs, skipping any that spends the exhausted account.
@@ -1331,6 +1337,12 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
         afterShot = await capture(built.previewUrl);
         if (afterShot) steps.push('node', 'Preview photographed (after)');
       }
+    }
+    // An app run: photograph the simulator the agent used, so the ticket and
+    // the finish mail show the screen even when the agent saved no evidence.
+    if (!afterShot && !claim.site && !leakBlocked && signal.reason !== SHUTDOWN) {
+      afterShot = await simulatorShot();
+      if (afterShot) steps.push('node', 'Simulator photographed (after)');
     }
     const cost = typeof result.costUsd === 'number' ? ` · $${result.costUsd.toFixed(2)}` : '';
     const turns = result.turns ? ` · ${result.turns} turns` : '';

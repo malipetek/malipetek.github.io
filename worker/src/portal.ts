@@ -157,7 +157,7 @@ import { runIntake } from './intake.ts';
 import { detectProviderBuild, listDomains, listPages, listWorkerBuilds, listWorkers, normalizeRepo, parseDeployTarget, pickConnection, readDeployTarget, type ConnectionSummary } from './hosting.ts';
 import { isAudioType, transcribe } from './transcribe.ts';
 import { mergeTickets } from './merge.ts';
-import { checkUploads, fileCount, fileResponse, FILE_LIMITS, sizeText, storeFiles, verifyFileView, withFiles, type FileMeta, type Upload } from './files.ts';
+import { checkUploads, fileCount, fileResponse, fileViewUrl, FILE_LIMITS, sizeText, storeFiles, verifyFileView, withFiles, type FileMeta, type Upload } from './files.ts';
 import {
   LOOP_BREAKER_LIMIT,
   buildDefaultWorkPacket,
@@ -615,16 +615,76 @@ export async function notifyRunFinished(
     }
   }
   if (!(await getSettings(env)).notifyRunFinished) return;
+  const proof = await runProof(env, id, done.runId);
+  const reviewText = review
+    ? `${reviewLine(review)}${review.points.length ? `\n${review.points.map((p) => `- ${p}`).join('\n')}` : ''}\n\n`
+    : '';
+  const proofText = proof.length ? `Proof (${proof.length}): ${proof.map((p) => p.url).join('\n')}\n\n` : '';
   await mailAli(env, {
     subject: `[#${id}] ${report.executor}${nodeId ? ` on ${nodeId}` : ''} ${done.late ? 'stopped' : report.ok ? 'finished' : 'failed'}: ${done.title}`,
     text:
-      `${review ? `${reviewLine(review)}\n\n` : ''}` +
+      `${reviewText}` +
       `${report.summary}\n\n${report.diffStat ? `${report.diffStat}\n\n` : ''}` +
+      `${proofText}` +
       `${sharedLine(report, nodeId) ? `${sharedLine(report, nodeId)}\n` : ''}` +
       `${report.branch ? `Branch: ${report.branch} (local only, nothing pushed)\n` : ''}` +
       `Cost: $${report.costUsd.toFixed(4)}${report.model ? ` · ${report.model}` : ''}\n` +
       `Review: ${siteUrl(env)}/portal/admin#ticket=${id}`,
+    ...(proof.some((p) => p.type.startsWith('image/'))
+      ? { html: finishMailHtml(review, report.summary, proof, `${siteUrl(env)}/portal/admin#ticket=${id}`) }
+      : {}),
   });
+}
+
+/** The run's own evidence (step screenshots and recordings), from its runner message. */
+async function runProof(env: Env, ticketId: number, runId: number): Promise<{ name: string; type: string; url: string }[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT f.id, f.name, f.type FROM ticket_files f
+       JOIN ticket_messages m ON m.id = f.message_id
+      WHERE m.ticket_id = ? AND m.author = 'runner' AND m.body LIKE ?
+      ORDER BY f.id LIMIT 6`,
+  )
+    .bind(ticketId, `Evidence from run ${runId}:%`)
+    .all<{ id: string; name: string; type: string }>();
+  return Promise.all(
+    (results ?? []).map(async (row) => ({
+      name: row.name,
+      type: row.type,
+      url: await fileViewUrl(env, siteUrl(env), ticketId, row.id),
+    })),
+  );
+}
+
+const escapeHtml = (text: string) =>
+  text.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch] ?? ch);
+
+/** The finish mail as a page: the review first, then the proof pictures. */
+function finishMailHtml(
+  review: Awaited<ReturnType<typeof reviewRun>> | null,
+  summary: string,
+  proof: { name: string; type: string; url: string }[],
+  link: string,
+): string {
+  const points = review?.points.length
+    ? `<ul>${review.points.map((p) => `<li>${escapeHtml(p)}</li>`).join('')}</ul>`
+    : '';
+  const images = proof
+    .filter((p) => p.type.startsWith('image/'))
+    .map((p) => `<figure><img src="${escapeHtml(p.url)}" alt="${escapeHtml(p.name)}" style="max-width:100%;border-radius:6px"><figcaption>${escapeHtml(p.name)}</figcaption></figure>`)
+    .join('');
+  const clips = proof
+    .filter((p) => !p.type.startsWith('image/'))
+    .map((p) => `<li><a href="${escapeHtml(p.url)}">${escapeHtml(p.name)}</a></li>`)
+    .join('');
+  return [
+    '<div style="font:15px/1.5 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;max-width:720px">',
+    review ? `<p><strong>${escapeHtml(reviewLine(review) ?? '')}</strong></p>${points}` : '',
+    `<div style="white-space:pre-wrap">${escapeHtml(summary.slice(0, 4000))}</div>`,
+    images ? `<h3>Proof</h3>${images}` : '',
+    clips ? `<h3>Recordings</h3><ul>${clips}</ul>` : '',
+    `<p><a href="${escapeHtml(link)}">Open the ticket</a></p>`,
+    '</div>',
+  ].join('');
 }
 
 /*

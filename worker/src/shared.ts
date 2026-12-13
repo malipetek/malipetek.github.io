@@ -171,6 +171,12 @@ export interface Env {
   REVIEW_MODEL?: string;
   /** Var. Optional cross-family model id when routing independent review via OPENROUTER_API_KEY. */
   REVIEW_CROSS_MODEL?: string;
+  /** Secret. OpenCode Go key: the cheap, flat-plan reviewer the fleet already runs on. */
+  OPENCODE_GO_API_KEY?: string;
+  /** Var, optional. OpenAI-compatible base for OpenCode Go review (default https://opencode.ai/inference/go/v1). */
+  OPENCODE_GO_REVIEW_BASE?: string;
+  /** Var, optional. OpenCode Go review model (default deepseek-v4.1-flash; glm-5.3-flash also works). */
+  OPENCODE_GO_REVIEW_MODEL?: string;
   /** Workers AI model for the pre-review, overriding the cross-family default. */
   REVIEW_WORKERS_AI_MODEL?: string;
   /** AI Gateway id the Workers AI calls go through, when one is set up. */
