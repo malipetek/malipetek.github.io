@@ -387,7 +387,8 @@ async function askReviewer(
     body: JSON.stringify({
       model: target.model,
       temperature: 0,
-      max_tokens: 500,
+      // Reasoning models spend tokens before the answer; 500 cut the JSON mid-object.
+      max_tokens: 1600,
       response_format: { type: 'json_object' },
       messages,
     }),
