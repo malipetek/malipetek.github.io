@@ -269,7 +269,7 @@ export function formatDiffForReview(diff: string, maxChars = 12_000): string {
 
 /** A reviewer: an OpenAI-compatible endpoint, or a model on the Worker's own Workers AI binding. */
 export type ReviewerTarget =
-  | { kind: 'http'; base: string; apiKey: string; model: string; independent: boolean }
+  | { kind: 'http'; base: string; apiKey: string; model: string; independent: boolean; session?: boolean }
   | { kind: 'workers-ai'; model: string; independent: boolean };
 
 /**
@@ -295,6 +295,8 @@ export function pickReviewerTargets(env: Env, executorOrModel: string | null | u
       base: (env.OPENCODE_GO_REVIEW_BASE || 'https://opencode.ai/inference/go/v1').replace(/\/+$/, ''),
       apiKey: env.OPENCODE_GO_API_KEY,
       model: env.OPENCODE_GO_REVIEW_MODEL || 'deepseek-v4.1-flash',
+      // The Go endpoint routes on this header; without it the request is a 400.
+      session: true,
       independent: false,
     });
   }
@@ -377,7 +379,11 @@ async function askReviewer(
   }
   const res = await doFetch(`${target.base}/chat/completions`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${target.apiKey}` },
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${target.apiKey}`,
+      ...(target.session ? { 'x-opencode-session': crypto.randomUUID() } : {}),
+    },
     body: JSON.stringify({
       model: target.model,
       temperature: 0,
