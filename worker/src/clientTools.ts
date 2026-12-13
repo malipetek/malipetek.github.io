@@ -10,6 +10,7 @@
  */
 import { ATTENTION_KEYS, reviewEstimate } from '../../src/lib/pricing.js';
 import { BOARD_UI_URI } from './boardUi.ts';
+import { parseSystemEvent } from './eventCodes.ts';
 import { portal } from './portal.ts';
 import { factoryApi } from './factoryApi.ts';
 import type { Env } from './shared.ts';
@@ -39,6 +40,33 @@ const ATTENTION = {
   description: 'How much developer time: auto (Autopilot, cheapest), checked (the default: a developer reads every change), hands_on (Hands-on, by the clock).',
 };
 const REQUEST_ID = { type: 'integer', description: 'The request number, from portal_requests.' };
+
+/*
+ * A run that failed leaves its ticket in `review` until a developer moves it.
+ * The client portal already reads that as recovery — in progress, no review
+ * decision, no preview link, and no stale "in review"/preview-ready system
+ * lines — and these tools show the same picture instead of a ready-to-review
+ * one. Mirrors `failedReview`/`clientTicket` in the portal's review.js.
+ */
+function failedReview(ticket: unknown): boolean {
+  const row = ticket as Record<string, unknown> | null;
+  return row?.status === 'review' && row?.latest_run_status === 'failed';
+}
+
+function clientTicket(ticket: Record<string, unknown>) {
+  return failedReview(ticket) ? { ...ticket, status: 'in_progress', recovering: true, proposed: false } : ticket;
+}
+
+/** One thread line under recovery: replies stay, run notes and stale review/preview events go. */
+function recoveryMessage(message: unknown): boolean {
+  const row = message as Record<string, unknown>;
+  if (row.author === 'runner') return false;
+  if (row.author !== 'system') return true;
+  const event = parseSystemEvent(typeof row.body === 'string' ? row.body : '');
+  if (event.code === 'preview_ready' || event.code === 'first_preview_ready') return false;
+  if (event.code === 'status_changed' && (event.params.status === 'review' || event.params.to === 'review')) return false;
+  return true;
+}
 
 export const CLIENT_TOOLS: ClientTool[] = [
   {
@@ -160,8 +188,9 @@ export const CLIENT_TOOLS: ClientTool[] = [
               unread: { type: 'boolean' },
               price_cents: { type: ['integer', 'null'] },
               budget_cents: { type: ['integer', 'null'] },
+              recovering: { type: 'boolean', description: 'True when the latest run failed and a developer is recovering the request; it reads as in progress, not ready for review.' },
             },
-            required: ['id', 'title', 'status', 'project', 'project_id', 'site', 'updated_at', 'unread', 'price_cents', 'budget_cents'],
+            required: ['id', 'title', 'status', 'project', 'project_id', 'site', 'updated_at', 'unread', 'price_cents', 'budget_cents', 'recovering'],
             additionalProperties: false,
           },
         },
@@ -861,8 +890,11 @@ export async function callClientTool(env: Env, ctx: Ctx, token: string | null, n
         ...(typeof user.email === 'string' && user.email ? { email: user.email } : {}),
       };
     }
-    case 'portal_requests':
-      return portalCall(env, ctx, token, 'GET', '/portal/tickets');
+    case 'portal_requests': {
+      const list = await portalCall(env, ctx, token, 'GET', '/portal/tickets');
+      if (!Array.isArray(list?.tickets)) return list;
+      return { ...list, tickets: list.tickets.map(clientTicket) };
+    }
     case 'portal_pending':
       return portalCall(env, ctx, token, 'GET', '/portal/pending');
     case 'portal_check_access': {
@@ -923,18 +955,22 @@ export async function callClientTool(env: Env, ctx: Ctx, token: string | null, n
           };
         }),
         sites,
-        requests: tickets.map((ticket) => ({
-          id: ticket.id,
-          title: text(ticket.title),
-          status: text(ticket.status),
-          project: text(ticket.project_name),
-          project_id: text(ticket.project_id),
-          site: siteNames.get(text(ticket.site_id)) ?? null,
-          updated_at: when(ticket.updated_at),
-          unread: !!ticket.unread,
-          price_cents: cents(ticket.price_cents),
-          budget_cents: cents(ticket.budget_cents),
-        })),
+        requests: tickets.map((ticket) => {
+          const recovering = failedReview(ticket);
+          return {
+            id: ticket.id,
+            title: text(ticket.title),
+            status: recovering ? 'in_progress' : text(ticket.status),
+            project: text(ticket.project_name),
+            project_id: text(ticket.project_id),
+            site: siteNames.get(text(ticket.site_id)) ?? null,
+            updated_at: when(ticket.updated_at),
+            unread: !!ticket.unread,
+            price_cents: cents(ticket.price_cents),
+            budget_cents: cents(ticket.budget_cents),
+            recovering,
+          };
+        }),
         updated_at: new Date().toISOString(),
         focus: Number.isInteger(args.request_id) && tickets.some((ticket) => ticket.id === args.request_id) ? (args.request_id as number) : null,
         locale: text((me?.user as Record<string, unknown> | undefined)?.locale),
@@ -945,8 +981,16 @@ export async function callClientTool(env: Env, ctx: Ctx, token: string | null, n
         },
       };
     }
-    case 'portal_request':
-      return portalCall(env, ctx, token, 'GET', `/portal/tickets/${Number.isInteger(id) ? id : 0}`);
+    case 'portal_request': {
+      const out = await portalCall(env, ctx, token, 'GET', `/portal/tickets/${Number.isInteger(id) ? id : 0}`);
+      const ticket = out?.ticket as Record<string, unknown> | undefined;
+      if (!out || !ticket || !failedReview(ticket)) return out;
+      return {
+        ...out,
+        ticket: clientTicket(ticket),
+        messages: Array.isArray(out.messages) ? (out.messages as unknown[]).filter(recoveryMessage) : out.messages,
+      };
+    }
     case 'portal_file_request': {
       const out = await portalCall(env, ctx, token, 'POST', '/portal/tickets', {
         title: args.title,

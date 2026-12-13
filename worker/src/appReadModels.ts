@@ -38,7 +38,7 @@ import { isReporterOnly } from './frontline.ts';
 import { getSettings, type Settings } from './queue.ts';
 import { AGENT_TOKEN_PREFIX, agentUser, sessionUser, siteUrl } from './portal.ts';
 import { latestReview } from './review.ts';
-import { ticketRuns } from './runs.ts';
+import { LATEST_RUN_STATUS_SQL, ticketRuns } from './runs.ts';
 import { latestShotsByProject, screenshotsFor } from './screenshots.ts';
 import { PLACEHOLDER_DEPLOY, siteView, type SiteRow, type SiteView } from './sites.ts';
 import { INTEGRATION_CATALOG, integrationStatus, integrationsFor, parseSolutions } from './solutions.ts';
@@ -110,6 +110,7 @@ export type LinkRole = 'approver' | 'reporter';
 
 /** A ticket row as `SELECT t.*` returns it, plus the joins the routes add. */
 export interface TicketRow {
+  latest_run_status?: 'running' | 'failed' | 'ok' | null;
   id: number;
   user_id: string;
   project_id: string | null;
@@ -275,7 +276,7 @@ export function computeNextActor(row: TicketRow, kind: WorkItemKind = classifyWo
   if (row.status !== 'done' && row.client_waiting_since) return 'ptech-admin';
   if (row.status === 'new') return kind === 'proposal' ? 'owner' : 'ptech-admin';
   if (row.status === 'approved' || row.status === 'in_progress') return 'fleet';
-  if (row.status === 'review') return row.source === 'assistant' ? 'client' : 'ptech-admin';
+  if (row.status === 'review') return row.source === 'assistant' && row.latest_run_status !== 'failed' ? 'client' : 'ptech-admin';
   if (row.status === 'done') {
     return kind === 'request' && !row.published_at && hasPublishablePreview(row) ? 'client' : 'none';
   }
@@ -295,6 +296,7 @@ export function computeDecision(
 ): { kind: DecisionKind; actions: DecisionAction[] } {
   if (role === 'stranger' || role === 'project_mate') return NO_DECISION;
   if (kind === 'job') return NO_DECISION;
+  if (row.status === 'review' && row.latest_run_status === 'failed') return NO_DECISION;
   const staff = canSeeInternals(role);
   const canDecideProject = staff || role === 'owner' || role === 'approver';
 
@@ -323,6 +325,7 @@ export function computeDecision(
 /* ——————————————————————— work item projection (pure) ——————————————————————— */
 
 export interface WorkItemView {
+  latestRunStatus: NonNullable<TicketRow['latest_run_status']> | null;
   id: number;
   kind: WorkItemKind;
   title: string;
@@ -374,6 +377,7 @@ export function toWorkItemView(row: TicketRow, viewer: WorkItemViewer): WorkItem
     title: row.title,
     titleEn: row.title_en ?? null,
     status: row.status,
+    latestRunStatus: row.latest_run_status ?? null,
     projectId: row.project_id ?? null,
     projectName: row.project_name ?? null,
     projectSlug: row.project_slug ?? null,
@@ -1228,7 +1232,7 @@ appReadModels.get('/app/work', async (c) => {
   const limit = intParam(c.req.query('limit'), DEFAULT_LIMIT, 1, MAX_LIMIT);
   const scope = workScope(caller);
   const { results } = await env.DB.prepare(
-    `SELECT t.*, p.name AS project_name, p.slug AS project_slug, p.owner_user_id AS project_owner_id,
+    `SELECT t.*, ${LATEST_RUN_STATUS_SQL}, p.name AS project_name, p.slug AS project_slug, p.owner_user_id AS project_owner_id,
             u.email AS client_email
        FROM tickets t
        LEFT JOIN projects p ON p.id = t.project_id
@@ -1269,7 +1273,7 @@ appReadModels.get('/app/work/:id', async (c) => {
   if (!Number.isInteger(id) || id <= 0) return reply(c, { error: 'not_found' }, 404);
 
   const row = await env.DB.prepare(
-    `SELECT t.*, p.name AS project_name, p.slug AS project_slug, p.owner_user_id AS project_owner_id,
+    `SELECT t.*, ${LATEST_RUN_STATUS_SQL}, p.name AS project_name, p.slug AS project_slug, p.owner_user_id AS project_owner_id,
             u.email AS client_email
        FROM tickets t
        LEFT JOIN projects p ON p.id = t.project_id

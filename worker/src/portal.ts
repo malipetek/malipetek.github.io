@@ -54,7 +54,7 @@ import {
   type OnboardingViewer,
 } from './onboarding.ts';
 import { ATTENTION_KEYS, billOf, DEFAULT_ATTENTION, money, priceLine, priceOf } from '../../src/lib/pricing.js';
-import { claimTicketById, finishRun, normalizeReport, sessionKey, sharedLine, ticketRuns } from './runs.ts';
+import { claimTicketById, finishRun, LATEST_RUN_STATUS_SQL, normalizeReport, sessionKey, sharedLine, ticketRuns } from './runs.ts';
 import { finishContentCycle } from './content.ts';
 import { finishGuideCycle, finishSeoCycle } from './seo.ts';
 import { bridgeMessage, bridgeTitle, forAli, forClientMail, threadFor, translateText, type Bridged } from './translate.ts';
@@ -943,7 +943,8 @@ const TICKET_COLUMNS = `t.id, t.title, t.status, t.created_at, t.updated_at, t.c
   t.attention, t.human_seconds, t.ai_micro_usd, t.budget_cents, t.price_cents,
   t.kind, t.source, t.priority, t.requires, t.executor, t.worked_by, t.title_en,
   t.first_preview, t.first_preview_done_at, t.assistant_app, t.work_packet,
-  t.proposed, t.proposal_source, t.reporter_name`;
+  t.proposed, t.proposal_source, t.reporter_name,
+  ${LATEST_RUN_STATUS_SQL}`;
 
 /**
  * What a client may see of a ticket: their own requests, plus the client
