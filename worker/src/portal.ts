@@ -4243,6 +4243,71 @@ portal.post('/admin/tickets/:id/merge', async (c) => {
   return reply(c, result);
 });
 
+/**
+ * Ask for a fresh pre-review of a finished run, without running the work
+ * again: a run recorded before a reviewer was configured (or with a model that
+ * gave no usable verdict) gets another read from the stored report.
+ */
+portal.post('/admin/tickets/:id/review', async (c) => {
+  const ticket = await loadTicket(c, true);
+  if (!ticket) return reply(c, { error: 'not_found' }, 404);
+  const body = await readJson<{ runId?: unknown }>(c);
+  const wanted = Number(body?.runId);
+  const pickRun = Number.isInteger(wanted) && wanted > 0;
+  const run = await c.env.DB.prepare(
+    `SELECT id, executor, model, status, branch, diff_stat, diff, summary, cost_usd,
+            verify_ok, verify_command, verify_output
+       FROM ticket_runs
+      WHERE ticket_id = ? AND status <> 'running' ${pickRun ? 'AND id = ?' : ''}
+      ORDER BY id DESC LIMIT 1`,
+  )
+    .bind(ticket.id as number, ...(pickRun ? [wanted] : []))
+    .first<{
+      id: number;
+      executor: string;
+      model: string | null;
+      status: string;
+      branch: string | null;
+      diff_stat: string | null;
+      diff: string | null;
+      summary: string | null;
+      cost_usd: number | null;
+      verify_ok: number | null;
+      verify_command: string | null;
+      verify_output: string | null;
+    }>();
+  if (!run) return reply(c, { error: 'no_finished_run' }, 409);
+  const review = await reviewRun(c.env, {
+    ticketId: ticket.id as number,
+    runId: run.id,
+    report: {
+      ok: run.status === 'ok',
+      summary: run.summary ?? '',
+      branch: run.branch ?? '',
+      commit: '',
+      sharedTo: null,
+      sharedRef: '',
+      diffStat: run.diff_stat ?? '',
+      diff: run.diff ?? '',
+      costUsd: Number(run.cost_usd ?? 0),
+      executor: run.executor,
+      model: run.model,
+      sessionId: '',
+      sessionDir: '',
+      sessionLog: false,
+      verify: run.verify_command
+        ? {
+            command: run.verify_command,
+            ok: run.verify_ok === null ? null : Boolean(run.verify_ok),
+            output: run.verify_output ?? '',
+          }
+        : null,
+    },
+  });
+  if (!review) return reply(c, { error: 'review_unavailable' }, 503);
+  return reply(c, { review });
+});
+
 portal.post('/admin/tickets/:id/messages', async (c) => {
   const env = c.env;
   const ticket = await loadTicket(c, true);
