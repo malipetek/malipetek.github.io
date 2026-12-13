@@ -29,3 +29,32 @@ export async function capture(url, { width = 1200, height = 800 } = {}) {
     await browser?.close().catch(() => {});
   }
 }
+
+/**
+ * A booted iOS simulator's screen, best effort. App runs have no preview URL,
+ * so this is the node's own "after" picture when the agent saved none.
+ */
+export async function simulatorShot({ timeoutMs = 12_000 } = {}) {
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const { readFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const run = promisify(execFile);
+  try {
+    const listed = await run('xcrun', ['simctl', 'list', 'devices', 'booted', '-j'], { timeout: timeoutMs });
+    const devices = Object.values(JSON.parse(listed.stdout || '{}').devices ?? {}).flat();
+    if (!devices.some((device) => device.state === 'Booted')) return null;
+    const file = join(tmpdir(), `ptech-simulator-${Date.now()}.png`);
+    try {
+      await run('xcrun', ['simctl', 'io', 'booted', 'screenshot', file], { timeout: timeoutMs });
+      const png = readFileSync(file);
+      if (!png.length || png.length > MAX_BYTES) return null;
+      return { png: png.toString('base64'), url: '' };
+    } finally {
+      rmSync(file, { force: true });
+    }
+  } catch {
+    return null;
+  }
+}

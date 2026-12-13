@@ -71,6 +71,7 @@ interface ReviewRow {
   build_ok: number | null;
   build_output: string | null;
   model: string | null;
+  evidence?: string | null;
   created_at: number;
 }
 
@@ -96,6 +97,10 @@ export function reviewPrompt(): string {
     'Be strict about: the request not being addressed, a failed build, unrelated or destructive changes,',
     'secrets in the diff, and claims with no evidence. Be forgiving about wording and style.',
     '',
+    'Write for someone who will not open the code: name the screens and behaviour they would notice,',
+    'not file names or function names. The headline says what changed, in plain English, or the one',
+    'thing to check. Points are short, concrete checks ("Try opening a document and saving it").',
+    '',
     'Reply with JSON only:',
     '{"verdict":"pass|attention|fail","headline":"one short sentence Ali can act on","points":["up to 4 short checks"]}',
     'The headline must say what was done, or the one thing to check. Write plainly, in English.',
@@ -104,17 +109,26 @@ export function reviewPrompt(): string {
 
 const clip = (text: unknown, max: number) => (typeof text === 'string' ? text.replace(/\s+/g, ' ').trim().slice(0, max) : '');
 
-/** Parse the model's JSON, tolerating a code fence. Null when it is not usable. */
+/** Parse the model's JSON, tolerating a code fence or prose around it. Null when it is not usable. */
 export function parseReview(content: string): Pick<Review, 'verdict' | 'headline' | 'points'> | null {
+  const cleaned = content.trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
   let data: unknown;
   try {
-    data = JSON.parse(content.trim().replace(/^```(?:json)?\s*|\s*```$/g, ''));
+    data = JSON.parse(cleaned);
   } catch {
-    return null;
+    // Cheap models sometimes wrap the JSON in a sentence; take the object itself.
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start < 0 || end <= start) return null;
+    try {
+      data = JSON.parse(cleaned.slice(start, end + 1));
+    } catch {
+      return null;
+    }
   }
   if (!data || typeof data !== 'object') return null;
   const raw = data as { verdict?: unknown; headline?: unknown; points?: unknown };
-  const verdict = raw.verdict;
+  const verdict = typeof raw.verdict === 'string' ? raw.verdict.trim().toLowerCase() : raw.verdict;
   if (verdict !== 'pass' && verdict !== 'attention' && verdict !== 'fail') return null;
   const headline = clip(raw.headline, MAX_HEADLINE);
   if (!headline) return null;
@@ -122,6 +136,68 @@ export function parseReview(content: string): Pick<Review, 'verdict' | 'headline
     ? raw.points.map((p) => clip(p, MAX_POINT)).filter(Boolean).slice(0, MAX_POINTS)
     : [];
   return { verdict, headline, points };
+}
+
+/** A heading's body from the run's Markdown report ("**How to test**" … next heading). */
+function reportSection(text: string, heading: string): string {
+  const lines = text.split('\n');
+  const start = lines.findIndex((line) => new RegExp(`^\\s*(?:\\*\\*|#+\\s*)?${heading}\\s*:?\\s*(?:\\*\\*)?\\s*$`, 'i').test(line));
+  if (start < 0) return '';
+  const body: string[] = [];
+  for (let i = start + 1; i < lines.length; i += 1) {
+    if (/^\s*(?:\*\*|#{1,3}\s)/.test(lines[i]) && lines[i].trim()) break;
+    body.push(lines[i]);
+  }
+  return body.join('\n').trim();
+}
+
+/** The first sentence a person can read: markdown stripped, no file lists. */
+function plainFirstSentence(text: string): string {
+  const clean = text
+    .replace(/^#{1,6}\s*/gm, '')
+    .replace(/[*_`>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const sentence = clean.split(/(?<=[.!?])\s/)[0] ?? clean;
+  return clip(sentence, MAX_HEADLINE);
+}
+
+/**
+ * A review with no model behind it, built from the run's own report so the
+ * ticket still says what happened instead of "review unavailable". It is a
+ * starting point for the human read, never a pass.
+ */
+export function fallbackReview(report: RunReport, reason: string): Pick<Review, 'verdict' | 'headline' | 'points'> {
+  const headline = plainFirstSentence(report.summary) || 'The run finished; read its report and diff before approving.';
+  const points: string[] = [];
+  if (report.verify) {
+    points.push(
+      report.verify.ok === true
+        ? `Build passed (${report.verify.command}).`
+        : report.verify.ok === false
+          ? `Build FAILED (${report.verify.command}).`
+          : `Build was not run (${report.verify.command}).`,
+    );
+  } else {
+    points.push('No build gate is configured for this project.');
+  }
+  const changed = report.diffStat.trim().split('\n').filter(Boolean).at(-1);
+  if (changed) points.push(`Changed: ${changed}`);
+  const steps = reportSection(report.summary, 'How to test')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => /^\d+[.)]\s+/.test(line))
+    .slice(0, 2)
+    .map((line) => `Try: ${line.replace(/^\d+[.)]\s+/, '')}`);
+  points.push(...steps);
+  const notChecked = reportSection(report.summary, 'Not checked');
+  if (notChecked) points.push(`Not checked: ${notChecked.split('\n')[0].replace(/^[-*]\s*/, '')}`);
+  points.push(`No reviewer answered (${reason}); this summary is built from the run's own report, so check the diff before approving.`);
+  return {
+    verdict: report.verify?.ok === false ? 'fail' : 'attention',
+    headline,
+    points: points.slice(0, MAX_POINTS),
+  };
 }
 
 export interface PreparedReviewDiff {
@@ -197,15 +273,13 @@ export type ReviewerTarget =
   | { kind: 'workers-ai'; model: string; independent: boolean };
 
 /**
- * Who reviews the run. We do not use OpenRouter: the default is Workers AI on
- * the Worker's `AI` binding (optionally through the AI Gateway named in
- * `AI_GATEWAY_ID`), with a model from another family than the executor. An
- * explicit `REVIEW_API_KEY` endpoint, then the DeepSeek key, are the other
- * targets. Prefers a cross-family one (`independent: true`); otherwise the
- * first available (`independent: false`); none at all means no review.
+ * Who can review the run, best first. We do not use OpenRouter. OpenCode Go is
+ * the cheap flat-plan reviewer the fleet already runs on; REVIEW_API_KEY is an
+ * explicit override; then DeepSeek and Workers AI. Cross-family targets come
+ * first so an independent read is tried before a same-family one.
  */
-export function pickReviewerTarget(env: Env, executorOrModel: string | null | undefined): ReviewerTarget | null {
-  const targets: (ReviewerTarget & { independent: false })[] = [];
+export function pickReviewerTargets(env: Env, executorOrModel: string | null | undefined): ReviewerTarget[] {
+  const targets: ReviewerTarget[] = [];
   if (env.REVIEW_API_KEY) {
     targets.push({
       kind: 'http',
@@ -215,12 +289,12 @@ export function pickReviewerTarget(env: Env, executorOrModel: string | null | un
       independent: false,
     });
   }
-  if (env.AI) {
+  if (env.OPENCODE_GO_API_KEY) {
     targets.push({
-      kind: 'workers-ai',
-      model:
-        env.REVIEW_WORKERS_AI_MODEL ||
-        (modelFamily(executorOrModel) === 'openai' ? REVIEWER_WORKERS_AI_FOR_OPENAI : REVIEWER_WORKERS_AI),
+      kind: 'http',
+      base: (env.OPENCODE_GO_REVIEW_BASE || 'https://opencode.ai/inference/go/v1').replace(/\/+$/, ''),
+      apiKey: env.OPENCODE_GO_API_KEY,
+      model: env.OPENCODE_GO_REVIEW_MODEL || 'deepseek-v4.1-flash',
       independent: false,
     });
   }
@@ -233,10 +307,22 @@ export function pickReviewerTarget(env: Env, executorOrModel: string | null | un
       independent: false,
     });
   }
-  if (!targets.length) return null;
-  const cross = targets.find((t) => isCrossFamily(executorOrModel, t.model));
-  if (cross) return { ...cross, independent: true };
-  return { ...targets[0], independent: false };
+  if (env.AI) {
+    targets.push({
+      kind: 'workers-ai',
+      model:
+        env.REVIEW_WORKERS_AI_MODEL ||
+        (modelFamily(executorOrModel) === 'openai' ? REVIEWER_WORKERS_AI_FOR_OPENAI : REVIEWER_WORKERS_AI),
+      independent: false,
+    });
+  }
+  const scored = targets.map((target) => ({ ...target, independent: isCrossFamily(executorOrModel, target.model) }));
+  return [...scored.filter((t) => t.independent), ...scored.filter((t) => !t.independent)];
+}
+
+/** The best single reviewer, or null when none is configured. */
+export function pickReviewerTarget(env: Env, executorOrModel: string | null | undefined): ReviewerTarget | null {
+  return pickReviewerTargets(env, executorOrModel)[0] ?? null;
 }
 
 /** The text a Workers AI chat model answered, whatever shape it came back in. */
@@ -317,6 +403,7 @@ function toReview(row: ReviewRow): Review {
   } catch {
     /* a corrupt row reads as no points */
   }
+  const stored = parseEvidence(row.evidence);
   return {
     runId: row.run_id,
     verdict: row.verdict,
@@ -325,10 +412,10 @@ function toReview(row: ReviewRow): Review {
     buildOk: row.build_ok === null ? null : row.build_ok === 1,
     buildOutput: row.build_output ?? '',
     model: row.model,
-    independent: false,
-    truncated: false,
-    totalDiffChars: 0,
-    evidence: {
+    independent: stored?.independentReview.independent ?? false,
+    truncated: stored?.diff.truncated ?? false,
+    totalDiffChars: stored?.diff.totalDiffChars ?? 0,
+    evidence: stored ?? {
       independentReview: {
         required: true,
         independent: false,
@@ -341,6 +428,31 @@ function toReview(row: ReviewRow): Review {
     },
     createdAt: row.created_at,
   };
+}
+
+/** The stored evidence, when the row has it and it has the shape the UI reads. */
+function parseEvidence(raw: string | null | undefined): ReviewEvidence | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    const data = JSON.parse(raw) as Partial<ReviewEvidence>;
+    const review = data?.independentReview;
+    const diff = data?.diff;
+    if (!review || typeof review.independent !== 'boolean') return null;
+    if (!diff || typeof diff.truncated !== 'boolean' || typeof diff.totalDiffChars !== 'number') return null;
+    return {
+      independentReview: {
+        required: review.required !== false,
+        independent: review.independent,
+        ...(review.code ? { code: review.code } : {}),
+        executorModel: typeof review.executorModel === 'string' ? review.executorModel : null,
+        reviewerModel: typeof review.reviewerModel === 'string' ? review.reviewerModel : null,
+        ...(typeof review.message === 'string' ? { message: review.message } : {}),
+      },
+      diff: { truncated: diff.truncated, totalDiffChars: diff.totalDiffChars },
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** The newest review on a ticket, for the admin page. */
@@ -372,9 +484,9 @@ export async function reviewRun(
   args: { ticketId: number; runId: number; report: RunReport; fetchImpl?: typeof fetch; requireIndependentReview?: boolean },
 ): Promise<Review | null> {
   const executorName = args.report.model || args.report.executor;
-  const target = pickReviewerTarget(env, executorName);
+  const targets = pickReviewerTargets(env, executorName);
   const requireIndependentReview = args.requireIndependentReview ?? true;
-  if (!target && !requireIndependentReview) return null;
+  if (!targets.length && !requireIndependentReview) return null;
   const doFetch = args.fetchImpl ?? fetch;
 
   const [ticket, messages] = await Promise.all([
@@ -442,20 +554,25 @@ export async function reviewRun(
   ].join('\n');
 
   let parsed: ReturnType<typeof parseReview> = null;
+  let target: ReviewerTarget | null = null;
   let modelAnswered = false;
-  let unavailableReason: string | null = target
-    ? null
-    : 'no cross-family reviewer endpoint is configured';
-  if (target) {
+  let unavailableReason: string | null = targets.length ? null : 'no cross-family reviewer endpoint is configured';
+  for (const candidate of targets) {
     try {
-      const answer = await askReviewer(env, target, reviewPrompt(), input, doFetch);
+      const answer = await askReviewer(env, candidate, reviewPrompt(), input, doFetch);
       if (!answer.ok) {
         unavailableReason = answer.reason;
-      } else {
-        parsed = parseReview(answer.text);
-        modelAnswered = parsed !== null;
-        if (!modelAnswered) unavailableReason = 'the reviewer returned no usable verdict';
+        continue;
       }
+      const attempt = parseReview(answer.text);
+      if (!attempt) {
+        unavailableReason = 'the reviewer returned no usable verdict';
+        continue;
+      }
+      parsed = attempt;
+      target = candidate;
+      modelAnswered = true;
+      break;
     } catch (error) {
       console.warn('review_failed', String(error));
       unavailableReason = 'the reviewer endpoint could not be reached';
@@ -463,11 +580,8 @@ export async function reviewRun(
   }
   if (!parsed) {
     if (!requireIndependentReview) return null;
-    parsed = {
-      verdict: 'attention',
-      headline: 'Independent cross-family review unavailable — human diff sign-off required.',
-      points: [],
-    };
+    // Still say what the run did: a person reads this instead of the diff.
+    parsed = fallbackReview(args.report, unavailableReason ?? 'no reviewer answered');
   }
 
   // Guardrails the model cannot see: frozen corners, missing diff, same-family review.
@@ -488,12 +602,11 @@ export async function reviewRun(
     ? `Independent cross-family review unavailable (${unavailableReason}) — human diff sign-off required.`
     : 'Independent cross-model review unavailable (reviewer and executor share or lack distinct model family) — human diff sign-off required.';
   if (!independent) {
-    parsed.points.unshift(`independent_review_required: ${independenceMessage}`);
+    // Last, not first: the person reads what the run did before the caveat.
+    parsed.points.push(`independent_review_required: ${independenceMessage}`);
     if (parsed.verdict === 'pass') {
       parsed.verdict = 'attention';
       parsed.headline = `Same-family review — ${parsed.headline}`.slice(0, MAX_HEADLINE);
-    } else if (parsed.verdict === 'attention' && unavailableReason) {
-      parsed.headline = 'Independent cross-family review unavailable — human diff sign-off required.';
     }
   }
   parsed.points = parsed.points.slice(0, MAX_POINTS);
@@ -519,11 +632,11 @@ export async function reviewRun(
 
   const t = now();
   await env.DB.prepare(
-    `INSERT INTO run_reviews (run_id, ticket_id, verdict, headline, points, build_ok, build_output, model, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO run_reviews (run_id, ticket_id, verdict, headline, points, build_ok, build_output, model, evidence, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(run_id) DO UPDATE SET verdict = excluded.verdict, headline = excluded.headline,
        points = excluded.points, build_ok = excluded.build_ok, build_output = excluded.build_output,
-       model = excluded.model, created_at = excluded.created_at`,
+       model = excluded.model, evidence = excluded.evidence, created_at = excluded.created_at`,
   )
     .bind(
       args.runId,
@@ -534,6 +647,7 @@ export async function reviewRun(
       verify?.ok === undefined || verify?.ok === null ? null : verify.ok ? 1 : 0,
       verify?.output ?? null,
       target?.model ?? null,
+      JSON.stringify(evidence),
       t,
     )
     .run();

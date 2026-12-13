@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
 import type { Env } from '../src/shared.ts';
 import type { RunReport } from '../src/runs.ts';
-import { formatDiffForReview, pickReviewerTarget, prepareDiffForReview, reviewRun, workersAiText } from '../src/review.ts';
+import { formatDiffForReview, parseReview, pickReviewerTarget, pickReviewerTargets, prepareDiffForReview, reviewRun, workersAiText } from '../src/review.ts';
 
 /* ——————————————————————— fixture ——————————————————————— */
 
@@ -434,4 +434,75 @@ test('reviewRun E5 gate: cross-family review can auto-release and reports indepe
   assert.equal(review?.evidence.independentReview.required, true);
   assert.equal(review?.evidence.independentReview.independent, true);
   assert.equal(review?.evidence.independentReview.code, undefined);
+});
+
+/* ——————————————————————— OpenCode Go and readable fallbacks ——————————————————————— */
+
+test('pickReviewerTargets: OpenCode Go is the cheap cross-family reviewer for a Claude executor', () => {
+  const { env } = fixture({ OPENCODE_GO_API_KEY: 'gk' });
+  (env as unknown as { AI: unknown }).AI = { run: async () => ({}) };
+  const targets = pickReviewerTargets(env, 'opus');
+  assert.equal(targets[0]?.model, 'deepseek-v4.1-flash');
+  assert.equal(targets[0]?.kind, 'http');
+  assert.ok(targets[0]?.kind === 'http' && targets[0].base.startsWith('https://opencode.ai/inference/go/v1'));
+  assert.equal(targets[0]?.independent, true);
+  assert.ok(targets.some((t) => t.model === '@cf/openai/gpt-oss-120b'));
+});
+
+test('reviewRun: an unusable answer falls through to the next reviewer instead of failing the review', async () => {
+  const { sql, env } = fixture({ OPENCODE_GO_API_KEY: 'gk' });
+  (env as unknown as { AI: unknown }).AI = {
+    async run() {
+      return { response: '{"verdict":"pass","headline":"Matches the diff.","points":[]}' };
+    },
+  };
+  const { ticketId, runId } = seed(sql);
+  const calls: CapturedCall[] = [];
+  const review = await reviewRun(env, {
+    ticketId,
+    runId,
+    report: report({ model: 'opus', executor: 'dsh-claude' }),
+    fetchImpl: fakeFetch(calls, 'I think it is probably fine, but here is no JSON.'),
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].model, 'deepseek-v4.1-flash');
+  assert.equal(review?.verdict, 'pass');
+  assert.equal(review?.model, '@cf/openai/gpt-oss-120b');
+  assert.equal(review?.independent, true);
+});
+
+test('reviewRun: with no usable reviewer the review still explains what the run did', async () => {
+  const { sql, env } = fixture();
+  (env as unknown as { AI: unknown }).AI = { run: async () => ({ response: 'not json at all' }) };
+  const { ticketId, runId } = seed(sql);
+  const summary = [
+    'Saves and the assistant no longer spin forever; documents and people can be edited.',
+    '',
+    '**How to test**',
+    '1. Open a document, change its title, save.',
+    '2. Long-press a tenant and delete it.',
+    '',
+    '**Not checked**',
+    'The spinner on a real device was not tried.',
+  ].join('\n');
+  const review = await reviewRun(env, {
+    ticketId,
+    runId,
+    report: report({ model: 'opus', executor: 'dsh-claude', summary }),
+    fetchImpl: fakeFetch([]),
+  });
+  assert.ok(review);
+  assert.equal(review.verdict, 'attention');
+  assert.ok(review.headline.startsWith('Saves and the assistant no longer spin forever'));
+  assert.ok(review.points.some((p) => p.startsWith('Build passed (pnpm run build)')));
+  assert.ok(review.points.some((p) => p.startsWith('Changed: src/checkout.ts')));
+  assert.ok(review.points.some((p) => p === 'Try: Open a document, change its title, save.'));
+  assert.ok(review.points.some((p) => p.startsWith('Not checked: The spinner on a real device')));
+  assert.ok(!review.headline.includes('unavailable'));
+});
+
+test('parseReview: reads the object out of a chatty answer and normalises the verdict', () => {
+  const parsed = parseReview('Sure — here is my review:\n{"verdict":"PASS","headline":"Saves now work.","points":["Try saving a document."]}\nHope that helps.');
+  assert.equal(parsed?.verdict, 'pass');
+  assert.equal(parsed?.headline, 'Saves now work.');
 });
