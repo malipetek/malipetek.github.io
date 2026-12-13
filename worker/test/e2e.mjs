@@ -530,9 +530,13 @@ const groups = {
     check('the contact without a gap is held, not sent', contacts.find((c) => c.email === 'nobody@example.test')?.status === 'paused');
 
     const emails = (await call('/admin/marketing/messages?channel=email', { auth: admin })).data.messages;
-    check('three steps are scheduled for the queued contact', emails.filter((m) => m.status === 'scheduled' && m.contactEmail === 'sara@bakery-nine.test').length === 3);
-    const firstEmail = emails.find((m) => m.step === 0 && m.contactEmail === 'sara@bakery-nine.test');
-    check('the first email uses the approved pitch, every placeholder filled', /five-minute fix, I do it for free/.test(firstEmail?.body ?? '') && !firstEmail.body.includes('{{'));
+    const scheduled = emails.filter((m) => m.status === 'scheduled' && m.contactEmail === 'sara@bakery-nine.test');
+    const firstEmail = scheduled.find((m) => m.step === 0);
+    const followup = scheduled.find((m) => m.step === 1);
+    check('only the first email and one follow-up are scheduled', scheduled.length === 2 && firstEmail && followup?.body.includes('Do you want the fix on bakerynine.test?'));
+    check('the first email uses the approved pitch, every placeholder filled',
+      firstEmail?.subject === 'bakerynine.test' && firstEmail.body.includes('The menu still says summer.\n\nDo you want it fixed?') &&
+      firstEmail.body.includes('Price: $100 an hour, billed by the second.') && !/for free|\{\{/.test(firstEmail.body));
     // A big import is one request; only individually eligible contacts in
     // an explicit selection may subsequently be queued.
     const bigCsv = [
@@ -574,11 +578,20 @@ const groups = {
              WHERE c.email = 'bulk7@example.test' AND m.step = 0 AND m.status = 'scheduled'`).toString();
     sql(`UPDATE marketing_messages SET body = 'stale wording', subject = 'Vibe contracting', sequence_kind = NULL WHERE step = 0 AND status = 'scheduled' AND to_email = 'bulk7@example.test';`);
     const rerendered = await call('/admin/marketing/messages/rerender', { method: 'POST', auth: admin });
-    check('re-render recognizes older subjects and updates to current templates', rerendered.status === 200 && rerendered.data.updated >= 6 && /five-minute fix/.test(firstOf('body')), JSON.stringify(rerendered.data));
+    check('re-render recognizes older subjects and updates to current templates',
+      rerendered.status === 200 && rerendered.data.updated === 7 && firstOf('sequence_kind').includes('cold_a') &&
+      firstOf('subject').includes('bulk7.example.test') && firstOf('body').includes('Do you want it fixed?'), JSON.stringify(rerendered.data));
     check('an unknown sequence move is refused', (await call('/admin/marketing/messages/rerender', { method: 'POST', auth: admin, body: { from: 'cold_a', to: 'nope' } })).status === 400);
-    const slot = firstOf('scheduled_at');
+    // Both arms use the same copy. Verify the stored kind and compare the actual slots, not Wrangler's CLI output.
+    const queuedEmails = async () => (await call('/admin/marketing/messages?channel=email', { auth: admin })).data.messages
+      .filter((m) => m.status === 'scheduled' && [batchId, firstEmail.contactId].includes(m.contactId));
+    const beforeMove = await queuedEmails();
     const movedSeq = await call('/admin/marketing/messages/rerender', { method: 'POST', auth: admin, body: { from: 'cold_a', to: 'cold_b' } });
-    check('queued Cold A can move to Cold B with its trigger and original slots', movedSeq.status === 200 && movedSeq.data.moved === 6 && /Bulk Co 7 — quick one/.test(firstOf('subject')) && /updating the winter menu/.test(firstOf('body')) && firstOf('scheduled_at') === slot, JSON.stringify(movedSeq.data));
+    const afterMove = await queuedEmails();
+    check('queued Cold A moves to Cold B with the same personalized copy and original slots',
+      movedSeq.status === 200 && movedSeq.data.moved === 4 && firstOf('sequence_kind').includes('cold_b') &&
+      beforeMove.length === 4 && afterMove.length === 4 && beforeMove.every((m) => afterMove.some((n) =>
+        n.id === m.id && n.step === m.step && n.scheduledAt === m.scheduledAt && n.subject === m.subject && n.body === m.body)), JSON.stringify(movedSeq.data));
 
     const bad = await call('/admin/marketing/settings', { method: 'PUT', auth: admin, body: { dailyCap: 0, live: 'yes' } });
     check('a bad setting is refused and the old value stands', bad.data.rejected.length === 2 && bad.data.settings.dailyCap === 20);
@@ -710,8 +723,8 @@ const groups = {
     check('the brief asks for the outbox and the launch kit', /marketing\/launch\/proof\.md/.test(brief) && brief.includes('<<<OUTBOX'), brief.slice(0, 200));
     check('the brief carries the desk’s voice notes', brief.includes('Keep it dry.'), brief.slice(0, 400));
     check(
-      'the brief frames each post as a first introduction, not a price sheet',
-      brief.includes('never heard of this') && brief.includes('Pricing is not the subject'),
+      'the brief focuses each post on one real thing and limits price or portal promotion to one post',
+      brief.includes('Each post is about ONE real thing') && brief.includes('At most one of the three posts may name the price or link to'),
       brief.slice(0, 600),
     );
     check(
@@ -993,7 +1006,7 @@ const groups = {
     const first = await call('/portal/cloudflare', { auth: a.session });
     const link = new URL(first.data.connectUrl ?? 'http://x/');
     check('a client starts with no connection and a connect link', first.status === 200 && first.data.connections.length === 0 && link.pathname === '/oauth2/auth', JSON.stringify(first.data));
-    check('the link asks for exactly our scopes', link.searchParams.get('scope') === 'account-settings.read memberships.read user-details.read workers-scripts.edit workers-scripts.admin workers-routes.write zone.read dns.write page.read page.write offline_access', link.searchParams.get('scope') ?? '');
+    check('the link asks for exactly our scopes', link.searchParams.get('scope') === 'account-settings.read memberships.read user-details.read workers-scripts.edit workers-scripts.admin workers-routes.write zone.read dns.write page.read page.write workers-ci.read offline_access', link.searchParams.get('scope') ?? '');
     check('…returns to the Worker callback on the zone mount', link.searchParams.get('redirect_uri') === 'http://localhost:4321/api/portal/cloudflare/callback', link.searchParams.get('redirect_uri'));
     const state = link.searchParams.get('state') ?? '';
     check('…with a long signed state', state.length > 40);
