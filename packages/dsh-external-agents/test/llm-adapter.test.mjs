@@ -347,7 +347,7 @@ test('a compaction request never enters the conversation the user is having', as
     connection, provider: 'acp-mock', label: 'Mock', approvalPolicy: 'allow',
     resolveSessionKey: () => 'k', resolveCwd: () => scratch,
   });
-  const messages = [{ role: 'user', content: [{ type: 'text', text: `${COMPACTION_DIRECTIVE}\n\n## Primary Request and Intent` }] }];
+  const messages = [{ role: 'user', content: 'Keep the export' }, { role: 'user', content: [{ type: 'text', text: `${COMPACTION_DIRECTIVE}\n\n## Primary Request and Intent` }] }];
   // eslint-disable-next-line no-unused-vars
   for await (const chunk of adapter.stream({ provider: 'acp-mock', messages })) { /* drain */ }
   assert.deepEqual(keys, ['k#internal'], 'the summary ran on a session of its own');
@@ -1148,4 +1148,81 @@ test('a silent turn still reports that it is working', async () => {
   const heartbeats = chunks.filter((chunk) => chunk.type === 'reasoning-delta' && /working \(/.test(chunk.text));
   assert.ok(heartbeats.length >= 1, 'at least one heartbeat reached the harness');
   assert.ok(chunks.some((chunk) => chunk.type === 'text-delta' && chunk.text === 'late answer'), 'and the answer still arrives');
+});
+
+test('checkpoint requests get the selected history once without changing a warm thread', async () => {
+  const calls = [];
+  const live = { primed: true, instructionsSent: 'live guidance' };
+  const connection = {
+    ensureSession: async (_, key) => key === 'main' ? live : {},
+    selectOption: async () => {},
+    markPrimed: () => {},
+    closeSession: async () => {},
+    prompt: async (text, options) => {
+      calls.push({ text, ...options });
+      return { stopReason: 'end_turn', text: 'done', updates: [], permissions: [] };
+    },
+  };
+  const adapter = new AcpModelAdapter({
+    connection, provider: 'acp-mock', label: 'Mock', instructions: 'live guidance',
+    resolveSessionKey: () => 'main', resolveCwd: () => scratch,
+  });
+  const turn = (role, text) => ({ role, content: [{ type: 'text', text }] });
+  const history = [turn('system', 'private system'), turn('user', 'keep the export'), turn('assistant', 'saved file')];
+  const current = 'You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task.';
+  for (const [purpose, directive] of [['compaction', 'Revised summary request'], [undefined, current], [undefined, COMPACTION_DIRECTIVE]]) {
+    const messages = [...history, turn('user', directive)];
+    for await (const _ of adapter.stream({ purpose, messages })) { /* drain */ }
+    const call = calls.at(-1);
+    assert.equal(call.key, 'main#internal');
+    assert.equal(call.text.split('keep the export').length, 2);
+    assert.match(call.text, /Assistant: saved file/);
+    assert.ok(call.text.endsWith(directive));
+    assert.doesNotMatch(call.text, /private system|live guidance/);
+    assert.deepEqual(await call.onPermission(), { outcome: 'cancelled' });
+  }
+  for await (const _ of adapter.stream({ messages: [turn('user', 'continue')] })) { /* drain */ }
+  assert.equal(calls.at(-1).key, 'main');
+  assert.equal(calls.at(-1).text, 'continue');
+});
+
+test('cancelling a checkpoint only cancels the temporary agent', async () => {
+  const cancelled = [];
+  const controller = new AbortController();
+  const connection = {
+    ensureSession: async () => ({}),
+    cancel: key => cancelled.push(key),
+    closeSession: async () => {},
+    prompt: async () => {
+      controller.abort();
+      return { stopReason: 'cancelled', updates: [] };
+    },
+  };
+  const adapter = new AcpModelAdapter({
+    connection, provider: 'acp-mock', label: 'Mock',
+    resolveSessionKey: () => 'main', resolveCwd: () => scratch,
+  });
+  const messages = [{ role: 'user', content: 'A decision' }, { role: 'user', content: COMPACTION_DIRECTIVE }];
+  for await (const _ of adapter.stream({ messages, signal: controller.signal })) { /* drain */ }
+  assert.deepEqual(cancelled, ['main#internal']);
+  assert.equal(priorConversation(messages, 0), '');
+  assert.equal(priorConversation(messages, 4), 'sion');
+});
+
+test('a checkpoint without replayable history never opens a paid session', async () => {
+  for (const primeMaxChars of [0, 48000]) {
+    let opened = false;
+    const adapter = new AcpModelAdapter({
+      connection: { ensureSession: async () => { opened = true; } },
+      provider: 'acp-mock', label: 'Mock', primeMaxChars,
+    });
+    const messages = [
+      { role: primeMaxChars === 0 ? 'user' : 'system', content: 'private' },
+      { role: 'user', content: COMPACTION_DIRECTIVE },
+    ];
+    const chunks = [];
+    for await (const chunk of adapter.stream({ messages, purpose: 'compaction' })) chunks.push(chunk);
+    assert.equal(opened, false);
+    assert.equal(chunks.at(-1).reason.failure.code, 'EMPTY_TRANSCRIPT');
+  }
 });
