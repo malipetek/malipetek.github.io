@@ -157,7 +157,7 @@ import { runIntake } from './intake.ts';
 import { detectProviderBuild, listDomains, listPages, listWorkerBuilds, listWorkers, normalizeRepo, parseDeployTarget, pickConnection, readDeployTarget, type ConnectionSummary } from './hosting.ts';
 import { isAudioType, transcribe } from './transcribe.ts';
 import { mergeTickets } from './merge.ts';
-import { ticketDeliveryView, ticketLandView } from './ticketDelivery.ts';
+import { clientReceipt, ticketDeliveryView, ticketLandView } from './ticketDelivery.ts';
 import { checkUploads, fileCount, fileResponse, fileViewUrl, FILE_LIMITS, sizeText, storeFiles, verifyFileView, withFiles, type FileMeta, type Upload } from './files.ts';
 import {
   LOOP_BREAKER_LIMIT,
@@ -172,6 +172,7 @@ import {
   parseProtectedAreas,
   parseWorkPacket,
   projectMonthlySpendCents,
+  requestChecks,
 } from './factory.ts';
 import {
   buildWeeklyDigest,
@@ -3116,6 +3117,8 @@ portal.post('/portal/tickets', async (c) => {
   const title = cleanText(body?.title, MAX_TITLE_CHARS);
   const text = cleanText(body?.body, MAX_BODY_CHARS);
   if (!title || !text) return reply(c, { error: 'bad_ticket' }, 400);
+  const checks = requestChecks(fields.successCriteria);
+  if (!checks || (checks.length && (typeof body?.projectId !== 'string' || !body.projectId || body.intake))) return reply(c, { error: 'bad_ticket' }, 400);
   const files = await messageUploads(c, null, msg?.files ?? []);
   if (files.error) return files.error;
   const attention = body?.attention === undefined ? DEFAULT_ATTENTION : cleanAttention(body.attention);
@@ -3146,14 +3149,18 @@ portal.post('/portal/tickets', async (c) => {
   // waits for an owner or approver to promote it.
   const reporter = !intake && projectId ? (await projectRoleFor(env, user.id, projectId)) === 'reporter' : false;
   const t = now();
-  let reporterPacket: string | null = null;
-  if (reporter && projectId) {
+  let serializedPacket: string | null = null;
+  if ((reporter || checks.length) && projectId && !intake) {
     const areas = await env.DB.prepare('SELECT protected_areas FROM projects WHERE id = ?')
       .bind(projectId)
       .first<{ protected_areas: string | null }>();
-    reporterPacket = JSON.stringify(
-      buildDefaultWorkPacket({ title, body: text, protectedAreas: parseProtectedAreas(areas?.protected_areas ?? null) }),
-    );
+    const packet = buildDefaultWorkPacket({ title, body: text, protectedAreas: parseProtectedAreas(areas?.protected_areas ?? null) });
+    if (checks.length) {
+      packet.outcome = title;
+      packet.why = text.slice(0, 1000);
+      packet.doneChecks = checks;
+    }
+    serializedPacket = JSON.stringify(packet);
   }
   const ticket = reporter
     ? await env.DB.prepare(
@@ -3174,12 +3181,12 @@ portal.post('/portal/tickets', async (c) => {
           t,
           t,
           user.name || user.email.split('@')[0],
-          reporterPacket,
+          serializedPacket,
         )
         .first<{ id: number }>()
     : await env.DB.prepare(
-        `INSERT INTO tickets (user_id, project_id, title, status, attention, budget_cents, kind, worked_by, assistant_app, requires, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        `INSERT INTO tickets (user_id, project_id, title, status, attention, budget_cents, kind, worked_by, assistant_app, requires, created_at, updated_at, work_packet)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
       )
         .bind(
           user.id,
@@ -3196,6 +3203,7 @@ portal.post('/portal/tickets', async (c) => {
           JSON.stringify(!intake && projectId ? await projectRequires(env, projectId) : []),
           t,
           t,
+          serializedPacket,
         )
         .first<{ id: number }>();
   if (!ticket) return reply(c, { error: 'insert_failed' }, 500);
@@ -3446,8 +3454,14 @@ portal.get('/portal/tickets/:id', async (c) => {
   }));
   // Real before/after captures of the change, so the client sees what moved
   // without opening the preview. Signed URLs: an <img> cannot send the session.
-  const screenshots = await screenshotsFor(c.env, ticket.id as number, siteUrl(c.env));
-  return reply(c, { ticket: { ...visible, mine, workPacket: parseWorkPacket(ticket.work_packet as string | null) }, spawnedTicket, messages: clientMessages, screenshots });
+  const [screenshots, receipt] = await Promise.all([screenshotsFor(c.env, ticket.id as number, siteUrl(c.env)), clientReceipt(c.env, ticket)]);
+  return reply(c, {
+    ticket: { ...visible, mine, workPacket: parseWorkPacket(ticket.work_packet as string | null) },
+    spawnedTicket,
+    messages: clientMessages,
+    screenshots,
+    receipt,
+  });
 });
 
 /* A file from the thread. Only files on messages the caller can see. */

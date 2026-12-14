@@ -218,8 +218,9 @@ export function factorySection(ticket = {}) {
   const rawPacket = ticket.workPacket && typeof ticket.workPacket === 'object' ? ticket.workPacket : null;
   const packetAreas = rawPacket ? (Array.isArray(rawPacket.protectedAreas) ? rawPacket.protectedAreas : []).map(cleanArea).filter(Boolean) : [];
   const packetChecks = rawPacket && Array.isArray(rawPacket.doneChecks) ? rawPacket.doneChecks.filter((chk) => typeof chk === 'string' && chk.trim()) : [];
-  // An empty packet (no why, no checks, no areas) says nothing.
-  const packet = rawPacket && ((typeof rawPacket.why === 'string' && rawPacket.why.trim()) || packetChecks.length || packetAreas.length) ? rawPacket : null;
+  const outcome = typeof rawPacket?.outcome === 'string' ? rawPacket.outcome.trim() : '';
+  // An empty packet (no outcome, why, checks or areas) says nothing.
+  const packet = rawPacket && (outcome || (typeof rawPacket.why === 'string' && rawPacket.why.trim()) || packetChecks.length || packetAreas.length) ? rawPacket : null;
   if (!rules.length && !areas.length && !packet) return '';
 
   const parts = [];
@@ -235,6 +236,7 @@ export function factorySection(ticket = {}) {
   }
   if (packet) {
     const lines = ['## Work Packet'];
+    if (outcome) lines.push(`**Requested outcome**\n\n${outcome}`);
     if (typeof packet.why === 'string' && packet.why.trim()) lines.push(`**Why**\n\n${packet.why.trim()}`);
     if (packetChecks.length) lines.push(`**What done looks like**\n\n${packetChecks.map((chk) => `- [ ] ${chk.trim()}`).join('\n')}`);
     if (packetAreas.length)
@@ -242,7 +244,7 @@ export function factorySection(ticket = {}) {
         `**Protected areas**\n\n${packetAreas.map((a) => `- \`${a.path}\`${a.note ? ` — ${a.note}` : ''}`).join('\n')}\n\nDo NOT modify files in these paths unless this ticket explicitly asks for it.`,
       );
     lines.push(
-      'At the end of the run, summarize the outcome clearly: what was done, which done-checks pass, and any tradeoffs you made.',
+      'At the end of the run, summarize the outcome clearly. For each requested check, report passed, failed, or not tested, and give the observation or reason. State any tradeoffs. Do not claim delivery from a passing check.',
     );
     parts.push(lines.join('\n\n'));
   }

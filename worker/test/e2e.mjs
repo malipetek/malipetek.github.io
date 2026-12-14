@@ -364,6 +364,74 @@ const groups = {
       (await call(`/portal/me`, { auth: a.session })).data.projects.find((p) => p.id === created.data.project.id)?.sites?.length === 0,
     );
 
+    // A request on an existing project may name its observable outcome. The
+    // portal writes the packet itself; project protected areas survive in it.
+    sql(
+      `UPDATE projects SET protected_areas = '[{"path":"src/lib/pricing.js","note":"prices are contractual"},{"path":"public/vendor/"}]' WHERE id = '${created.data.project.id}'`,
+    );
+    const outcomeBody = 'Customers need to reorder a cake without calling the shop.';
+    const outcomeTicket = await call('/portal/tickets', {
+      method: 'POST',
+      auth: a.session,
+      body: {
+        title: 'Repeat orders online',
+        body: outcomeBody,
+        projectId: created.data.project.id,
+        successCriteria: ' A customer can repeat a past order \r\nThe order reaches the shop inbox ',
+      },
+    });
+    check('an existing-project request accepts success criteria', outcomeTicket.status === 201, JSON.stringify(outcomeTicket.data));
+    const outcomeThread = (await call(`/portal/tickets/${outcomeTicket.data.id}`, { auth: a.session })).data;
+    const outcomePacket = outcomeThread.ticket.workPacket;
+    check(
+      'the portal request reads back the requested outcome packet',
+      outcomePacket?.outcome === 'Repeat orders online' &&
+        outcomePacket.why === outcomeBody &&
+        JSON.stringify(outcomePacket.doneChecks) === JSON.stringify(['A customer can repeat a past order', 'The order reaches the shop inbox']) &&
+        outcomePacket.protectedAreas.includes('src/lib/pricing.js') &&
+        outcomePacket.protectedAreas.includes('public/vendor/'),
+      JSON.stringify(outcomePacket),
+    );
+
+    const badTitle = `bad-checks-${Date.now()}`;
+    const bad = await call('/portal/tickets', {
+      method: 'POST',
+      auth: a.session,
+      body: {
+        title: badTitle,
+        body: 'This should never be filed.',
+        projectId: created.data.project.id,
+        successCriteria: Array.from({ length: 9 }, (_, i) => `check ${i + 1}`).join('\n'),
+      },
+    });
+    const badRows = rows(`SELECT id FROM tickets WHERE title = '${badTitle}'`);
+    check('invalid success criteria are refused without filing a ticket', bad.status === 400 && bad.data?.error === 'bad_ticket' && badRows.length === 0, JSON.stringify([bad.status, bad.data, badRows]));
+    const badIntake = await call('/portal/tickets', {
+      method: 'POST',
+      auth: a.session,
+      body: { title: `${badTitle}-intake`, body: 'This should never be filed.', intake: true, successCriteria: 'one observable result' },
+    });
+    check('success criteria cannot be attached to intake', badIntake.status === 400 && rows(`SELECT id FROM tickets WHERE title = '${badTitle}-intake'`).length === 0, JSON.stringify(badIntake.data));
+    const badNumeric = await call('/portal/tickets', {
+      method: 'POST',
+      auth: a.session,
+      body: { title: `${badTitle}-numeric-project`, body: 'This should never be filed.', projectId: 123, successCriteria: 'one observable result' },
+    });
+    check(
+      'a malformed project id cannot turn checked work into intake',
+      badNumeric.status === 400 && badNumeric.data?.error === 'bad_ticket' && rows(`SELECT id FROM tickets WHERE title = '${badTitle}-numeric-project'`).length === 0,
+      JSON.stringify(badNumeric.data),
+    );
+
+    const legacyTitle = `legacy-${Date.now()}`;
+    const legacy = await call('/portal/tickets', {
+      method: 'POST',
+      auth: a.session,
+      body: { title: legacyTitle, body: 'An ordinary request.', projectId: created.data.project.id },
+    });
+    const legacyThread = (await call(`/portal/tickets/${legacy.data.id}`, { auth: a.session })).data;
+    check('a request without success criteria keeps the legacy shape', legacy.status === 201 && legacyThread.ticket.workPacket === null, JSON.stringify(legacyThread.ticket.workPacket));
+
   },
 
   async intake({ admin }) {
@@ -1250,6 +1318,18 @@ const groups = {
     const file = thread.messages[0].files?.[0];
     check('…the form’s budget is read as a number', thread.ticket.budget_cents === 500);
     check('…and the file is on the first message', file?.id && file.size === PNG.length && file.type === 'image/png');
+    const multiOutcome = await send('/portal/tickets', a.session, {
+      title: 'Multipart outcome',
+      body: 'Make the broken header behave.',
+      projectId: project.id,
+      successCriteria: 'The header stays in view\nThe screenshot matches the fix',
+    });
+    const multiPacket = multiOutcome.data?.id ? (await call(`/portal/tickets/${multiOutcome.data.id}`, { auth: a.session })).data.ticket.workPacket : null;
+    check(
+      'multipart success criteria become the same packet',
+      multiOutcome.status === 201 && multiPacket?.outcome === 'Multipart outcome' && JSON.stringify(multiPacket.doneChecks) === JSON.stringify(['The header stays in view', 'The screenshot matches the fix']),
+      JSON.stringify([multiOutcome.status, multiPacket]),
+    );
     const dl = await get(`/portal/tickets/${id}/files/${file.id}`, a.session);
     const bytes = new Uint8Array(await dl.arrayBuffer());
     check('the client downloads it, byte for byte', dl.status === 200 && bytes.length === PNG.length && bytes.every((b, i) => b === PNG[i]));
@@ -1586,7 +1666,14 @@ const groups = {
     const legacyKb = await tool('search_knowledge', { query: 'wrangler' }, null);
     check('a knowledgebase tool is still callable on /mcp for a connector set up before the split', !legacyKb.error && Array.isArray(legacyKb.value?.entries), legacyKb.text.slice(0, 160));
 
-    const filed = await tool('portal_file_request', { title: 'Add opening hours', body: 'Mon–Fri 9–5 on the contact page.', project_id: project.id, attention: 'auto', budget_usd: 20 });
+    const filed = await tool('portal_file_request', {
+      title: 'Add opening hours',
+      body: 'Mon–Fri 9–5 on the contact page.',
+      project_id: project.id,
+      success_criteria: 'Opening hours are visible on the contact page\nThe page still builds',
+      attention: 'auto',
+      budget_usd: 20,
+    });
     const rid = filed.value?.request_id;
     check('an assistant files a request', !filed.error && Number.isInteger(rid), filed.text);
     const read = await tool('portal_request', { request_id: rid });
@@ -1594,6 +1681,12 @@ const groups = {
       '…which starts at once on Autopilot under the cap, with its budget and attention',
       !read.error && read.value.ticket.status === 'approved' && read.value.ticket.budget_cents === 2000 && read.value.ticket.attention === 'auto',
       read.text.slice(0, 200),
+    );
+    check(
+      '…and its success criteria arrive in the request packet',
+      read.value.ticket.workPacket?.outcome === 'Add opening hours' &&
+        JSON.stringify(read.value.ticket.workPacket.doneChecks) === JSON.stringify(['Opening hours are visible on the contact page', 'The page still builds']),
+      JSON.stringify(read.value.ticket.workPacket),
     );
     check('it lists the account’s requests', (await tool('portal_requests', {})).value.tickets?.some((t) => t.id === rid));
     check('it lists projects with their setup', (await tool('portal_projects', {})).value.projects?.some((p) => p.id === project.id && p.setup));
@@ -2050,6 +2143,43 @@ const groups = {
             WHERE t.id = ${ticket} AND t.kind = 'client' AND u.role = 'client' AND u.id <> t.user_id`),
     );
     check('copies go to the others with copies on, never the author', copied.includes(a) && copied.includes(b) && !copied.includes(owner.user.email), copied);
+
+    // A reporter's checked request is still only a proposal, but it already
+    // carries the explicit outcome packet an approver can promote as-is.
+    const reporter = account(`people-reporter-${stamp}@example.com`);
+    const teamed = await call(`/portal/projects/${id}/team`, { method: 'POST', auth: owner.session, body: { email: reporter.user.email, role: 'reporter' } });
+    check('the owner can add a reporter to the project', teamed.status === 200 || teamed.status === 201, JSON.stringify(teamed.data));
+    sql(`UPDATE projects SET protected_areas = '[{"path":"src/payments/","note":"money lives here"}]' WHERE id = '${id}'`);
+    const reporterBody = 'The shop needs a clearer delivery note.';
+    const proposal = await call('/portal/tickets', {
+      method: 'POST',
+      auth: reporter.session,
+      body: {
+        title: 'Clarify delivery notes',
+        body: reporterBody,
+        projectId: id,
+        successCriteria: 'Delivery choices are labelled\nA customer sees the note before paying',
+      },
+    });
+    check('a reporter can file success criteria', proposal.status === 201, JSON.stringify(proposal.data));
+    const proposalThread = (await call(`/portal/tickets/${proposal.data.id}`, { auth: reporter.session })).data;
+    const proposalPacket = proposalThread.ticket.workPacket;
+    check(
+      'the reporter proposal carries outcome, checks and protected areas',
+      proposalThread.ticket.proposed === true &&
+        proposalPacket?.outcome === 'Clarify delivery notes' &&
+        proposalPacket.why === reporterBody &&
+        JSON.stringify(proposalPacket.doneChecks) === JSON.stringify(['Delivery choices are labelled', 'A customer sees the note before paying']) &&
+        proposalPacket.protectedAreas.includes('src/payments/'),
+      JSON.stringify({ ticket: proposalThread.ticket, packet: proposalPacket }),
+    );
+    const badReporterTitle = `bad-reporter-${stamp}`;
+    const badReporter = await call('/portal/tickets', {
+      method: 'POST',
+      auth: reporter.session,
+      body: { title: badReporterTitle, body: 'Do not file this.', projectId: id, successCriteria: `ok\n${'x'.repeat(281)}` },
+    });
+    check('a reporter’s invalid checks file nothing', badReporter.status === 400 && rows(`SELECT id FROM tickets WHERE title = '${badReporterTitle}'`).length === 0, JSON.stringify(badReporter.data));
 
     await call(`/admin/clients/${userB}/projects/${id}`, { method: 'DELETE', auth: admin });
     check('removing an address takes it off the project', (await row(b)) === undefined);

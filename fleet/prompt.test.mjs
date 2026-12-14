@@ -34,6 +34,27 @@ test('factorySection renders house rules, protected areas and the work packet', 
   assert.match(text, /summarize the outcome clearly/);
 });
 
+test('factorySection renders an outcome-only work packet', () => {
+  const text = factorySection({ workPacket: { outcome: 'Customers can order a cake online.' } });
+  assert.match(text, /## Work Packet/);
+  assert.match(text, /\*\*Requested outcome\*\*\n\nCustomers can order a cake online\./);
+  assert.doesNotMatch(text, /\*\*Why\*\*/);
+  assert.match(text, /Do not claim delivery from a passing check\./);
+});
+
+test('factorySection renders the outcome alongside the done checks', () => {
+  const text = factorySection({
+    workPacket: {
+      outcome: 'Checkout is reliable.',
+      why: 'Customers abandon broken orders.',
+      doneChecks: ['A test order completes', 'Payment failures explain themselves'],
+    },
+  });
+  assert.ok(text.indexOf('**Requested outcome**') < text.indexOf('**Why**'), text);
+  assert.ok(text.indexOf('**Why**') < text.indexOf('**What done looks like**'), text);
+  assert.match(text, /report passed, failed, or not tested/);
+});
+
 test('factorySection renders each piece on its own', () => {
   const rulesOnly = factorySection({ houseRules: ['one rule'] });
   assert.match(rulesOnly, /## Project House Rules/);

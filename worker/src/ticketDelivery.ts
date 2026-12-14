@@ -324,3 +324,36 @@ export async function ticketDeliveryView(
     reason: 'no_deploy_target',
   });
 }
+
+/**
+ * The small receipt a client may read: whether the project's own check passed,
+ * and whether that exact run is observed live. It deliberately carries no
+ * command, output, provider error or internal reason.
+ */
+export async function clientReceipt(
+  env: Env,
+  ticket: { id: number; status: string; project_id: string | null; site_id?: unknown; latest_run_status?: unknown },
+) {
+  const unknown = { verification: 'unknown', delivery: 'unknown', previewDeployId: null };
+  if (ticket.status !== 'review' && ticket.status !== 'done') return unknown;
+  const run = await env.DB.prepare(
+    `SELECT status, commit_sha, verify_ok, NULLIF(TRIM(verify_command), '') IS NOT NULL AS checked FROM ticket_runs WHERE ticket_id = ? ORDER BY id DESC LIMIT 1`,
+  )
+    .bind(ticket.id)
+    .first<{ status: string; commit_sha: string | null; verify_ok: number | null; checked: number }>();
+  if (!run || run.status !== 'ok' || ticket.latest_run_status !== run.status) return unknown;
+  const verification = !run.checked || run.verify_ok == null ? 'unknown' : run.verify_ok === 1 ? 'passed' : 'failed';
+  if (!run.commit_sha?.trim()) return { ...unknown, verification };
+  let result: TicketDeliveryView;
+  try {
+    result = await ticketDeliveryView(env, {
+      ticketId: ticket.id,
+      projectId: ticket.project_id,
+      siteId: typeof ticket.site_id === 'string' ? ticket.site_id : null,
+      comparedSha: run.commit_sha,
+    });
+  } catch {
+    return { ...unknown, verification };
+  }
+  return { verification, delivery: result.status, previewDeployId: result.status === 'preview' ? result.previewDeployId : null };
+}

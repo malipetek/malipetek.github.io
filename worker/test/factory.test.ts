@@ -23,6 +23,7 @@ import {
   parseHouseRules,
   parseProtectedAreas,
   parseWorkPacket,
+  requestChecks,
   projectMonthlySpendCents,
   protectedAreasTouched,
 } from '../src/factory.ts';
@@ -212,6 +213,27 @@ test('cleanMonthlyBudget: null clears, valid cents set, everything else rejected
   assert.equal(cleanMonthlyBudget(100.5), false);
   assert.equal(cleanMonthlyBudget('abc'), false);
   assert.equal(cleanMonthlyBudget(true), false);
+});
+
+test('requestChecks: absent or blank means no requested checks', () => {
+  assert.deepEqual(requestChecks(undefined), []);
+  assert.deepEqual(requestChecks(''), []);
+  assert.deepEqual(requestChecks('   \n\t\r\n  '), []);
+});
+
+test('requestChecks: wrong type, too many checks or an overlong check are rejected', () => {
+  assert.equal(requestChecks(null), false);
+  assert.equal(requestChecks(false), false);
+  assert.equal(requestChecks(['a']), false);
+  assert.equal(requestChecks(Array.from({ length: 9 }, (_, i) => `check ${i + 1}`).join('\n')), false);
+  assert.equal(requestChecks(`ok\n${'x'.repeat(281)}`), false);
+  assert.equal(requestChecks(`ok\n${'x'.repeat(2401)}`), false);
+});
+
+test('requestChecks: trims CRLF lines and accepts exactly eight checks', () => {
+  assert.deepEqual(requestChecks('  first thing done  \r\n\rsecond thing done\n\n'), ['first thing done', 'second thing done']);
+  const eight = Array.from({ length: 8 }, (_, i) => ` check ${i + 1} `).join('\n');
+  assert.deepEqual(requestChecks(eight), Array.from({ length: 8 }, (_, i) => `check ${i + 1}`));
 });
 
 test('cleanWorkPacket: null clears, shape enforced, false when invalid', () => {

@@ -51,7 +51,7 @@ import { connectorProxyEnv } from './connector-proxy.mjs';
 import { capture, simulatorShot } from './shot.mjs';
 import { createCredentialGuard } from './varlock.mjs';
 
-const VERSION = '2.13.2';
+const VERSION = '2.13.3';
 /** How many times a run whose agent stopped without its report is asked to finish. */
 const FINISH_NUDGES = 2;
 const HEARTBEAT_MS = 30_000;
