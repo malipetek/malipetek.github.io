@@ -1,6 +1,7 @@
 import type { Env } from './shared.ts';
 import { PLACEHOLDER_DEPLOY } from './sites.ts';
 import { parseWatchmenConfig } from './watchmen.ts';
+import { readSignals } from './readinessSignals.ts';
 
 // A point-in-time read. Never provision, advance a site, run a check or call a provider here.
 // The receipt must belong to this primary site. A project-wide successful run is not proof.
@@ -76,9 +77,14 @@ const registry = {
 export async function websiteAssessment(env: Env, projectId: string, assessedAt = Math.floor(Date.now() / 1000)) {
   const evidence = await env.DB.prepare(evidenceSql).bind(PLACEHOLDER_DEPLOY, projectId).first<Evidence>();
   if (!evidence) return null;
-  const findings = Object.entries(registry).map(([capability, evaluate]) => ({
-    capability, ...evaluate(evidence, assessedAt),
-  }));
+  const signals = evidence.site && evidence.desired && release(evidence, assessedAt).state === 'recorded'
+    ? await readSignals(env, projectId, evidence.site, evidence.desired, assessedAt)
+    : null;
+  const findings = Object.entries(registry).map(([capability, evaluate]) => {
+    if (signals && capability === 'monitoring') return { capability, ...signals.monitoring };
+    if (signals && capability === 'recovery') return { capability, ...signals.recovery };
+    return { capability, ...evaluate(evidence, assessedAt) };
+  });
   const needsSetup = findings.some(f => ['missing', 'stale', 'failed'].includes(f.state));
   return {
     projectId, template: 'website_maintenance', assessedAt,

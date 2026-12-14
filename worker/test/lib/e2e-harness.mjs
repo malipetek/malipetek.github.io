@@ -612,7 +612,7 @@ function defaultTranslation(ask, content) {
 
 /** Run the portal's D1 migrations into a throwaway state folder. */
 export function migrateDatabase(stateDir, { kb = false } = {}) {
-  execFileSync('npx', ['wrangler', 'd1', 'migrations', 'apply', DB_NAME, '--local', '--persist-to', stateDir], { cwd: WORKER_DIR, stdio: 'pipe' });
+  execFileSync('npx', ['wrangler', 'd1', 'migrations', 'apply', DB_NAME, '--local', '--persist-to', stateDir], { cwd: WORKER_DIR, stdio: 'pipe', maxBuffer: 16 * 1024 * 1024 });
   if (kb) {
     execFileSync('npx', ['wrangler', 'd1', 'execute', 'KB_DB', '--local', '--persist-to', stateDir, '--file', join(WORKER_DIR, 'test', 'kb-schema.sql')], {
       cwd: WORKER_DIR,

@@ -152,6 +152,8 @@ import { registerProjectCollaborationRoutes } from './projectCollaboration.ts';
 import { ensureRepo, useClientRepo, installationToken, verifyProjectGitHub } from './ghapp.ts';
 import { accessFor, authorizeWorkbenchRoute, canWorkProject, isSuperAdmin, ownsProject, projectScope, sealProjectSecret, openProjectSecret } from './projectAccess.ts';
 import { websiteAssessment } from './websiteAssessment.ts';
+import { captureAssessment } from './evidenceHistory.ts';
+import { recordIntervention } from './interventions.ts';
 import { hasVaultKey } from './vault.ts';
 import { moveSite, moveTicket, promotePrimary } from './move.ts';
 import { runIntake } from './intake.ts';
@@ -4272,6 +4274,10 @@ portal.patch('/admin/tickets/:id', async (c) => {
     );
   }
   if (statements.length) await env.DB.batch(statements);
+  if (transitioned && status === 'approved' && ticket.status === 'in_progress' && effectiveProject) {
+    await recordIntervention(env, effectiveProject, c.get('user').id, ticket.id, 'retry')
+      .catch(() => console.error('retry_record_failed'));
+  }
 
   // A system task's "client" is Ali himself; he does not need mail about it.
   if (transitioned && status && ticket.kind === 'client') c.executionCtx.waitUntil(notifyClientOfStatus(env, ticket, status, bill));
@@ -5280,7 +5286,12 @@ portal.get('/admin/projects/:id/digest', async (c) => {
 
 /** Run the project's watchmen now, by hand. */
 portal.post('/admin/projects/:id/watchmen/run', async (c) => {
-  const results = await runProjectWatchmen(c.env, { projectId: c.req.param('id') });
+  const projectId = c.req.param('id');
+  const results = await runProjectWatchmen(c.env, { projectId });
+  if (results.some((r) => r.projectId === projectId && r.checksRun > 0)) {
+    await captureAssessment(c.env, projectId, c.get('user').id)
+      .catch(() => console.error('assessment_capture_failed'));
+  }
   return reply(c, { ok: true, result: results[0] ?? null });
 });
 
