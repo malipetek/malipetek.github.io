@@ -108,6 +108,14 @@ export function cleanMonthlyBudget(raw: unknown): number | null | false {
   return false;
 }
 
+/** Observable outcomes requested with a ticket: one trimmed line each, or false. */
+export function requestChecks(raw: unknown): string[] | false {
+  if (raw === undefined) return [];
+  if (typeof raw !== 'string' || raw.length > 2400) return false;
+  const checks = raw.split(/\r\n?|\n/).map(line => line.trim()).filter(Boolean);
+  return checks.length <= 8 && checks.every(check => check.length <= MAX_RULE_CHARS) ? checks : false;
+}
+
 /** A validated work packet, null to clear, false when the input is unusable. */
 export function cleanWorkPacket(raw: unknown): WorkPacket | null | false {
   if (raw === null) return null;

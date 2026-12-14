@@ -259,13 +259,14 @@ export const CLIENT_TOOLS: ClientTool[] = [
     name: 'portal_file_request',
     title: 'File a request',
     description:
-      'Ask for a change or a new piece of work. Write it the way you would to a person: what you want and why. Nothing starts until a developer has read it. Pass project_id from portal_projects when it is about one of them.',
+      'Ask for a change or a new piece of work. Write it the way you would to a person: what you want and why. Budgeted Autopilot requests may start automatically. Pass project_id from portal_projects when it is about one of them.',
     inputSchema: {
       type: 'object',
       properties: {
         title: { type: 'string', description: 'A short title, up to 140 characters.' },
         body: { type: 'string', description: 'What is needed, in full.' },
         project_id: { type: 'string', description: 'Optional: the project it is about.' },
+        success_criteria: { type: 'string', description: 'For an existing project, up to eight observable results, one per line, at most 280 characters each.' },
         attention: ATTENTION,
         budget_usd: { type: 'integer', description: 'Optional ceiling in whole dollars (1–10000). Work pauses when the cost reaches it.' },
       },
@@ -1065,6 +1066,7 @@ export async function callClientTool(env: Env, ctx: Ctx, token: string | null, n
         title: args.title,
         body: args.body,
         projectId: args.project_id,
+        successCriteria: args.success_criteria,
         attention: args.attention,
         budgetCents: dollars(args.budget_usd),
       });

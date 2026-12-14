@@ -129,6 +129,16 @@ no session id (the pre-`--json` behaviour).
 - `projects.<slug>.verify` — a command run in the worktree after the agent
   finishes. A failure marks the run failed. It comes from this file, never from
   the brief.
+- `projects.<slug>.delegateOutcomes` — explicit opt-in for serial outcome
+  delegation on an already approved client request with 2–8 requested checks.
+  It only applies to first-pass, uncapped native Harness runs (`dsh`, `dsh-go`;
+  never retries, proposals, first previews, meter-capped runs or ACP executors)
+  and requires `verify`. Up to four bounded assignments run one at a time in
+  the same worktree; every assignment report starts `TASK_READY` or
+  `TASK_BLOCKED`, then one fresh integration session checks the combined full
+  request. Assignment prompts instruct workers not to delegate, publish or file
+  tickets; any blocked or missing report stops the run. `verify` still runs
+  once afterward against the combined checkout.
 - `push` — `'none'`, `'branch'`, or a branch name, per project or node-wide.
   `'main'` means the main line (resolved through `defaultBranch`); `'preview'`
   or any other name is that branch literally, so a client can look at a change
