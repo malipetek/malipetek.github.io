@@ -87,9 +87,9 @@ export const EVERYAPP_MCP_CHECK = 'everyapp-mcp';
 const MAX_DETAIL_BYTES = 24 * 1024;
 
 const GATEWAY_BLOCKING_FIXES = new Set(['GATEWAY_NOT_INSTALLED', 'GATEWAY_NOT_UPLOADED', 'NO_OWNER', 'GATEWAY_CHANGED', 'BINDINGS_DIFFER']);
-const APP_SETTLING_FIXES = new Set(['APP_BINDING', 'CERT_PENDING', 'DEPLOY_RUNNING']);
+export const APP_SETTLING_FIXES = new Set(['APP_BINDING', 'CERT_PENDING', 'DEPLOY_RUNNING']);
 const KEY_NEXT_CODES = new Set(['AI_KEY', 'PROVIDER_KEY']);
-const LIVE_APP_STATUSES = new Set(['live', 'active']);
+export const LIVE_APP_STATUSES = new Set(['live', 'active']);
 
 /**
  * Text from a report, made safe to store, log or show: the one-use owner link
@@ -787,6 +787,35 @@ everyapp.get('/portal/projects/:id/everyapp', async (c) => {
   });
 });
 
+/**
+ * Ask a fleet node for a fresh `everyapp status --json`: one open system task
+ * per project. Shared by the admin refresh route and the app-scoped
+ * `/factory/tenants/:tenantId/artifacts/:id/everyapp/refresh` (the report lands
+ * on the same `project_integration_checks` row either way).
+ */
+export async function queueEveryAppStatusRefresh(
+  env: Env,
+  input: { projectId: string; userId: string; accountId?: string | null },
+): Promise<{ ticketId: number | null; queued: boolean }> {
+  const title = 'EveryApp: refresh gateway status';
+  const open = await env.DB.prepare(
+    `SELECT id FROM tickets WHERE project_id = ? AND kind = 'system' AND title = ? AND status IN ('new','approved','in_progress') ORDER BY id DESC LIMIT 1`,
+  ).bind(input.projectId, title).first<{ id: number }>();
+  if (open) return { ticketId: open.id, queued: false };
+  const t = now();
+  const row = await env.DB.prepare(
+    `INSERT INTO tickets (user_id, project_id, title, status, kind, source, requires, attention, created_at, updated_at)
+     VALUES (?, ?, ?, 'approved', 'system', 'everyapp', ?, 'auto', ?, ?) RETURNING id`,
+  ).bind(input.userId, input.projectId, title, JSON.stringify(['everyapp-cli']), t, t).first<{ id: number }>();
+  if (row) {
+    const account = input.accountId ? ` --account-id ${input.accountId}` : '';
+    await env.DB.prepare('INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, ?, ?, 1, ?)')
+      .bind(row.id, 'ali', `Run \`everyapp status --json${account}\` (read only) and POST the events to /node/projects/${input.projectId}/everyapp/status. Change nothing.`, t)
+      .run();
+  }
+  return { ticketId: row?.id ?? null, queued: true };
+}
+
 /** 2. Ask a fleet node for a fresh `everyapp status --json`: one open system task per project. */
 everyapp.post('/admin/projects/:id/everyapp/refresh', async (c) => {
   const user = await person(c);
@@ -796,22 +825,8 @@ everyapp.post('/admin/projects/:id/everyapp/refresh', async (c) => {
   if (!project) return reply(c, { error: 'not_found' }, 404);
   const target = readDeployTarget(project.deploy_target);
   if (target?.provider !== 'everyapp') return reply(c, { error: 'not_everyapp' }, 400);
-  const title = 'EveryApp: refresh gateway status';
-  const open = await c.env.DB.prepare(
-    `SELECT id FROM tickets WHERE project_id = ? AND kind = 'system' AND title = ? AND status IN ('new','approved','in_progress') ORDER BY id DESC LIMIT 1`,
-  ).bind(project.id, title).first<{ id: number }>();
-  if (open) return reply(c, { ok: true, ticketId: open.id, queued: false });
-  const t = now();
-  const row = await c.env.DB.prepare(
-    `INSERT INTO tickets (user_id, project_id, title, status, kind, source, requires, attention, created_at, updated_at)
-     VALUES (?, ?, ?, 'approved', 'system', 'everyapp', ?, 'auto', ?, ?) RETURNING id`,
-  ).bind(user.id, project.id, title, JSON.stringify(['everyapp-cli']), t, t).first<{ id: number }>();
-  if (row) {
-    await c.env.DB.prepare('INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, ?, ?, 1, ?)')
-      .bind(row.id, 'ali', `Run \`everyapp status --json --account-id ${target.accountId}\` (read only) and POST the events to /node/projects/${project.id}/everyapp/status. Change nothing.`, t)
-      .run();
-  }
-  return reply(c, { ok: true, ticketId: row?.id ?? null, queued: true });
+  const queued = await queueEveryAppStatusRefresh(c.env, { projectId: project.id, userId: user.id, accountId: target.accountId });
+  return reply(c, { ok: true, ...queued });
 });
 
 /** A live grant the project may use that covers `accountId`, or the reason there is none. */
