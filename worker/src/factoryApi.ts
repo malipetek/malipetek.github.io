@@ -8,7 +8,7 @@
  * HMAC-SHA256 signatures via `verifyWebhookIngress` (C3).
  */
 import { Hono } from 'hono';
-import { type HonoEnv } from './shared.ts';
+import { type Env, type HonoEnv } from './shared.ts';
 import { agentUser, sessionUser } from './portal.ts';
 import {
   assignTenantRole,
@@ -53,6 +53,7 @@ import {
 import {
   createArtifact,
   deployToPreview,
+  getArtifact,
   invokePortalAppOperation,
   listArtifacts,
   promoteToProduction,
@@ -60,12 +61,25 @@ import {
   stageRelease,
   createProductionAppRuntimeAdapter,
   type AppKind,
+  type ArtifactRecord,
   type AppSlot,
   type ArtifactMode,
 } from './portalApps.ts';
 import {
+  artifactRuntimeView,
+  bindEveryAppTarget,
+  discoverAppGateways,
+  everyAppOperations,
+  publicBinding,
+  readAppBinding,
+  runtimeProjectIdFor,
+} from './everyappApp.ts';
+import { queueEveryAppStatusRefresh } from './everyapp.ts';
+import { connectGateway, everyAppConnectorSlug, everyAppToolCallBody, syncEveryAppToolsForProject } from './everyappConnector.ts';
+import {
   approveAndExecuteQueuedWrite,
   bindConnector,
+  invokeConnectorOperation,
   registerConnector,
   registerIngressEndpoint,
   rejectQueuedWrite,
@@ -73,6 +87,7 @@ import {
   type ConnectorAuthKind,
   type ConnectorDefinition,
   type IngressKind,
+  type InvokeResult,
 } from './connectors.ts';
 import { pinModel, publishEvent, type EventSource, type ModelStepType, type PinScopeType } from './eventBus.ts';
 import {
@@ -401,6 +416,200 @@ factoryApi.post('/factory/tenants/:tenantId/artifacts/:id/rollback', async (c) =
   } catch (err) {
     return c.json({ error: String((err as Error).message || 'rollback_error') }, 400);
   }
+});
+
+/* ==================== P3b: App-scoped EveryApp runtime ====================
+ *
+ * An `external_target` artifact binds its own Gateway app in its manifest —
+ * the project's `deploy_target` (which a website may already use) is never
+ * touched. The status report and tool-sync check live on the artifact's
+ * project (for a product app, the product's main project); the connector
+ * stays one per (tenant, gateway).
+ */
+
+factoryApi.get('/factory/tenants/:tenantId/artifacts/:id/runtime', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const artifactId = c.req.param('id');
+  const check = await requireGrant(c, tenantId, 'artifact:read', `artifact:${artifactId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const artifact = await getArtifact(c.env, tenantId, artifactId);
+  if (!artifact) return c.json({ error: 'not_found' }, 404);
+  return c.json(await artifactRuntimeView(c.env, artifact));
+});
+
+factoryApi.put('/factory/tenants/:tenantId/artifacts/:id/target', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const artifactId = c.req.param('id');
+  const check = await requireGrant(c, tenantId, 'artifact:write', `artifact:${artifactId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const artifact = await getArtifact(c.env, tenantId, artifactId);
+  if (!artifact) return c.json({ error: 'not_found' }, 404);
+  const body = await c.req.json().catch(() => null);
+  const out = await bindEveryAppTarget(c.env, { artifact, body, actorId: c.get('factoryUser').id });
+  if (!out.ok) return c.json({ error: out.error, ...(out.accounts ? { accounts: out.accounts } : {}) }, 400);
+  const updated = await getArtifact(c.env, tenantId, artifactId);
+  return c.json({
+    ok: true,
+    binding: publicBinding(out.binding),
+    cloudflareWrites: 0,
+    runtime: updated ? await artifactRuntimeView(c.env, updated) : null,
+  });
+});
+
+/** App-scoped EveryApp routes need a validated manifest binding first. */
+async function boundArtifact(
+  env: Env,
+  tenantId: string,
+  artifactId: string,
+): Promise<{ artifact: ArtifactRecord; binding: NonNullable<ReturnType<typeof readAppBinding>>; projectId: string | null } | { error: string; status: 400 | 404 }> {
+  const artifact = await getArtifact(env, tenantId, artifactId);
+  if (!artifact) return { error: 'not_found', status: 404 };
+  const binding = readAppBinding(artifact.manifest);
+  if (!binding) return { error: 'not_bound', status: 400 };
+  return { artifact, binding, projectId: await runtimeProjectIdFor(env, artifact) };
+}
+
+/**
+ * The Gateways this artifact may bind to — the owner's already-used ones
+ * included (many apps share one Gateway; "claimed" is fine here) — plus the
+ * Cloudflare grants `PUT /target` accepts, so no ids are ever typed by hand.
+ * Read-only: it only collects what D1 already knows, it never probes.
+ */
+factoryApi.get('/factory/tenants/:tenantId/artifacts/:id/everyapp/gateways', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const artifactId = c.req.param('id');
+  const check = await requireGrant(c, tenantId, 'artifact:read', `artifact:${artifactId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const artifact = await getArtifact(c.env, tenantId, artifactId);
+  if (!artifact) return c.json({ error: 'not_found' }, 404);
+  if (artifact.mode !== 'external_target') return c.json({ error: 'not_external_target' }, 400);
+  return c.json({ ok: true, ...(await discoverAppGateways(c.env, artifact)) });
+});
+
+factoryApi.post('/factory/tenants/:tenantId/artifacts/:id/everyapp/refresh', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const artifactId = c.req.param('id');
+  const check = await requireGrant(c, tenantId, 'artifact:write', `artifact:${artifactId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const bound = await boundArtifact(c.env, tenantId, artifactId);
+  if ('error' in bound) return c.json({ error: bound.error }, bound.status);
+  if (!bound.projectId) return c.json({ error: 'no_project' }, 400);
+  const queued = await queueEveryAppStatusRefresh(c.env, {
+    projectId: bound.projectId,
+    userId: c.get('factoryUser').id,
+    accountId: bound.binding.accountId,
+  });
+  return c.json({ ok: true, ...queued });
+});
+
+factoryApi.post('/factory/tenants/:tenantId/artifacts/:id/everyapp/connect', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const artifactId = c.req.param('id');
+  const check = await requireGrant(c, tenantId, 'connector:bind', `artifact:${artifactId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const bound = await boundArtifact(c.env, tenantId, artifactId);
+  if ('error' in bound) return c.json({ error: bound.error }, bound.status);
+  const body = (await c.req.json().catch(() => ({}))) as { returnTo?: string } | null;
+  try {
+    const out = await connectGateway(c.env, {
+      tenantId,
+      projectId: bound.projectId ?? undefined,
+      userId: c.get('factoryUser').id,
+      gatewayDomain: bound.binding.gatewayDomain,
+      returnTo: typeof body?.returnTo === 'string' ? body.returnTo : undefined,
+    });
+    return c.json({ ok: true, authorizeUrl: out.authorizeUrl, connectorId: out.connectorId, slug: out.slug });
+  } catch (err) {
+    const code = err instanceof Error && /^[a-z0-9_:-]{1,80}$/i.test(err.message) ? err.message : 'everyapp_connect_failed';
+    return c.json({ error: code }, 400);
+  }
+});
+
+factoryApi.post('/factory/tenants/:tenantId/artifacts/:id/everyapp/sync-tools', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const artifactId = c.req.param('id');
+  const check = await requireGrant(c, tenantId, 'connector:write', `artifact:${artifactId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const bound = await boundArtifact(c.env, tenantId, artifactId);
+  if ('error' in bound) return c.json({ error: bound.error }, bound.status);
+  if (!bound.projectId) return c.json({ error: 'no_project' }, 400);
+  try {
+    const out = await syncEveryAppToolsForProject(c.env, {
+      tenantId,
+      projectId: bound.projectId,
+      gatewayDomain: bound.binding.gatewayDomain,
+    });
+    const operations = everyAppOperations(out.operations, bound.binding.appId);
+    return c.json({ ok: true, toolCount: out.toolCount, appToolCount: operations.length, apps: out.apps, compact: out.compact, operations });
+  } catch (err) {
+    const code = err instanceof Error && /^[a-z0-9_:-]{1,80}$/i.test(err.message) ? err.message : 'everyapp_sync_failed';
+    return c.json({ error: code }, 400);
+  }
+});
+
+/**
+ * Call one of this app's own synced tools through the gateway connector.
+ * Only operations `everyAppOperations` attributes to the bound appId run — a
+ * foreign or unknown name is refused before any token is touched. Reads
+ * execute; writes land in the deferred outbox for a person's approval (C5).
+ */
+factoryApi.post('/factory/tenants/:tenantId/artifacts/:id/everyapp/invoke', async (c) => {
+  const tenantId = c.req.param('tenantId');
+  const artifactId = c.req.param('id');
+  const check = await requireGrant(c, tenantId, 'artifact:write', `artifact:${artifactId}`);
+  if (!check.ok) return c.json({ error: 'forbidden', reason: check.reason }, 403);
+  const user = c.get('factoryUser');
+  const body = (await c.req.json().catch(() => null)) as { operation?: unknown; input?: unknown } | null;
+  const operation = typeof body?.operation === 'string' ? body.operation.trim() : '';
+  if (!operation) return c.json({ error: 'operation_required' }, 400);
+  if (body?.input !== undefined && (typeof body.input !== 'object' || body.input === null || Array.isArray(body.input))) {
+    return c.json({ error: 'bad_input' }, 400);
+  }
+  const input = (body?.input ?? {}) as Record<string, unknown>;
+  const bound = await boundArtifact(c.env, tenantId, artifactId);
+  if ('error' in bound) return c.json({ error: bound.error }, bound.status);
+  const slug = await everyAppConnectorSlug(bound.binding.gatewayDomain);
+  const connector = await c.env.DB.prepare('SELECT id, definition_json FROM connectors WHERE tenant_id = ? AND slug = ?')
+    .bind(tenantId, slug)
+    .first<{ id: string; definition_json: string }>();
+  if (!connector) return c.json({ error: 'connector_not_found' }, 400);
+  const bindingRow = await c.env.DB.prepare(
+    `SELECT id FROM connector_bindings WHERE tenant_id = ? AND connector_id = ? AND status = 'active'
+      ORDER BY (project_id = ?) DESC, created_at DESC LIMIT 1`,
+  ).bind(tenantId, connector.id, bound.projectId ?? '').first<{ id: string }>();
+  if (!bindingRow) return c.json({ error: 'connector_not_connected' }, 400);
+  let definition: { operations?: unknown } = {};
+  try { definition = JSON.parse(connector.definition_json || '{}') as { operations?: unknown }; } catch { definition = {}; }
+  const op = everyAppOperations(definition.operations, bound.binding.appId).find((o) => o.name === operation);
+  if (!op) return c.json({ error: 'app_operation_not_found' }, 400);
+  const grants = await resolvePrincipalGrants(c.env, tenantId, 'human', user.id);
+  let result: InvokeResult;
+  try {
+    result = await invokeConnectorOperation(c.env, {
+      tenantId,
+      projectId: bound.projectId ?? undefined,
+      bindingId: bindingRow.id,
+      operation,
+      resource: `artifact:${artifactId}`,
+      params: { name: operation, arguments: input },
+      body: everyAppToolCallBody(operation, input),
+      principalType: 'human',
+      principalId: user.id,
+      callerGrants: grants,
+      ...(op.effect === 'read' ? {} : { writeMode: 'deferred_outbox' as const }),
+    });
+  } catch (err) {
+    // Token and transport failures stay error codes — never the token or URL.
+    const code = err instanceof Error && /^[a-z0-9_:-]{1,80}$/i.test(err.message) ? err.message : 'everyapp_invoke_failed';
+    return c.json({ ok: false, status: 'failed', reason: code }, 400);
+  }
+  if (result.status === 'blocked') return c.json({ ok: false, status: 'blocked', reason: result.reason }, 403);
+  if (result.status === 'executed') {
+    const ok = result.httpStatus < 400;
+    return c.json({ ok, status: 'executed', httpStatus: result.httpStatus, data: result.data }, ok ? 200 : 400);
+  }
+  if (result.status === 'queued') return c.json({ ok: true, status: 'queued', data: { queuedWriteId: result.queuedWriteId } });
+  return c.json({ ok: true, status: 'dry_run', data: result.preview });
 });
 
 /* ==================== P4: Connectors & Queued Writes ==================== */

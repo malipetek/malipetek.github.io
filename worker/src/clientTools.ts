@@ -604,6 +604,75 @@ export const CLIENT_TOOLS: ClientTool[] = [
     readOnly: false,
   },
   {
+    name: 'factory_app_runtime',
+    title: 'App runtime state',
+    description: 'One artifact\'s runtime card: how it runs (portal | everyapp | external), the honest state (ready | draft | unbound | needs_setup | unknown) with reasons, its Gateway binding, the last status report, its own operations, and the secrets it still needs.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tenant_id: { type: 'string' },
+        artifact_id: { type: 'string', description: 'Artifact id from factory_artifacts.' },
+      },
+      required: ['tenant_id', 'artifact_id'],
+      additionalProperties: false,
+    },
+    readOnly: true,
+  },
+  {
+    name: 'factory_app_gateways',
+    title: 'Bindable Gateways',
+    description: 'The EveryApp gateways an external_target app may bind to: the owner\'s already-used ones (claimed included — many apps share a Gateway), each with the apps already on it, plus the Cloudflare connections and accounts factory_app_bind accepts. Read-only; nothing is probed.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tenant_id: { type: 'string' },
+        artifact_id: { type: 'string' },
+      },
+      required: ['tenant_id', 'artifact_id'],
+      additionalProperties: false,
+    },
+    readOnly: true,
+  },
+  {
+    name: 'factory_app_bind',
+    title: 'Bind an app to a Gateway',
+    description: 'Bind an external_target artifact to one app on the client\'s EveryApp gateway. Recorded in the artifact\'s manifest only — the project\'s deploy_target is never touched and nothing is sent to Cloudflare. connection_id and account_id name the project owner\'s Cloudflare grant the app deploys under.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tenant_id: { type: 'string' },
+        artifact_id: { type: 'string' },
+        gateway_domain: { type: 'string', description: 'Gateway host, e.g. apps.client.example' },
+        app_id: { type: 'string', description: 'The app\'s id on the Gateway (lowercase, dashes)' },
+        connection_id: { type: 'integer', description: 'The owner\'s cloudflare_connections id' },
+        account_id: { type: 'string', description: 'The 32-hex Cloudflare account id covered by that grant' },
+        adopted: { type: 'boolean', description: 'True when the app already runs on the Gateway' },
+        access: { type: 'string', enum: ['on', 'off'] },
+        production_branch: { type: 'string' },
+      },
+      required: ['tenant_id', 'artifact_id', 'gateway_domain', 'app_id', 'connection_id', 'account_id'],
+      additionalProperties: false,
+    },
+    readOnly: false,
+  },
+  {
+    name: 'factory_app_everyapp',
+    title: 'App EveryApp action',
+    description: 'Run one EveryApp action for a bound app: refresh (queue a fleet `everyapp status --json` probe), connect (start the Gateway\'s OAuth consent; returns authorizeUrl), or sync_tools (re-read the Gateway\'s tools into the connector; returns this app\'s operations only).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tenant_id: { type: 'string' },
+        artifact_id: { type: 'string' },
+        action: { type: 'string', enum: ['refresh', 'connect', 'sync_tools'] },
+        return_to: { type: 'string', description: 'Where the Gateway sends the owner after consent (connect only)' },
+      },
+      required: ['tenant_id', 'artifact_id', 'action'],
+      additionalProperties: false,
+    },
+    readOnly: false,
+  },
+  {
     name: 'factory_automations',
     title: 'Tenant automations',
     description: 'List P5 automations for a tenant (optionally filtered by project_id).',
@@ -1146,6 +1215,44 @@ export async function callClientTool(env: Env, ctx: Ctx, token: string | null, n
       return factoryCall(env, ctx, token, 'POST', `/factory/tenants/${tid}/artifacts`, {
         productId, projectId, name: text('name'), slug: text('slug'), mode: text('mode'), appKind: text('app_kind') ?? null,
       });
+    }
+    case 'factory_app_runtime': {
+      const tid = encodeURIComponent(String(args.tenant_id ?? '').trim());
+      const aid = encodeURIComponent(String(args.artifact_id ?? '').trim());
+      if (!tid || !aid) throw new Error('bad_request: tenant_id and artifact_id are required.');
+      return factoryCall(env, ctx, token, 'GET', `/factory/tenants/${tid}/artifacts/${aid}/runtime`);
+    }
+    case 'factory_app_gateways': {
+      const tid = encodeURIComponent(String(args.tenant_id ?? '').trim());
+      const aid = encodeURIComponent(String(args.artifact_id ?? '').trim());
+      if (!tid || !aid) throw new Error('bad_request: tenant_id and artifact_id are required.');
+      return factoryCall(env, ctx, token, 'GET', `/factory/tenants/${tid}/artifacts/${aid}/everyapp/gateways`);
+    }
+    case 'factory_app_bind': {
+      const tid = encodeURIComponent(String(args.tenant_id ?? '').trim());
+      const aid = encodeURIComponent(String(args.artifact_id ?? '').trim());
+      if (!tid || !aid) throw new Error('bad_request: tenant_id and artifact_id are required.');
+      const body: Record<string, unknown> = {
+        provider: 'everyapp',
+        gatewayDomain: args.gateway_domain,
+        appId: args.app_id,
+        connectionId: args.connection_id,
+        accountId: args.account_id,
+      };
+      if (args.adopted !== undefined) body.adopted = args.adopted === true;
+      if (args.access !== undefined) body.access = args.access;
+      if (args.production_branch !== undefined) body.productionBranch = args.production_branch;
+      return factoryCall(env, ctx, token, 'PUT', `/factory/tenants/${tid}/artifacts/${aid}/target`, body);
+    }
+    case 'factory_app_everyapp': {
+      const tid = encodeURIComponent(String(args.tenant_id ?? '').trim());
+      const aid = encodeURIComponent(String(args.artifact_id ?? '').trim());
+      if (!tid || !aid) throw new Error('bad_request: tenant_id and artifact_id are required.');
+      const action = String(args.action ?? '');
+      const endpoint = action === 'refresh' ? 'refresh' : action === 'connect' ? 'connect' : action === 'sync_tools' ? 'sync-tools' : null;
+      if (!endpoint) throw new Error('bad_request: action must be refresh, connect or sync_tools.');
+      const body = endpoint === 'connect' && typeof args.return_to === 'string' && args.return_to.trim() ? { returnTo: args.return_to.trim() } : {};
+      return factoryCall(env, ctx, token, 'POST', `/factory/tenants/${tid}/artifacts/${aid}/everyapp/${endpoint}`, body);
     }
     case 'factory_automations': {
       const tid = encodeURIComponent(String(args.tenant_id ?? '').trim());
