@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 
-import { api, canonicalRepo, fetchCredentials, runTokenFor, stepSink } from './node.mjs';
+import { api, canonicalRepo, fetchCredentials, postRunResult, runTokenFor, stepSink } from './node.mjs';
 import { connectorProxyEnv, createRunConnectorProxyClient, invokeConnectorProxy } from './connector-proxy.mjs';
 import { connectorProxySection } from './prompt.mjs';
 import { runEnv } from './executors.mjs';
@@ -210,4 +210,33 @@ test('canonicalRepo normalizes HTTPS, token-embedded HTTPS, SSH, .git, slash, an
     canonicalRepo('https://github.com/malipetek/petekkoleji.com.tr'),
     canonicalRepo('https://github.com/petekkoleji/petekkoleji.com'),
   );
+});
+
+test('an HTTP 413 result is retried once without the diff, preserving cost and branch; other statuses are not retried', async () => {
+  const portal = await portalDouble((req) => (req.body.diff ? { status: 413, json: { error: 'too_large' } } : { status: 200, json: {} }));
+  try {
+    const cfg = config(portal.endpoint);
+    const report = { ok: true, summary: 'large', diff: 'x'.repeat(100), diffStat: 'big', costUsd: 0.25, branch: 'ticket-1-run2', verify: { ok: true } };
+    const out = await postRunResult(cfg, 77, report, 'rtk_run');
+    assert.equal(out.retried, true);
+    const calls = portal.seen.filter((r) => r.path === '/node/runs/77/result');
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].body.ok, false);
+    assert.equal(calls[1].body.summary, 'Report exceeded upload limit; review the saved branch.');
+    assert.equal(calls[1].body.diff, '');
+    assert.equal(calls[1].body.diffStat, 'Full diff omitted: upload limit.');
+    assert.equal(calls[1].body.verify, undefined);
+    assert.equal(calls[1].body.costUsd, 0.25);
+    assert.equal(calls[1].body.branch, 'ticket-1-run2');
+  } finally {
+    await portal.close();
+  }
+
+  const forbidden = await portalDouble(() => ({ status: 403, json: { error: 'lease_lost' } }));
+  try {
+    await assert.rejects(postRunResult(config(forbidden.endpoint), 78, { ok: false, summary: 'x', diff: 'large' }), /403/);
+    assert.equal(forbidden.seen.length, 1);
+  } finally {
+    await forbidden.close();
+  }
 });

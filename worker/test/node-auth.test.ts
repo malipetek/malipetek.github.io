@@ -301,10 +301,11 @@ test('claim: a project-scoped token never takes tenant-B work from a shared phys
     body: JSON.stringify({ nodeId: 'mac-a' }),
   }, env);
   assert.equal(res.status, 200);
-  const body = (await res.json()) as { ticket?: { id: number; slug?: string }; runToken?: string };
+  const body = (await res.json()) as { ticket?: { id: number; slug?: string }; runToken?: string; runExpiresAt?: number };
   assert.equal(body.ticket?.id, 1);
   assert.equal(body.ticket?.slug, 'proj-a');
   assert.ok(body.runToken?.startsWith('rtk_'));
+  assert.ok(Number.isFinite(body.runExpiresAt) && body.runExpiresAt! > Math.floor(Date.now() / 1000));
   assert.equal((sql.prepare(`SELECT status FROM tickets WHERE id = 1`).get() as any).status, 'in_progress');
   assert.equal((sql.prepare(`SELECT status FROM tickets WHERE id = 2`).get() as any).status, 'approved');
   const run = sql.prepare(`SELECT ticket_id FROM ticket_runs WHERE status = 'running'`).get() as any;
