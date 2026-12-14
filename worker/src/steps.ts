@@ -76,3 +76,22 @@ export async function readSteps(env: Env, runId: number, after = 0) {
   ]);
   return { found: run !== null, live: run?.status === 'running', steps: results ?? [] };
 }
+
+/** Client-safe outcome assignment counters for the ticket's latest acceptable run. */
+export async function assignmentProgress(env: Env, ticketId: number) {
+  const { results } = await env.DB.prepare(
+    `SELECT s.text,r.status FROM run_steps s JOIN ticket_runs r ON r.id = s.run_id WHERE s.run_id = (SELECT id FROM ticket_runs WHERE ticket_id = ? ORDER BY id DESC LIMIT 1) AND r.status IN ('running','ok') AND s.kind = 'node' AND s.text LIKE 'Outcome task %' ORDER BY s.seq LIMIT 9`,
+  )
+    .bind(ticketId)
+    .all<{ text: string; status: string }>();
+  if (!results?.length) return null;
+  let total = 0;
+  for (const [index, row] of results.entries()) {
+    const match = /^Outcome task ([1-4])\/([2-4]) (started|reported)$/.exec(row.text);
+    if (!match) return null;
+    if (!index) total = Number(match[2]);
+    if (Number(match[2]) !== total || Number(match[1]) > total || Number(match[1]) !== Math.floor(index / 2) + 1 || match[3] !== (index % 2 ? 'reported' : 'started')) return null;
+  }
+  if (results[0].status === 'ok' && results.length !== total * 2) return null;
+  return { total, reported: Math.floor(results.length / 2) };
+}

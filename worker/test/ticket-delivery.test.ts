@@ -236,3 +236,47 @@ test('client receipt stays unknown instead of breaking or leaking delivery looku
     env.DB.prepare = prepare;
   }
 });
+
+test('client ticket detail reports bounded assignment progress without raw steps', async () => {
+  const { sql, getClientDetail } = await fixture();
+  sql.exec(`INSERT INTO tickets(id,user_id,project_id,title,status,kind,created_at,updated_at)
+    VALUES (1,'client','p1','Fix header','in_progress','client',1,1);
+  INSERT INTO ticket_runs(id,ticket_id,executor,status,started_at) VALUES (10,1,'dsh-go','running',10);
+  INSERT INTO run_steps(run_id,seq,at,kind,text) VALUES
+    (10,1,10,'node','Outcome task 1/2 started'),
+    (10,2,11,'node','Outcome task 1/2 reported'),
+    (10,3,12,'node','Outcome task 2/2 started'),
+    (10,4,13,'tool','Outcome task 2/2 reported'),
+    (10,5,14,'text','Outcome task 2/2 reported');`);
+
+  let detail = await getClientDetail(1);
+  assert.deepEqual(detail.assignments, { total: 2, reported: 1 });
+  assert.equal(JSON.stringify(detail.assignments).includes('Outcome task'), false);
+
+  sql.exec(`INSERT INTO run_steps(run_id,seq,at,kind,text) VALUES (10,6,15,'node','Outcome task 2/2 reported');
+    UPDATE ticket_runs SET status='ok', finished_at=20 WHERE id=10;
+    UPDATE tickets SET status='review' WHERE id=1;`);
+  detail = await getClientDetail(1);
+  assert.deepEqual(detail.assignments, { total: 2, reported: 2 });
+
+  sql.exec(`DELETE FROM run_steps WHERE run_id=10 AND seq=6;`);
+  detail = await getClientDetail(1);
+  assert.equal(detail.assignments, undefined);
+  sql.exec(`INSERT INTO run_steps(run_id,seq,at,kind,text) VALUES (10,6,15,'node','Outcome task 2/2 reported');
+    UPDATE ticket_runs SET status='running', finished_at=NULL WHERE id=10;`);
+  detail = await getClientDetail(1);
+  assert.deepEqual(detail.assignments, { total: 2, reported: 2 });
+
+  sql.exec(`INSERT INTO ticket_runs(id,ticket_id,executor,status,started_at) VALUES (11,1,'dsh-go','running',30);`);
+  detail = await getClientDetail(1);
+  assert.equal(detail.assignments, undefined);
+
+  sql.exec(`DELETE FROM ticket_runs WHERE id=11;
+    INSERT INTO run_steps(run_id,seq,at,kind,text) VALUES (10,7,16,'node','Outcome task 3/2 started');`);
+  detail = await getClientDetail(1);
+  assert.equal(detail.assignments, undefined);
+
+  sql.exec(`UPDATE ticket_runs SET status='failed' WHERE id=10;`);
+  detail = await getClientDetail(1);
+  assert.equal(detail.assignments, undefined);
+});

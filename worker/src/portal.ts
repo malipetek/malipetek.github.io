@@ -61,7 +61,7 @@ import { bridgeMessage, bridgeTitle, forAli, forClientMail, threadFor, translate
 import { inviteMail, INVITE_TTL_SECONDS, joinProjectNames } from './invites.ts';
 import { previewStrings, tFor } from '../../src/i18n/eager.js';
 import { closestLocale, fromAcceptLanguage, TRANSLATION_ENGINES, type TranslationEngine } from '../../src/lib/locales.js';
-import { readSteps } from './steps.ts';
+import { assignmentProgress, readSteps } from './steps.ts';
 import { i18nStatus, requestI18nSync, setI18nAuto } from './i18nSync.ts';
 import { healthMail, healthView, markHealthAlerted, runHealthChecks, type HealthCheck } from './health.ts';
 import { applyFix, AUTO_FIX_EVERY_SECONDS, NODE_COMMAND_TEXT, NODE_COMMANDS, queueNodeCommand, type FixDeps, type NodeCommand } from './maintenance.ts';
@@ -3454,13 +3454,20 @@ portal.get('/portal/tickets/:id', async (c) => {
   }));
   // Real before/after captures of the change, so the client sees what moved
   // without opening the preview. Signed URLs: an <img> cannot send the session.
-  const [screenshots, receipt] = await Promise.all([screenshotsFor(c.env, ticket.id as number, siteUrl(c.env)), clientReceipt(c.env, ticket)]);
+  const assignmentEvidence =
+    ticket.kind === 'client' && ['in_progress', 'review', 'done'].includes(String(ticket.status)) && ['running', 'ok'].includes(String(ticket.latest_run_status));
+  const [screenshots, receipt, assignments] = await Promise.all([
+    screenshotsFor(c.env, ticket.id as number, siteUrl(c.env)),
+    clientReceipt(c.env, ticket),
+    assignmentEvidence ? assignmentProgress(c.env, ticket.id as number).catch(() => null) : Promise.resolve(null),
+  ]);
   return reply(c, {
     ticket: { ...visible, mine, workPacket: parseWorkPacket(ticket.work_packet as string | null) },
     spawnedTicket,
     messages: clientMessages,
     screenshots,
     receipt,
+    ...(assignments ? { assignments } : {}),
   });
 });
 

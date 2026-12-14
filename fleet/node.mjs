@@ -50,8 +50,9 @@ import { FINISH_PROMPT, REVIEW_DIR, buildFollowUp, hasReport, buildPrompt, conne
 import { connectorProxyEnv } from './connector-proxy.mjs';
 import { capture, simulatorShot } from './shot.mjs';
 import { createCredentialGuard } from './varlock.mjs';
+import { outcomeTasks, runOutcomeTasks } from './outcomes.mjs';
 
-const VERSION = '2.13.3';
+const VERSION = '2.13.4';
 /** How many times a run whose agent stopped without its report is asked to finish. */
 const FINISH_NUDGES = 2;
 const HEARTBEAT_MS = 30_000;
@@ -96,7 +97,7 @@ function loadConfig() {
     Object.fromEntries(
       Object.entries(raw.projects ?? {}).map(([slug, value]) => {
         const p = typeof value === 'string' ? { path: value } : value;
-        return [slug, { path: expand(p.path), baseRef: p.baseRef, verify: p.verify, push: p.push }];
+        return [slug, { path: expand(p.path), baseRef: p.baseRef, verify: p.verify, push: p.push, delegateOutcomes: p.delegateOutcomes === true }];
       }),
     ),
   );
@@ -1193,7 +1194,7 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
       steps.push('node', `Running ${name}`);
       const exConfig = config.executors[name] ?? {};
       const resumeSessionId = resume && resume.executor === name ? resume.sessionId : undefined;
-      result = await EXECUTORS[name]({
+      const options = {
         prompt: resumeSessionId ? [buildFollowUp(ticket, attached.messages, previousRuns, checkout), factory, accounts, proxy].filter(Boolean).join('\n\n') : prompt,
         extraEnv: credentials.env,
         guard,
@@ -1211,7 +1212,13 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
             : exConfig,
         signal,
         onStep: (step) => steps.push(step.kind, guard.redact(step.text)),
-      });
+      };
+      const tasks = outcomeTasks(project, claim, name, options.config);
+      if (tasks.length && name === first && !resume && limited.length === 0) {
+        result = await runOutcomeTasks(tasks, EXECUTORS[name], options, steps);
+        break;
+      }
+      result = await EXECUTORS[name](options);
       // An agent that ended its turn without the report (it started a build in
       // the background and said it would check back) is asked to finish, in the
       // same conversation: there is no later turn in an unattended run.
