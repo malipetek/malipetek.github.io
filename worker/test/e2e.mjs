@@ -2067,6 +2067,87 @@ const groups = {
       const d = await nextRun('d', { originUrl: join(dir, 'gone-too.git'), script: [`if [ -f from-c.txt ]; then echo yes > ${join(dir, 'd-saw')}; else echo no > ${join(dir, 'd-saw')}; fi`, 'printf "d\\n" > from-d.txt'] });
       check('the next node starts from that bundle', readFileSync(join(dir, 'd-saw'), 'utf8').trim() === 'yes', d.log.slice(-400));
       check('…and says so', /bundle/.test(d.prompt), d.prompt.slice(-400));
+
+      // Opted-in outcome delegation: two bounded dsh assignments share one
+      // worktree, then a fresh integration session completes the combined run.
+      const filed = await call('/portal/tickets', {
+        method: 'POST',
+        auth: a.session,
+        body: { title: 'Add a menu and hours', body: 'Visitors need both', projectId: project.id, successCriteria: 'Show menu\nShow hours' },
+      });
+      const delegatedId = filed.data.id;
+      await approve(admin, delegatedId);
+      const fakeDsh = join(dir, 'fake-dsh-tasks.sh');
+      const promptFile = join(dir, 'prompt-tasks.txt');
+      const countFile = join(dir, 'fake-dsh-count');
+      const finalEvent = JSON.stringify({ type: 'final', text: '## Report\nTASK_READY\nConfirmed the assigned files' });
+      writeFileSync(
+        fakeDsh,
+        [
+          '#!/bin/sh',
+          'case "$1" in --version) echo 0.0.0-e2e; exit 0;; esac',
+          `cat > ${promptFile}`,
+          `n=0; [ -f ${countFile} ] && n=$(cat ${countFile}); n=$((n+1)); printf '%s' "$n" > ${countFile}`,
+          `if grep -q '^## Assignment 1 of 2' ${promptFile}; then`,
+          '  echo menu > menu.txt',
+          `elif grep -q '^## Assignment 2 of 2' ${promptFile}; then`,
+          '  test -f menu.txt || exit 7',
+          '  echo hours > hours.txt',
+          `elif grep -q '^## Integrate the request' ${promptFile}; then`,
+          '  test -f menu.txt && test -f hours.txt || exit 8',
+          '  echo combined > integrated.txt',
+          'else',
+          '  exit 9',
+          'fi',
+          `printf '%s\\n' '{"type":"session","sessionId":"tasks-session-'$n'"}'`,
+          `printf '%s\\n' '${finalEvent}'`,
+        ].join('\n'),
+      );
+      chmodSync(fakeDsh, 0o755);
+      const cfg = join(dir, 'config-tasks.json');
+      writeFileSync(
+        cfg,
+        JSON.stringify({
+          ...JSON.parse(readFileSync(config, 'utf8')),
+          node: { id: `${nodeId}-tasks`, slots: 1, executors: ['dsh'] },
+          router: false,
+          dshHome: join(dir, 'fake-home'),
+          worktreeRoot: join(dir, 'wt-tasks'),
+          executors: { dsh: { bin: fakeDsh } },
+          projects: {
+            [project.slug]: {
+              path: repo,
+              delegateOutcomes: true,
+              verify: 'test -f menu.txt && test -f hours.txt && test -f integrated.txt',
+            },
+          },
+        }),
+        { mode: 0o600 },
+      );
+      const delegatedOut = execFileSync('node', [join(REPO, 'fleet', 'node.mjs'), '--once'], {
+        env: { ...process.env, MALIPETEK_NODE_CONFIG: cfg },
+        cwd: dir,
+        stdio: 'pipe',
+        timeout: 60000,
+      }).toString();
+      check('the delegated node run reports ok', /reported \(ok\)/.test(delegatedOut), delegatedOut.slice(-500));
+      const delegatedAdmin = (await call(`/admin/tickets/${delegatedId}`, { auth: admin })).data;
+      check('the delegated outcome used one run', delegatedAdmin.runs.length === 1, JSON.stringify(delegatedAdmin.runs).slice(0, 400));
+      const delegatedClient = (await call(`/portal/tickets/${delegatedId}`, { auth: a.session })).data;
+      check('the delegated ticket is in review', delegatedClient.ticket.status === 'review', delegatedClient.ticket.status);
+      check(
+        'the client sees both assignments reported',
+        delegatedClient.assignments?.total === 2 && delegatedClient.assignments?.reported === 2,
+        JSON.stringify(delegatedClient.assignments),
+      );
+      check('the delegated receipt passed verification', delegatedClient.receipt?.verification === 'passed', JSON.stringify(delegatedClient.receipt));
+      const delegatedShared = onOrigin(`malipetek/ticket-${delegatedId}`);
+      check(
+        'the ticket branch contains the assignment and integration files',
+        ['menu.txt', 'hours.txt', 'integrated.txt'].every((file) => delegatedShared.split('\n').includes(file)),
+        delegatedShared,
+      );
+      check('the delegated run leaves origin main unchanged', !/^(menu|hours|integrated)\.txt$/m.test(onOrigin('main')), onOrigin('main'));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
