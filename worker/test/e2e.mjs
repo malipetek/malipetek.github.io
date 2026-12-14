@@ -2663,7 +2663,7 @@ async function main() {
   if (turnstile && !turnstile.startsWith('1x0000')) throw new Error('.dev.vars has a real TURNSTILE_SECRET_KEY; leave it empty (or a test key) to run the suite.');
 
   console.log(`state ${STATE}\nworker ${W}\n`);
-  execFileSync('npx', ['wrangler', 'd1', 'migrations', 'apply', 'malipetek-portal', '--local', '--persist-to', STATE], { cwd: WORKER, stdio: 'pipe' });
+  execFileSync('npx', ['wrangler', 'd1', 'migrations', 'apply', 'malipetek-portal', '--local', '--persist-to', STATE], { cwd: WORKER, stdio: 'pipe', maxBuffer: 16 * 1024 * 1024 });
   // The knowledgebase D1 predates this repo and has no migrations folder here,
   // so the suite creates the tables its REST and MCP paths read.
   execFileSync('npx', ['wrangler', 'd1', 'execute', 'KB_DB', '--local', '--persist-to', STATE, '--file', join(WORKER, 'test', 'kb-schema.sql')], { cwd: WORKER, stdio: 'pipe' });

@@ -13,6 +13,12 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { portal } from '../src/portal.ts';
 import { sha256 } from '../src/shared.ts';
 import { websiteAssessment } from '../src/websiteAssessment.ts';
+import { assessmentHistory, captureAssessment } from '../src/evidenceHistory.ts';
+import { recordSignal } from '../src/readinessSignals.ts';
+import { reserveBudget, settleBudget } from '../src/reservations.ts';
+import { createObjective, listObjectives, measureObjective } from '../src/objectives.ts';
+import { mandateHistory, reviseMandate } from '../src/mandates.ts';
+import { listInterventions, recordIntervention } from '../src/interventions.ts';
 
 const ADMIN = 'admin-delivery-token';
 const CLIENT = 'client-delivery-token';
@@ -74,8 +80,120 @@ async function fixture() {
     assert.equal(res.status, 200);
     return (await res.json()) as any;
   };
-  return { sql, env, getDetail, getClientDetail };
+  const adminRequest = async (
+    path: string,
+    init: { method?: string; headers?: Record<string, string>; body?: string } = {},
+  ) => portal.request(path, {
+    method: init.method,
+    body: init.body,
+    headers: { authorization: `Bearer ${ADMIN}`, ...(init.headers ?? {}) },
+  }, env, ctx);
+  return { sql, env, ctx, adminRequest, getDetail, getClientDetail };
 }
+
+test('manual watchmen run captures one exact-project assessment only after checks run', async () => {
+  const { sql, adminRequest } = await fixture();
+  sql.exec(`UPDATE projects SET watchmen_config='{"enabled":true,"reliability":true}' WHERE id='p1'`);
+
+  const res = await adminRequest('/admin/projects/p1/watchmen/run', { method: 'POST' });
+  assert.equal(res.status, 200);
+  const body = await res.json() as any;
+  assert.equal(body.result.projectId, 'p1');
+  assert.ok(body.result.checksRun > 0);
+  const rows = sql.prepare('SELECT project_id, actor_id, snapshot FROM assessment_history').all() as any[];
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].project_id, 'p1');
+  assert.equal(rows[0].actor_id, 'ali');
+  assert.equal(JSON.parse(rows[0].snapshot).projectId, 'p1');
+
+  sql.exec(`UPDATE projects SET watchmen_config='{"enabled":false}' WHERE id='p1'`);
+  const disabled = await adminRequest('/admin/projects/p1/watchmen/run', { method: 'POST' });
+  assert.equal(disabled.status, 200);
+  assert.equal((sql.prepare('SELECT COUNT(*) AS n FROM assessment_history').get() as any).n, 1);
+});
+
+test('manual requeue records one retry intervention and repeated PATCH never duplicates it', async () => {
+  const { sql, adminRequest } = await fixture();
+  sql.exec(`INSERT INTO tickets(id,user_id,project_id,title,status,kind,created_at,updated_at) VALUES
+    (1,'client','p1','Stuck repair','in_progress','client',1,1),
+    (2,'client','p1','Fresh repair','new','client',1,1);`);
+
+  const patch = { status: 'approved' };
+  const res = await adminRequest('/admin/tickets/1', {
+    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch),
+  });
+  assert.equal(res.status, 200);
+  let rows = sql.prepare('SELECT project_id,ticket_id,actor_id,kind FROM interventions').all() as any[];
+  assert.deepEqual(rows.map(({ project_id, ticket_id, actor_id, kind }) => ({ project_id, ticket_id, actor_id, kind })), [
+    { project_id: 'p1', ticket_id: 1, actor_id: 'ali', kind: 'retry' },
+  ]);
+
+  const repeated = await adminRequest('/admin/tickets/1', {
+    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch),
+  });
+  assert.equal(repeated.status, 200);
+  rows = sql.prepare('SELECT project_id,ticket_id,actor_id,kind FROM interventions').all() as any[];
+  assert.equal(rows.length, 1, 'a no-op repeated PATCH is not another intervention');
+
+  const fresh = await adminRequest('/admin/tickets/2', {
+    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch),
+  });
+  assert.equal(fresh.status, 200);
+  rows = sql.prepare('SELECT project_id,ticket_id,actor_id,kind FROM interventions').all() as any[];
+  assert.equal(rows.length, 1, 'first approval is not a retry intervention');
+});
+
+test('pilot: a measured outcome, funded drill and signed-in operator records never authorize service', async () => {
+  const { sql, env } = await fixture();
+  sql.exec(`
+    INSERT INTO tenants(id,slug,name,owner_user_id,created_at,updated_at) VALUES ('ten','team','Team','client',1,1);
+    UPDATE projects SET tenant_id='ten' WHERE id='p1';
+    INSERT INTO projects(id,slug,name,owner_user_id,tenant_id,created_at) VALUES ('p2','docs','Docs','client','ten',1);
+    INSERT INTO sites(id,project_id,slug,is_primary,state,host,production_deploy,created_at,updated_at)
+      VALUES ('s','p1','shop',1,'ready','ours','live',1,1);
+    INSERT INTO site_deploys(id,project_id,site_id,files,bytes,created_at)
+      VALUES ('live','p1','s',1,100,2), ('next','p1','s',1,100,3);
+    INSERT INTO tickets(id,user_id,project_id,title,status,kind,created_at,updated_at)
+      VALUES (1,'client','p1','Recovery drill','review','client',1,1);
+    INSERT INTO budget_policies(id,scope_type,scope_id,cost_class,period,limit_cents,on_limit,created_at,updated_at)
+      VALUES ('cap','project','p1','variable','total',10,'pause',1,1);
+  `);
+  const objective = await createObjective(env, 'client', ['p1', 'p2'], 'Recover the shop and docs', 'minutes', 15);
+  const draft = { scope: 'Shop only', exclusions: 'Docs', authority: 'Observe only', handover: 'Return to owner' };
+  await reviseMandate(env, 'p1', 'client', 0, { ...draft, status: 'draft' });
+  await captureAssessment(env, 'p1', 'ali');
+  const holds = await Promise.all(['a', 'b'].map(key => reserveBudget(env, 'p1', key, 60000)));
+  assert.equal(holds.filter(Boolean).length, 1);
+  const key = holds[0] ? 'a' : 'b';
+  await settleBudget(env, 'p1', key, 45000);
+  assert.equal(await reserveBudget(env, 'p1', 'over', 55001), false);
+  assert.equal(await reserveBudget(env, 'p1', 'exact', 55000), true);
+  await settleBudget(env, 'p1', 'exact', null);
+  assert.equal(sql.prepare('SELECT SUM(cost_micro_usd) AS spend FROM meter_events').get()?.spend, 45000);
+  await recordIntervention(env, 'p1', 'ali', 1, 'unblock');
+  assert.equal((await listInterventions(env, 'p1')).length, 1);
+  await measureObjective(env, 'client', objective, 12);
+  assert.equal((await listObjectives(env, 'client')).length, 1);
+  for (const kind of ['availability', 'alert', 'restore'] as const) {
+    await recordSignal(env, 'p1', 's', 'live', kind, true, 'ali');
+  }
+  const state = async () => {
+    const report = await websiteAssessment(env, 'p1');
+    assert.equal(report?.acceptsResponsibility, false);
+    return Object.fromEntries(report!.findings.map(f => [f.capability, f.state]));
+  };
+  assert.deepEqual(await state(), {
+    site: 'recorded', release: 'recorded', verification: 'unknown', watchmen: 'missing',
+    monitoring: 'recorded', recovery: 'recorded', authority: 'unknown', capacity: 'unknown',
+  });
+  await reviseMandate(env, 'p1', 'client', 1, { ...draft, status: 'revoked' });
+  assert.equal((await mandateHistory(env, 'p1')).length, 2);
+  sql.exec("UPDATE sites SET production_deploy='next' WHERE id='s'");
+  const next = await state();
+  assert.equal(next.monitoring, 'unknown');
+  assert.equal(next.recovery, 'unknown');
+  assert.equal((await assessmentHistory(env, 'p1')).length, 1, 'ordinary reads never append snapshots');
+});
 
 test('maintenance evidence follows a mirrored receipt on the exact site and revision, never a preview or another site', async () => {
   const { sql, env } = await fixture();
