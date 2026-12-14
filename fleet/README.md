@@ -129,6 +129,23 @@ no session id (the pre-`--json` behaviour).
 - `projects.<slug>.verify` — a command run in the worktree after the agent
   finishes. A failure marks the run failed. It comes from this file, never from
   the brief.
+- Token-claimed runs keep the existing configured timeout but stop five minutes
+  before the run token expires, leaving time to commit and report. While
+  an executor works, quiet five-minute checkpoint pulses say elapsed and idle
+  time without repeating agent content.
+- After the generated-file and secret guards, a changed client run with `verify`
+  writes a small local checkpoint in the repo's common git dir. It contains only
+  ticket/run ids, refs and branch metadata — no credentials or transcript. A
+  later retry is eligible only when the newest finished run failed on the same
+  node and every id, slug, base, head and branch still matches; the checkpoint
+  commit must remain on its expected local ticket branch with the base as an
+  ancestor. Recovery restores it only into the retry's fresh disposable
+  worktree, starts a new executor session, and still requires the normal verify,
+  leak and generated-file guards before sharing. Arbitrary failed branches,
+  cross-node failures, first previews, malformed or stale metadata and diverged
+  remote branches are never recovered. Reports bound summary, stat, diff and
+  verify output after redaction; an upload too large is retried once as a clear
+  failure notice rather than silently claiming full verification.
 - `projects.<slug>.delegateOutcomes` — explicit opt-in for serial outcome
   delegation on an already approved client request with 2–8 requested checks.
   It only applies to first-pass, uncapped native Harness runs (`dsh`, `dsh-go`;

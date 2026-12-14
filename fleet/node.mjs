@@ -51,8 +51,9 @@ import { connectorProxyEnv } from './connector-proxy.mjs';
 import { capture, simulatorShot } from './shot.mjs';
 import { createCredentialGuard } from './varlock.mjs';
 import { outcomeTasks, runOutcomeTasks } from './outcomes.mjs';
+import { assertNoGeneratedAdditions, boundedGitDiff, checkpointSteps, clipReportText, clipReportTextTail, ensureWorktreeExcludes, executionMs, missingLeakScanBlocks, retryCheckpoint, saveCheckpoint } from './run-reliability.mjs';
 
-const VERSION = '2.13.4';
+const VERSION = '2.13.5';
 /** How many times a run whose agent stopped without its report is asked to finish. */
 const FINISH_NUDGES = 2;
 const HEARTBEAT_MS = 30_000;
@@ -805,7 +806,7 @@ const STUCK = Symbol('stuck');
 
 async function git(cwd, ...args) {
   const res = await run('git', args, { cwd });
-  if (res.code !== 0) throw new Error(`git ${args.join(' ')} failed: ${res.stderr.trim()}`);
+  if (res.code !== 0) throw new Error(`git ${args.join(' ')} failed`);
   return res.stdout.trim();
 }
 
@@ -889,9 +890,23 @@ export async function api(config, method, path, body, token) {
   if (!res.ok) {
     const error = new Error(`${path} → ${res.status} ${data.error ?? ''}`.trim());
     error.code = data.error;
+    error.status = res.status;
     throw error;
   }
   return data;
+}
+
+/** Post a run result, retrying exactly once without the oversize diff on HTTP 413. */
+export async function postRunResult(config, runId, report, token) {
+  try {
+    await api(config, 'POST', `/node/runs/${runId}/result`, { nodeId: config.nodeId, ...report }, token);
+    return { retried: false };
+  } catch (error) {
+    if (error.status !== 413) throw error;
+    const smaller = { ...report, ok: false, summary: 'Report exceeded upload limit; review the saved branch.', diff: '', diffStat: 'Full diff omitted: upload limit.', verify: undefined };
+    await api(config, 'POST', `/node/runs/${runId}/result`, { nodeId: config.nodeId, ...smaller }, token);
+    return { retried: true };
+  }
 }
 
 /* ————— live steps ————— */
@@ -1068,19 +1083,22 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
   for (let n = 2; (await run('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: repo })).code === 0; n += 1) {
     branch = `${prefix}-${ticket.id}-${n}`;
   }
+  const checkpoint = project.verify?.trim() ? await retryCheckpoint(repo, { ticket, previousRuns, nodeId: config.nodeId, base, remote }) : null;
   mkdirSync(config.worktreeRoot, { recursive: true });
   const dir = await runFolder(config, repo, ticket, claim.runId, branch);
   await git(repo, 'worktree', 'add', '-b', branch, dir, base);
-  // Review screenshots stay out of every commit.
+  if (checkpoint) {
+    // Only into this fresh disposable worktree: a checkpoint is untrusted partial
+    // work until this run reviews, verifies and passes every guard again.
+    await git(dir, 'restore', `--source=${checkpoint.head}`, '--staged', '--worktree', '--', '.');
+    checkout.continuedFrom = `unfinished local checkpoint of run ${checkpoint.runId}; review and verify all changes before treating them as complete`;
+    steps.push('node', `Recovered unfinished local checkpoint of run ${checkpoint.runId}`);
+  }
+  // Review screenshots, attachments and package caches stay out of every commit.
   try {
-    const exclude = resolve(dir, await git(dir, 'rev-parse', '--git-path', 'info/exclude'));
-    const current = existsSync(exclude) ? readFileSync(exclude, 'utf8') : '';
-    if (!current.split('\n').includes(`/${REVIEW_DIR}/`)) {
-      mkdirSync(dirname(exclude), { recursive: true });
-      writeFileSync(exclude, `${current}${current && !current.endsWith('\n') ? '\n' : ''}/${REVIEW_DIR}/\n`);
-    }
+    ensureWorktreeExcludes(dir, [REVIEW_DIR, ATTACH_DIR]);
   } catch (error) {
-    log(`#${ticket.id} could not exclude ${REVIEW_DIR}/: ${error.message}`);
+    log(`#${ticket.id} could not exclude generated paths: ${error.message}`);
   }
   const from = checkout.continuedFrom ?? `${originMain && !pickup.commit ? `${originMain} ` : ''}${base.slice(0, 8)}`;
   log(`#${ticket.id} ${executor} in ${dir} (${branch} from ${from})`);
@@ -1171,7 +1189,8 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
     const prompt = [buildPrompt(ticket, attached.messages, previousRuns, checkout), factory, accounts, deploy, proxy].filter(Boolean).join('\n\n');
     // A rerun continues the ticket's own conversation when it can, so one ticket
     // is one thread in the sidebar rather than one per run.
-    const resume = resumableSession(config, previousRuns, dir);
+    let resume = resumableSession(config, previousRuns, dir);
+    if (checkpoint) resume = null;
     if (resume) steps.push('node', `Continuing the conversation of run ${resume.runId}`);
     // An unpinned ticket goes to Flash unless the router reads it as hard work.
     // A rerun that continues a conversation stays with that conversation's agent.
@@ -1188,6 +1207,10 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
     let result;
     let used = first;
     for (const name of fallbackChain(first, available, ticket.kind)) {
+      if (signal.aborted) {
+        result = { ok: false, text: `Stopped before launch: ${signal.reason ?? 'cancelled'}` };
+        break;
+      }
       if (!EXECUTORS[name] || exhausted.has(ACCOUNT[name] ?? name)) continue;
       if (name !== used) log(`#${ticket.id} falling back to ${name}`);
       used = name;
@@ -1261,7 +1284,7 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
     if (project.verify && !signal.aborted) {
       const res = await run('/bin/sh', ['-c', project.verify], { cwd: dir, env: childEnv(), signal });
       verified = res.code === 0;
-      const output = guard.redact((res.stdout + res.stderr).trim()).slice(-4000);
+      const output = clipReportTextTail(guard.redact((res.stdout + res.stderr).trim()), 4000);
       verify = `\n\nVerify \`${project.verify}\`: ${verified ? 'passed' : `FAILED (exit ${res.code})\n${output.slice(-600)}`}`;
       // Structured too: the pre-review trusts a boolean, not a sentence.
       verifyReport = { command: project.verify, ok: verified, exitCode: res.code, output };
@@ -1274,9 +1297,9 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
     // Pre-commit / pre-push secret leak scan: if any client credential appears
     // in the worktree or in commits the agent already made, block commit, push,
     // bundle upload, and preview deploy.
-    let leakNote = '';
-    let leakBlocked = false;
-    if (guard.active && !signal.aborted) {
+    let leakBlocked = missingLeakScanBlocks(guard, signal);
+    let leakNote = leakBlocked ? '\n\nStopped before the required scan; no checkpoint saved.' : '';
+    if (guard.active && !leakBlocked) {
       const leakScan = await guard.scanWorktree(dir, { base });
       if (!leakScan.ok) {
         leakBlocked = true;
@@ -1293,6 +1316,7 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
     // run by whether HEAD moved at all — not by what is staged.
     if (!leakBlocked) {
       await git(dir, 'add', '-A');
+      assertNoGeneratedAdditions(dir, base);
       const staged = (await run('git', ['diff', '--cached', '--quiet'], { cwd: dir })).code !== 0;
       if (staged) {
         await git(dir, 'commit', '-m', `${prefix} #${ticket.id}: ${ticket.title}`, '-m', `Generated by malipetek.dev node ${config.nodeId} (${used}), run ${claim.runId ?? '?'}.`);
@@ -1300,6 +1324,10 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
     }
     const head = await git(dir, 'rev-parse', 'HEAD');
     const changed = !leakBlocked && head !== base;
+    const timeoutCheckpoint = !signal.aborted || String(signal.reason ?? '').startsWith('timed out after ');
+    if (ticket.kind === 'client' && project.verify?.trim() && changed && !leakBlocked && !ticket.first_preview && timeoutCheckpoint) {
+      await saveCheckpoint(dir, { ticket, runId: claim.runId, nodeId: config.nodeId, base, head, branch });
+    }
 
     // Share a good run's work: its own branch for the next run on any node, and
     // the branch the project's policy names — its main line, a preview branch —
@@ -1328,13 +1356,14 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
     if (share.to === 'origin') steps.push('node', changed ? `Pushed ${share.ref} (${commit.slice(0, 8)})` : `No changes; ${share.ref} already has ${commit.slice(0, 8)}`);
     else if (share.to === 'bundle') steps.push('node', `Saved as a portal bundle (${commit.slice(0, 8)})`);
     if (share.why) steps.push('error', `Push: ${share.why}`);
-    const diffStat = changed ? guard.redact(await git(dir, 'diff', '--stat', `${base}..HEAD`)) : '';
-    const diff = changed ? guard.redact(await git(dir, 'diff', `${base}..HEAD`)) : '';
+    const reportDiff = changed ? await boundedGitDiff(dir, base, (text) => guard.redact(text)) : { diffStat: '', diff: '' };
+    const diffStat = reportDiff.diffStat;
+    const diff = reportDiff.diff;
     // A hosted site: the work goes to the preview branch, and the built output
     // becomes the preview deploy so the client can look at it right away.
     let previewNote = '';
     let afterShot = null;
-    if (claim.site && ok && changed) {
+    if (!signal.aborted && claim.site && ok && changed) {
       const pushed = await netGit(dir, ['push', 'origin', '+HEAD:refs/heads/preview']);
       if (pushed.code !== 0) steps.push('error', `Preview branch push failed: ${lastLine(pushed.stderr)}`);
       else steps.push('node', 'Preview branch updated');
@@ -1347,7 +1376,7 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
     }
     // An app run: photograph the simulator the agent used, so the ticket and
     // the finish mail show the screen even when the agent saved no evidence.
-    if (!afterShot && !claim.site && !leakBlocked && signal.reason !== SHUTDOWN) {
+    if (!signal.aborted && !afterShot && !claim.site && !leakBlocked && signal.reason !== SHUTDOWN) {
       afterShot = await simulatorShot();
       if (afterShot) steps.push('node', 'Simulator photographed (after)');
     }
@@ -1359,10 +1388,9 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
     // uploads nothing.
     const hasSession = DSH_FAMILY.includes(used) && typeof result.sessionId === 'string' && result.sessionId;
     const session =
-      hasSession && !leakBlocked && signal.reason !== SHUTDOWN
+      hasSession && !signal.aborted && !leakBlocked && signal.reason !== SHUTDOWN
         ? await uploadSession(config, claim.runId, result.sessionId, ticket.id, claim.runToken)
         : undefined;
-
 
     // Agent screenshots, when the node took none of its own (an app, not a hosted site).
     const agentShot = (name) => {
@@ -1373,11 +1401,13 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
         return null;
       }
     };
-    if (!beforeShot) beforeShot = agentShot('before.png');
-    if (!afterShot) afterShot = agentShot('after.png');
+    if (!signal.aborted) {
+      if (!beforeShot) beforeShot = agentShot('before.png');
+      if (!afterShot) afterShot = agentShot('after.png');
+    }
 
     // Before the result closes the run, so the server still accepts them.
-    if (beforeShot || afterShot) {
+    if (!signal.aborted && (beforeShot || afterShot)) {
       await api(config, 'POST', `/node/runs/${claim.runId}/screenshots`, {
         ...(beforeShot ? { before: beforeShot } : {}),
         ...(afterShot ? { after: afterShot } : {}),
@@ -1385,7 +1415,7 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
     }
 
     // The rest of .review/: each step's screenshot and the screen recordings.
-    if (!leakBlocked && signal.reason !== SHUTDOWN) {
+    if (!signal.aborted && !leakBlocked && signal.reason !== SHUTDOWN) {
       const evidence = evidenceFiles(join(dir, REVIEW_DIR));
       if (evidence.length) {
         const form = new FormData();
@@ -1407,9 +1437,12 @@ async function work(config, claim, signal, available = [], steps = stepSink(conf
 
     const safeText = guard.redact(reviewSummary(result.text));
     return {
-      ok,
-      summary: guard.redact(
-        `${signal.aborted ? `Stopped: ${signal.reason ?? 'cancelled'}.\n\n` : ''}${fellBack}${safeText}${verify}${leakNote}\n\n— ${used} on ${config.nodeId}${turns}${cost}${changed ? '' : ' · no file changes'}${share.why ? `\nPush: ${share.why}` : ''}${previewNote ? `\nSite: ${previewNote}` : ''}`,
+      ok: ok && !signal.aborted,
+      summary: clipReportText(
+        guard.redact(
+          `${signal.aborted ? `Stopped: ${signal.reason ?? 'cancelled'}.\n\n` : ''}${fellBack}${safeText}${verify}${leakNote}\n\n— ${used} on ${config.nodeId}${turns}${cost}${changed ? '' : ' · no file changes'}${share.why ? `\nPush: ${share.why}` : ''}${previewNote ? `\nSite: ${previewNote}` : ''}`,
+        ),
+        8000,
       ),
       branch: changed ? branch : undefined,
       ...(commit ? { commit } : {}),
@@ -1940,7 +1973,10 @@ class Node {
   start(claim) {
     const { ticket, runId, executor } = claim;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(`timed out after ${this.config.timeoutMinutes} min`), this.config.timeoutMinutes * 60_000);
+    const allowedMs = executionMs(this.config, claim);
+    const actualMinutes = Math.round((allowedMs / 60_000) * 10) / 10;
+    const timer = setTimeout(() => controller.abort(`timed out after ${actualMinutes} min`), allowedMs);
+    if (allowedMs === 0) controller.abort(`timed out after ${actualMinutes} min`);
     const entry = { controller, ticket, executor, startedAt: Date.now() };
     this.running.set(runId, entry);
     log(`#${ticket.id} claimed (run ${runId}, attempt ${claim.attempt}, ${ticket.kind}): ${ticket.title} [${ticket.slug}]`);
@@ -1949,12 +1985,16 @@ class Node {
     entry.done = (async () => {
       let report;
       const steps = stepSink(this.config, runId, claim.runToken);
+      const checkpoints = checkpointSteps(steps, controller.signal);
       try {
-        report = await work(this.config, claim, controller.signal, this.executors, steps);
+        report = controller.signal.aborted
+          ? { ok: false, summary: `Stopped: ${controller.signal.reason ?? 'cancelled'}.`, executor }
+          : await work(this.config, claim, controller.signal, this.executors, checkpoints.steps);
       } catch (error) {
         report = { ok: false, summary: `Node ${this.config.nodeId} error: ${error.message}`, executor };
         steps.push('error', `Node error: ${error.message}`);
       } finally {
+        checkpoints.stop();
         releaseRunFolder(ticket.slug, runId);
       }
       clearTimeout(timer);
@@ -1970,8 +2010,8 @@ class Node {
         return;
       }
       try {
-        await api(this.config, 'POST', `/node/runs/${runId}/result`, { nodeId: this.config.nodeId, ...report }, runTokenFor(this.config, claim));
-        log(`#${ticket.id} reported (${report.ok ? 'ok' : 'failed'}) → In review`);
+        const posted = await postRunResult(this.config, runId, report, runTokenFor(this.config, claim));
+        log(`#${ticket.id} reported (${report.ok && !posted.retried ? 'ok' : 'failed'})${posted.retried ? ' after omitting the oversize diff' : ''} → In review`);
       } catch (error) {
         // lease_lost: the queue gave this item to someone else while we were away.
         log(`#${ticket.id} report rejected: ${error.message}${report.branch ? ` — the work is still on branch ${report.branch}` : ''}`);

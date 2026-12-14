@@ -459,7 +459,7 @@ node.post('/node/claim', async (c) => {
         .first<{ id: string; site_slug: string | null }>()
     : null;
   const minted = await mintRunToken(c.env, { runId: claim.runId, nodeId, projectId: project?.id ?? null });
-  return c.json({ ...claim, site: project?.site_slug ?? null, runToken: minted.token });
+  return c.json({ ...claim, site: project?.site_slug ?? null, runToken: minted.token, runExpiresAt: minted.expiresAt });
 });
 
 /**

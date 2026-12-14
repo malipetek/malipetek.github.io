@@ -2118,7 +2118,7 @@ const groups = {
             [project.slug]: {
               path: repo,
               delegateOutcomes: true,
-              verify: 'test -f menu.txt && test -f hours.txt && test -f integrated.txt',
+              verify: 'mkdir -p .pnpm-store/v3/files && echo cache > .pnpm-store/v3/files/fixture && test -f menu.txt && test -f hours.txt && test -f integrated.txt',
             },
           },
         }),
@@ -2148,6 +2148,85 @@ const groups = {
         delegatedShared,
       );
       check('the delegated run leaves origin main unchanged', !/^(menu|hours|integrated)\.txt$/m.test(onOrigin('main')), onOrigin('main'));
+      check('verify-created package cache is absent from the ticket branch', !delegatedShared.includes('.pnpm-store'), delegatedShared);
+
+      // Same-node recovery: only the explicit checkpoint this node wrote after
+      // its guards is restored into the retry. The failed branch is never shared
+      // or treated as successful history.
+      const retryFiled = await call('/portal/tickets', {
+        method: 'POST',
+        auth: a.session,
+        body: { title: 'Finish the partial page', body: 'The visitor needs both halves', projectId: project.id, successCriteria: 'Write the first half\nWrite the final half' },
+      });
+      const retryId = retryFiled.data.id;
+      await approve(admin, retryId);
+      const retryFake = join(dir, 'fake-dsh-retry.sh');
+      const retryPrompt = join(dir, 'prompt-retry.txt');
+      const retryProof = join(dir, 'retry-saw-partial');
+      const retryBlocked = JSON.stringify({ type: 'final', text: '## Report\nTASK_BLOCKED\nOnly the first half was written' });
+      const retryReady = JSON.stringify({ type: 'final', text: '## Report\nTASK_READY\nBoth halves are present' });
+      writeFileSync(
+        retryFake,
+        [
+          '#!/bin/sh',
+          'case "$1" in --version) echo 0.0.0-e2e; exit 0;; esac',
+          `cat > ${retryPrompt}`,
+          `if grep -q '^## Assignment 1 of 2' ${retryPrompt}; then`,
+          '  echo partial > partial.txt',
+          `  final='${retryBlocked}'`,
+          `elif grep -q 'unfinished local checkpoint of run' ${retryPrompt}; then`,
+          '  test -f partial.txt || exit 7',
+          `  echo yes > ${retryProof}`,
+          '  echo final > final.txt',
+          `  final='${retryReady}'`,
+          'else',
+          '  exit 9',
+          'fi',
+          "printf '%s\\n' '{\"type\":\"session\",\"sessionId\":\"retry-session\"}'",
+          "printf '%s\\n' \"$final\"",
+        ].join('\n'),
+      );
+      chmodSync(retryFake, 0o755);
+      const retryCfg = join(dir, 'config-retry.json');
+      writeFileSync(
+        retryCfg,
+        JSON.stringify({
+          ...JSON.parse(readFileSync(config, 'utf8')),
+          node: { id: `${nodeId}-retry`, slots: 1, executors: ['dsh'] },
+          router: false,
+          dshHome: join(dir, 'fake-home-retry'),
+          worktreeRoot: join(dir, 'wt-retry'),
+          executors: { dsh: { bin: retryFake } },
+          projects: {
+            [project.slug]: {
+              path: repo,
+              delegateOutcomes: true,
+              verify: 'test -f partial.txt && test -f final.txt',
+            },
+          },
+        }),
+        { mode: 0o600 },
+      );
+      const runRetryNode = () => execFileSync('node', [join(REPO, 'fleet', 'node.mjs'), '--once'], {
+        env: { ...process.env, MALIPETEK_NODE_CONFIG: retryCfg },
+        cwd: dir,
+        stdio: 'pipe',
+        timeout: 60000,
+      }).toString();
+      const firstRetryOut = runRetryNode();
+      check('the first partial run reports its failure', /reported \(failed\)|failed report/.test(firstRetryOut), firstRetryOut.slice(-500));
+      const firstRetryAdmin = (await call(`/admin/tickets/${retryId}`, { auth: admin })).data;
+      check('the partial run is recorded failed on the same node', firstRetryAdmin.runs.at(-1)?.status === 'failed' && firstRetryAdmin.runs.at(-1)?.node_id === `${nodeId}-retry`, JSON.stringify(firstRetryAdmin.runs).slice(-400));
+      const retryBranchRef = `refs/heads/malipetek/ticket-${retryId}`;
+      const remoteRetryBranch = execFileSync('git', ['ls-remote', origin, retryBranchRef], { encoding: 'utf8' }).trim();
+      check('the failed partial run pushes no remote ticket branch', remoteRetryBranch === '', remoteRetryBranch);
+      await approve(admin, retryId);
+      const secondRetryOut = runRetryNode();
+      check('the checkpoint retry reports ok', /reported \(ok\)/.test(secondRetryOut), secondRetryOut.slice(-500));
+      check('the retry executor saw the checkpoint prompt and partial file', readFileSync(retryProof, 'utf8').trim() === 'yes');
+      const retryShared = onOrigin(`malipetek/ticket-${retryId}`);
+      check('the retried ticket branch contains partial and final work', ['partial.txt', 'final.txt'].every((file) => retryShared.split('\n').includes(file)), retryShared);
+      check('the checkpoint retry leaves origin main unchanged', !/^(partial|final)\.txt$/m.test(onOrigin('main')), onOrigin('main'));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
