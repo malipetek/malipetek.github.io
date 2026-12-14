@@ -40,6 +40,7 @@ const ATTENTION = {
   description: 'How much developer time: auto (Autopilot, cheapest), checked (the default: a developer reads every change), hands_on (Hands-on, by the clock).',
 };
 const REQUEST_ID = { type: 'integer', description: 'The request number, from portal_requests.' };
+const ASSESSMENT_PROJECT_ID = /^[A-Za-z0-9_-]+$/;
 
 /*
  * A run that failed leaves its ticket in `review` until a developer moves it.
@@ -75,6 +76,19 @@ export const CLIENT_TOOLS: ClientTool[] = [
     description:
       'List the projects on this account: what each is, how ready its setup is (the checks still open, and who clears them), and its hosted site’s preview and editor links when it has one.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    readOnly: true,
+  },
+  {
+    name: 'portal_assess_website',
+    title: 'Assess website responsibility',
+    description:
+      'Read the website responsibility assessment for one project you own or approve. This sends no email, changes nothing, and is neither permission to act nor acceptance of responsibility.',
+    inputSchema: {
+      type: 'object',
+      properties: { project_id: { type: 'string', pattern: ASSESSMENT_PROJECT_ID.source, description: 'The exact project id from portal_projects.' } },
+      required: ['project_id'],
+      additionalProperties: false,
+    },
     readOnly: true,
   },
   {
@@ -947,6 +961,13 @@ export async function callClientTool(env: Env, ctx: Ctx, token: string | null, n
     case 'portal_projects': {
       const me = await portalCall(env, ctx, token, 'GET', '/portal/me');
       return { projects: me?.projects ?? [], spending: me?.usage ?? null };
+    }
+    case 'portal_assess_website': {
+      const projectId = args.project_id;
+      if (Object.keys(args).length !== 1 || typeof projectId !== 'string' || !ASSESSMENT_PROJECT_ID.test(projectId)) {
+        throw new Error('bad_project: Pass one exact project_id from portal_projects.');
+      }
+      return portalCall(env, ctx, token, 'GET', `/portal/projects/${encodeURIComponent(projectId)}/responsibility`);
     }
     case 'portal_profile': {
       // `_meta["openai/profile"]`: a stable opaque id, so ChatGPT can label and

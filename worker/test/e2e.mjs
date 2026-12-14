@@ -2250,6 +2250,81 @@ const groups = {
     check('only Ali can ask', (await call('/admin/i18n/sync', { method: 'POST', auth: someone.session, body: {} })).status === 403);
   },
 
+  async responsibility({ admin }) {
+    const stamp = Date.now();
+    const person = (role) => account(`assessment-${role}-${stamp}@example.com`);
+    const owner = person('owner');
+    const approver = person('approver');
+    const reporter = person('reporter');
+    const developer = person('developer');
+    const repo = `https://github.com/private-org/private-repo-${stamp}`;
+    const { project } = (await newProject(owner.session, {
+      kind: 'existing', name: `Assessment ${stamp}`, brief: { ...OLD_BRIEF, goal: 'private-brief-canary' }, repoKind: 'repo', repo,
+    })).data;
+    const { id, slug } = project;
+    const portalPath = `/portal/projects/${id}`;
+    const adminPath = `/admin/projects/${id}`;
+    for (const [role, member] of [['approver', approver], ['reporter', reporter]]) {
+      const added = await call(`${portalPath}/team`, { method: 'POST', auth: owner.session, body: { email: member.user.email, role } });
+      check(`owner adds the ${role}`, [200, 201].includes(added.status));
+    }
+    const failed = await call(`/node/projects/${slug}/clone-failed`, {
+      method: 'POST', auth: RUNNER_TOKEN, body: { nodeId: 'private-node-canary', error: 'private-log-canary' },
+    });
+    check('a private clone failure is recorded before assessment', failed.status === 200);
+    const readProject = async () => (await call(adminPath, { auth: admin })).data?.project;
+    const before = await readProject();
+    check('fixture has a private repo and no active watchmen', before?.repo === repo && !before.watchmen?.enabled && !before.watchmanLastRun);
+
+    const capabilities = ['authority', 'capacity', 'monitoring', 'recovery', 'release', 'site', 'verification', 'watchmen'];
+    const states = ['recorded', 'missing', 'unknown', 'stale', 'failed', 'inaccessible', 'error'];
+    const timestamp = (t) => typeof t === 'number' ? t > 0 : typeof t === 'string' && Number.isFinite(Date.parse(t));
+    const safe = (data) => !/github\.com|private-org|private-repo|private-(brief|log|node)-canary|@example\.com/i.test(JSON.stringify(data));
+    const assess = (label, data) => {
+      check(`${label}: direct read-only assessment for this unprepared project`,
+        data?.projectId === id && data.template === 'website_maintenance' && timestamp(data.assessedAt) &&
+        data.decision === 'preparation_required' && data.acceptsResponsibility === false);
+      const findings = data?.findings;
+      check(`${label}: exactly one safe finding per capability`,
+        Array.isArray(findings) && findings.map((f) => f?.capability).sort().join() === capabilities.join() &&
+        findings.every((f) => states.includes(f.state) && (f.observedAt === null || timestamp(f.observedAt)) &&
+          typeof f.reason === 'string' && f.reason.trim().length > 0) && safe(data));
+    };
+    for (const [label, path, auth] of [
+      ['owner', portalPath, owner.session], ['approver', portalPath, approver.session], ['admin', adminPath, admin],
+    ]) {
+      const response = await call(`${path}/responsibility`, { auth });
+      check(`${label} can assess`, response.status === 200);
+      assess(label, response.data);
+    }
+    for (const [label, auth] of [['reporter', reporter.session], ['outsider', developer.session]]) {
+      const denied = await call(`${portalPath}/responsibility`, { auth });
+      check(`${label} sees no project assessment`, denied.status === 404 && !denied.data?.findings && safe(denied.data));
+    }
+    check('portal approval does not grant workbench access',
+      (await call(`${adminPath}/responsibility`, { auth: approver.session })).status === 403);
+    const assigned = await call(`${adminPath}/memberships`, { method: 'POST', auth: admin, body: { userId: developer.user.id } });
+    const trusted = await call(`${adminPath}/responsibility`, { auth: developer.session });
+    check('an assigned trusted developer can assess', assigned.status === 200 && trusted.status === 200);
+    assess('trusted developer', trusted.data);
+    const other = (await newProject(owner.session, { kind: 'existing', name: `Unassigned ${stamp}`, brief: OLD_BRIEF, repoKind: 'none' })).data.project;
+    check('the developer cannot assess another project',
+      (await call(`/admin/projects/${other.id}/responsibility`, { auth: developer.session })).status === 403);
+
+    const key = await call('/portal/agent-tokens', { method: 'POST', auth: owner.session, body: { label: 'Assessment' } });
+    const rpc = await call('/mcp', {
+      method: 'POST', auth: key.data?.token,
+      body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'portal_assess_website', arguments: { project_id: id } } },
+    });
+    const result = rpc.data?.result;
+    check('owner can assess through MCP without exposing private data', key.status === 201 && rpc.status === 200 && !!result && !result.isError && safe(result));
+    let assessment;
+    try { assessment = JSON.parse(result?.content?.[0]?.text); } catch {}
+    assess('MCP', assessment);
+    check('assessment never enrolls the project, changes settings or starts watchmen',
+      !!before && JSON.stringify(await readProject()) === JSON.stringify(before));
+  },
+
   async projectPeople({ admin }) {
     const stamp = Date.now();
     const owner = account(`people-owner-${stamp}@example.com`);

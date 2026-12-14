@@ -12,6 +12,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
 import { portal } from '../src/portal.ts';
 import { sha256 } from '../src/shared.ts';
+import { websiteAssessment } from '../src/websiteAssessment.ts';
 
 const ADMIN = 'admin-delivery-token';
 const CLIENT = 'client-delivery-token';
@@ -75,6 +76,49 @@ async function fixture() {
   };
   return { sql, env, getDetail, getClientDetail };
 }
+
+test('maintenance evidence follows a mirrored receipt on the exact site and revision, never a preview or another site', async () => {
+  const { sql, env } = await fixture();
+  sql.exec(`INSERT INTO tickets(id,user_id,project_id,title,status,kind,created_at,updated_at)
+    VALUES (1,'client','p1','Private title','done','client',1,1);
+    INSERT INTO ticket_runs(id,ticket_id,executor,status,commit_sha,verify_ok,verify_command,started_at,finished_at)
+    VALUES (10,1,'dsh-go','ok','${SHA_NEW}',1,'private command',10,20);
+    INSERT INTO sites(id,project_id,slug,is_primary,state,host,production_deploy,created_at,updated_at)
+    VALUES ('s1','p1','shop',1,'ready','cloudflare','dep',1,1), ('s2','p1','other',0,'ready','ours',NULL,1,1);
+    INSERT INTO site_deploys(id,project_id,site_id,ticket_id,commit_sha,files,bytes,created_at)
+    VALUES ('dep','p1','s2',1,'${SHA_OLD}',5,100,100);`);
+  const states = async () => {
+    const result = await websiteAssessment(env, 'p1', 200);
+    assert.equal(result?.acceptsResponsibility, false);
+    assert.doesNotMatch(JSON.stringify(result), /private|aaaaaaaa|bbbbbbbb/i);
+    return Object.fromEntries(result!.findings.map(f => [f.capability, f.state]));
+  };
+  assert.equal((await states()).release, 'unknown');
+  sql.exec("UPDATE sites SET cloudflare_production_deploy='dep' WHERE id='s1'");
+  assert.equal((await states()).release, 'unknown');
+  sql.exec("UPDATE site_deploys SET site_id='s1'");
+  assert.equal((await states()).verification, 'unknown');
+  sql.exec(`UPDATE site_deploys SET commit_sha='${SHA_NEW}'`);
+  assert.equal((await states()).verification, 'recorded');
+  sql.exec('UPDATE ticket_runs SET verify_ok=0');
+  assert.equal((await states()).verification, 'failed');
+  sql.exec("UPDATE tickets SET kind='system'");
+  assert.equal((await states()).verification, 'unknown');
+});
+
+test('a daily project check never establishes monitoring, recovery or operating authority', async () => {
+  const { sql, env } = await fixture();
+  sql.exec(`UPDATE projects SET watchmen_config='{"enabled":true,"reliability":true}';
+    INSERT INTO watchman_runs(project_id,run_day,area,status,created_at) VALUES ('p1','2026-01-01','reliability','attention',100);`);
+  for (const [now, expected] of [[99, 'unknown'], [100, 'recorded'], [172901, 'stale']] as const) {
+    const result = await websiteAssessment(env, 'p1', now);
+    const states = Object.fromEntries(result!.findings.map(f => [f.capability, f.state]));
+    assert.equal(states.watchmen, expected);
+    assert.equal(states.site, 'missing');
+    for (const key of ['monitoring', 'recovery', 'authority', 'capacity']) assert.equal(states[key], 'unknown');
+  }
+  assert.equal(await websiteAssessment(env, 'unknown'), null);
+});
 
 test('PTech-hosted site confirms live revision, respects rollbacks, and distinguishes preview from production', async () => {
   const { sql, getDetail, getClientDetail } = await fixture();
