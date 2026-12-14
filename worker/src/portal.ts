@@ -157,6 +157,7 @@ import { runIntake } from './intake.ts';
 import { detectProviderBuild, listDomains, listPages, listWorkerBuilds, listWorkers, normalizeRepo, parseDeployTarget, pickConnection, readDeployTarget, type ConnectionSummary } from './hosting.ts';
 import { isAudioType, transcribe } from './transcribe.ts';
 import { mergeTickets } from './merge.ts';
+import { ticketDeliveryView, ticketLandView } from './ticketDelivery.ts';
 import { checkUploads, fileCount, fileResponse, fileViewUrl, FILE_LIMITS, sizeText, storeFiles, verifyFileView, withFiles, type FileMeta, type Upload } from './files.ts';
 import {
   LOOP_BREAKER_LIMIT,
@@ -3950,7 +3951,7 @@ portal.get('/admin/search', async (c) => {
 portal.get('/admin/tickets/:id', async (c) => {
   const ticket = await loadTicket(c, true);
   if (!ticket) return reply(c, { error: 'not_found' }, 404);
-  const land = await c.env.DB.prepare(
+  const landRow = await c.env.DB.prepare(
     'SELECT land_requested_at, landed_ref, landed_sha FROM tickets WHERE id = ?',
   )
     .bind(ticket.id)
@@ -3964,6 +3965,17 @@ portal.get('/admin/tickets/:id', async (c) => {
       siteUrl(c.env),
     )
   ).map((m) => ({ ...m, feedback: m.feedback ?? null, judgeHeld: Boolean(m.judge_held), judgeNote: m.judge_note ?? null }));
+  const runs = await ticketRuns(c.env, ticket.id);
+  const land = await ticketLandView(c.env, ticket.id, landRow);
+  const latestRun = [...runs].sort((a, b) => Number(b.id) - Number(a.id))[0] ?? null;
+  const comparedSha =
+    land.sha || (typeof latestRun?.commit_sha === 'string' && latestRun.commit_sha ? latestRun.commit_sha : null);
+  const delivery = await ticketDeliveryView(c.env, {
+    ticketId: ticket.id,
+    projectId: (ticket.project_id as string | null) ?? null,
+    siteId: (ticket.site_id as string | null) ?? null,
+    comparedSha,
+  });
   return reply(c, {
     ticket: {
       ...proposalFields(ticket),
@@ -3971,14 +3983,11 @@ portal.get('/admin/tickets/:id', async (c) => {
       loopBroken: (await consecutiveFailedRunsSinceHuman(c.env, ticket.id)) >= LOOP_BREAKER_LIMIT,
     },
     messages: adminMessages,
-    runs: await ticketRuns(c.env, ticket.id),
+    runs,
     review: await latestReview(c.env, ticket.id),
     screenshots: await screenshotsFor(c.env, ticket.id, siteUrl(c.env)),
-    land: {
-      requestedAt: land?.land_requested_at ?? null,
-      ref: land?.landed_ref ?? null,
-      sha: land?.landed_sha ?? null,
-    },
+    land,
+    delivery,
   });
 });
 
@@ -3995,6 +4004,11 @@ portal.post('/admin/tickets/:id/land', async (c) => {
   if (!ticket) return reply(c, { error: 'not_found' }, 404);
   if (!ticket.project_id) return reply(c, { error: 'bad_project' }, 400);
   if (ticket.status === 'in_progress') return reply(c, { error: 'in_progress' }, 409);
+  if (ticket.status !== 'done') return reply(c, { error: 'not_done' }, 409);
+  const hasRun = await c.env.DB.prepare('SELECT 1 AS ok FROM ticket_runs WHERE ticket_id = ? LIMIT 1')
+    .bind(ticket.id)
+    .first<{ ok: number }>();
+  if (!hasRun) return reply(c, { error: 'no_runs' }, 409);
   await c.env.DB.prepare(
     'UPDATE tickets SET land_requested_at = ?, landed_ref = NULL, landed_sha = NULL WHERE id = ?',
   )
@@ -4161,11 +4175,28 @@ portal.patch('/admin/tickets/:id', async (c) => {
     statements.push(env.DB.prepare('UPDATE tickets SET work_packet = ? WHERE id = ?').bind(JSON.stringify(packet), ticket.id));
   }
   const statusChanged = status && status !== ticket.status;
+  // Done freezes the bill at what the meter reads now; reopening unfreezes it.
+  // A first preview freezes at zero: it is ours, whatever the meter says.
+  const finalMeter = { humanSeconds: humanSeconds ?? ticket.human_seconds, aiMicroUsd: ticket.ai_micro_usd };
+  const firstPreview = ticket.first_preview === 1;
+  const finalBill = billOf({ ...finalMeter, firstPreview });
+  const bill = statusChanged && status === 'done' && !firstPreview ? priceLine(finalMeter) : undefined;
+  // Claim the status transition atomically so two concurrent acceptance calls
+  // cannot both write a status note or send duplicate client emails.
+  let transitioned = false;
+  if (statusChanged) {
+    const claimed = await env.DB.prepare(
+      'UPDATE tickets SET status = ?, price_cents = ?, updated_at = ?, client_waiting_since = NULL WHERE id = ? AND status = ?',
+    )
+      .bind(status, status === 'done' ? finalBill.totalCents : null, t, ticket.id, ticket.status)
+      .run();
+    transitioned = Number(claimed?.meta?.changes ?? 0) > 0;
+  }
   // A run still going on this ticket is stopped: whatever Ali moved it to, the
   // agent is no longer working on what he decided. Without this a requeued item
   // is claimed again while the first run still works on it. The lease is cut
   // as in POST /admin/runs/:id/cancel, so a run whose node is gone is reaped.
-  if (statusChanged) {
+  if (transitioned && status) {
     const { results: live } = await env.DB.prepare(
       `SELECT id, node_id FROM ticket_runs WHERE ticket_id = ? AND status = 'running' AND cancel_requested = 0`,
     )
@@ -4184,18 +4215,7 @@ portal.patch('/admin/tickets/:id', async (c) => {
         ),
       );
     }
-  }
-  // Done freezes the bill at what the meter reads now; reopening unfreezes it.
-  // A first preview freezes at zero: it is ours, whatever the meter says.
-  const finalMeter = { humanSeconds: humanSeconds ?? ticket.human_seconds, aiMicroUsd: ticket.ai_micro_usd };
-  const firstPreview = ticket.first_preview === 1;
-  const finalBill = billOf({ ...finalMeter, firstPreview });
-  const bill = statusChanged && status === 'done' && !firstPreview ? priceLine(finalMeter) : undefined;
-  if (statusChanged) {
     statements.push(
-      // The client is mailed about it, so it answers them too.
-      env.DB.prepare('UPDATE tickets SET status = ?, price_cents = ?, updated_at = ?, client_waiting_since = NULL WHERE id = ?')
-        .bind(status, status === 'done' ? finalBill.totalCents : null, t, ticket.id),
       env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, created_at) VALUES (?, 'system', ?, ?)`)
         .bind(ticket.id, `Status changed to “${STATUS_LABEL[status]}”.${bill ? ` Total: ${bill}.` : ''}`, t),
     );
@@ -4203,7 +4223,7 @@ portal.patch('/admin/tickets/:id', async (c) => {
   if (statements.length) await env.DB.batch(statements);
 
   // A system task's "client" is Ali himself; he does not need mail about it.
-  if (statusChanged && ticket.kind === 'client') c.executionCtx.waitUntil(notifyClientOfStatus(env, ticket, status, bill));
+  if (transitioned && status && ticket.kind === 'client') c.executionCtx.waitUntil(notifyClientOfStatus(env, ticket, status, bill));
   return reply(c, { ok: true });
 });
 

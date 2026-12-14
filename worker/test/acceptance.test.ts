@@ -91,6 +91,7 @@ async function fixture(opts: { mailFails?: boolean } = {}) {
     return res;
   };
   const admin = (path: string, body?: unknown) => request(ADMIN, 'PATCH', path, body);
+  const adminRequest = (method: string, path: string, body?: unknown) => request(ADMIN, method, path, body);
 
   const ticket = () => sql.prepare('SELECT id, status, price_cents, human_seconds, ai_micro_usd FROM tickets WHERE id = 1').get() as any;
   const statusNotes = () => (sql.prepare(`SELECT body FROM ticket_messages WHERE ticket_id = 1 AND author = 'system' ORDER BY id`).all() as any[]).map((r) => r.body as string);
@@ -100,7 +101,7 @@ async function fixture(opts: { mailFails?: boolean } = {}) {
     const { billedCents, openCents } = ((await res.json()) as any).usage;
     return { billedCents, openCents };
   };
-  return { sql, admin, ticket, statusNotes, sent, attempted, usage };
+  return { sql, admin, adminRequest, ticket, statusNotes, sent, attempted, usage };
 }
 
 /** The bill a meter of `humanSeconds` + `aiMicroUsd` reads, in cents. */
@@ -241,4 +242,61 @@ test('a mailer failure still freezes the bill and writes the note; the lost emai
   assert.equal(ticket().price_cents, null);
   assert.equal(attempted.length, 2);
   assert.equal(sent.length, 0);
+});
+
+test('concurrent done PATCHes transition once: one frozen bill, one status note, one client email', async () => {
+  const { sql, admin, ticket, statusNotes, sent } = await fixture();
+  sql.exec(`INSERT INTO tickets(id,user_id,project_id,title,status,kind,human_seconds,ai_micro_usd,created_at,updated_at)
+    VALUES (1,'client','a','Fix layout','review','client',2160,420000,1,1)`);
+
+  const [first, second] = await Promise.all([
+    admin('/admin/tickets/1', { status: 'done' }),
+    admin('/admin/tickets/1', { status: 'done' }),
+  ]);
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+  assert.equal(ticket().status, 'done');
+  assert.equal(ticket().price_cents, 6042);
+  assert.equal(statusNotes().length, 1);
+  assert.equal(sent.length, 1);
+});
+
+test('POST /admin/tickets/:id/land requires done status and at least one run, and surfaces land errors on GET', async () => {
+  const { sql, adminRequest } = await fixture();
+  sql.exec(`INSERT INTO tickets(id,user_id,project_id,title,status,kind,created_at,updated_at)
+    VALUES (1,'client','a','Fix layout','review','client',1,1)`);
+
+  // Review ticket cannot land.
+  const notDone = await adminRequest('POST', '/admin/tickets/1/land');
+  assert.equal(notDone.status, 409);
+  assert.deepEqual(await notDone.json(), { error: 'not_done' });
+
+  // Done ticket with zero runs cannot land.
+  sql.exec(`UPDATE tickets SET status='done' WHERE id=1`);
+  const noRuns = await adminRequest('POST', '/admin/tickets/1/land');
+  assert.equal(noRuns.status, 409);
+  assert.deepEqual(await noRuns.json(), { error: 'no_runs' });
+
+  // Done ticket with a run can land.
+  sql.exec(`INSERT INTO ticket_runs(id,ticket_id,executor,status,commit_sha,started_at,finished_at)
+    VALUES (10,1,'dsh-go','ok','1111111111111111111111111111111111111111',10,20)`);
+  const ok = await adminRequest('POST', '/admin/tickets/1/land');
+  assert.equal(ok.status, 200);
+
+  // Record a failed land note (as /node/land/:id/result writes on failure) and clear land_requested_at.
+  sql.exec(`UPDATE tickets SET land_requested_at=NULL, landed_ref=NULL, landed_sha=NULL WHERE id=1`);
+  sql.exec(`INSERT INTO ticket_messages(ticket_id,author,body,internal,created_at)
+    VALUES (1,'system','Could not land: non-fast-forward on origin/main',1,30)`);
+  const detail = await (await adminRequest('GET', '/admin/tickets/1')).json() as any;
+  assert.equal(detail.land.requestedAt, null);
+  assert.equal(detail.land.sha, null);
+  assert.equal(detail.land.error, 'non-fast-forward on origin/main');
+  assert.equal(detail.land.failedAt, 30);
+
+  // Retrying land clears the error while in flight.
+  assert.equal((await adminRequest('POST', '/admin/tickets/1/land')).status, 200);
+  const retrying = await (await adminRequest('GET', '/admin/tickets/1')).json() as any;
+  assert.ok(retrying.land.requestedAt > 0);
+  assert.equal(retrying.land.error, null);
+  assert.equal(retrying.land.failedAt, null);
 });

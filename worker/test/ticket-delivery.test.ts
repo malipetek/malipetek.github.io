@@ -1,0 +1,170 @@
+/*
+ * Authoritative live-delivery evidence on GET /admin/tickets/:id.
+ *
+ * Ensures landing is never conflated with live deployment, rollbacks move the
+ * observed live revision honestly, Cloudflare mirroring reads
+ * `cloudflare_production_deploy` (never `production_deploy` alone), and
+ * external deploy targets remain `unknown` until observed.
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync, readdirSync } from 'node:fs';
+import { portal } from '../src/portal.ts';
+import { sha256 } from '../src/shared.ts';
+
+const ADMIN = 'admin-delivery-token';
+const SHA_NEW = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const SHA_OLD = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
+async function fixture() {
+  const sql = new DatabaseSync(':memory:');
+  for (const file of readdirSync(new URL('../migrations/', import.meta.url)).filter((f) => f.endsWith('.sql')).sort()) {
+    sql.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  }
+  const DB = {
+    prepare(query: string) {
+      let values: any[] = [];
+      const stmt = {
+        bind(...args: any[]) {
+          values = args;
+          return stmt;
+        },
+        async first() {
+          return sql.prepare(query).get(...values) ?? null;
+        },
+        async all() {
+          return { results: sql.prepare(query).all(...values) };
+        },
+        async run() {
+          const r = sql.prepare(query).run(...values);
+          return { meta: { changes: Number(r.changes) } };
+        },
+      };
+      return stmt;
+    },
+    async batch(statements: any[]) {
+      return Promise.all(statements.map((s) => s.run()));
+    },
+  };
+  const env = {
+    DB,
+    RATE_LIMIT: { async get() { return null; }, async put() {} },
+    SESSION_SECRET: 'test-project-secret-encryption-key',
+  } as any;
+  sql.exec(`INSERT INTO users(id,email,role,created_at,verified_at) VALUES
+    ('client','client@example.com','client',1,1),
+    ('ali','ali@example.com','admin',1,1);
+  INSERT INTO projects(id,slug,name,kind,brief,created_by,owner_user_id,created_at) VALUES
+    ('p1','shop','The Shop','existing','{}','client','client',1);`);
+  const expires = Math.floor(Date.now() / 1000) + 3600;
+  sql.prepare('INSERT INTO sessions(token_hash,user_id,expires_at,created_at) VALUES (?,?,?,?)')
+    .run(await sha256(ADMIN), 'ali', expires, 1);
+
+  const ctx = { waitUntil() {}, passThroughOnException() {} } as any;
+  const getDetail = async (id = 1) => {
+    const res = await portal.request(`/admin/tickets/${id}`, { headers: { authorization: `Bearer ${ADMIN}` } }, env, ctx);
+    assert.equal(res.status, 200);
+    return (await res.json()) as any;
+  };
+  return { sql, getDetail };
+}
+
+test('PTech-hosted site confirms live revision, respects rollbacks, and distinguishes preview from production', async () => {
+  const { sql, getDetail } = await fixture();
+  sql.exec(`INSERT INTO tickets(id,user_id,project_id,title,status,kind,landed_ref,landed_sha,created_at,updated_at)
+    VALUES (1,'client','p1','Fix header','done','client','main','${SHA_NEW}',1,1);
+  INSERT INTO ticket_runs(id,ticket_id,executor,status,commit_sha,started_at,finished_at)
+    VALUES (10,1,'dsh-go','ok','${SHA_NEW}',10,20);
+  INSERT INTO sites(id,project_id,slug,is_primary,state,host,preview_deploy,production_deploy,created_at,updated_at)
+    VALUES ('s1','p1','shop',1,'ready','ours','dep-new','dep-old',1,1);
+  INSERT INTO site_deploys(id,project_id,site_id,ticket_id,commit_sha,files,bytes,created_at) VALUES
+    ('dep-old','p1','s1',NULL,'${SHA_OLD}',5,100,100),
+    ('dep-new','p1','s1',1,'${SHA_NEW}',5,100,200);`);
+
+  // Preview has the new commit, production still points at dep-old.
+  let detail = await getDetail(1);
+  assert.equal(detail.delivery.status, 'preview');
+  assert.equal(detail.delivery.matchesRevision, false);
+  assert.equal(detail.delivery.liveCommitSha, SHA_OLD);
+  assert.equal(detail.delivery.previewCommitSha, SHA_NEW);
+  assert.equal(detail.delivery.productionUrl, 'https://shop.ptechsolutions.dev');
+
+  // Publishing production_deploy to dep-new confirms live.
+  sql.exec(`UPDATE sites SET production_deploy='dep-new' WHERE id='s1'`);
+  detail = await getDetail(1);
+  assert.equal(detail.delivery.status, 'live');
+  assert.equal(detail.delivery.matchesRevision, true);
+  assert.equal(detail.delivery.liveCommitSha, SHA_NEW);
+
+  // Rolling back production_deploy to dep-old makes it not live again, even though dep-new is newer.
+  sql.exec(`UPDATE sites SET production_deploy='dep-old', preview_deploy='dep-old' WHERE id='s1'`);
+  detail = await getDetail(1);
+  assert.equal(detail.delivery.status, 'not_live');
+  assert.equal(detail.delivery.matchesRevision, false);
+  assert.equal(detail.delivery.liveCommitSha, SHA_OLD);
+});
+
+test('Cloudflare-mirrored site uses cloudflare_production_deploy and reports mirror failures honestly', async () => {
+  const { sql, getDetail } = await fixture();
+  sql.exec(`INSERT INTO tickets(id,user_id,project_id,title,status,kind,landed_ref,landed_sha,created_at,updated_at)
+    VALUES (1,'client','p1','Fix checkout','done','client','main','${SHA_NEW}',1,1);
+  INSERT INTO ticket_runs(id,ticket_id,executor,status,commit_sha,started_at,finished_at)
+    VALUES (10,1,'dsh-go','ok','${SHA_NEW}',10,20);
+  INSERT INTO sites(id,project_id,slug,is_primary,state,host,preview_deploy,production_deploy,cloudflare_production_deploy,cloudflare_production_url,cloudflare_error,created_at,updated_at)
+    VALUES ('s1','p1','shop',1,'ready','cloudflare','dep-new','dep-new','dep-old','https://shop.example.com','Cloudflare API 500',1,1);
+  INSERT INTO site_deploys(id,project_id,site_id,ticket_id,commit_sha,files,bytes,created_at) VALUES
+    ('dep-old','p1','s1',NULL,'${SHA_OLD}',5,100,100),
+    ('dep-new','p1','s1',1,'${SHA_NEW}',5,100,200);`);
+
+  // Desired pointer moved to dep-new, but Cloudflare failed to mirror: MUST NOT claim live!
+  let detail = await getDetail(1);
+  assert.equal(detail.delivery.source, 'cloudflare_mirror');
+  assert.equal(detail.delivery.status, 'failed');
+  assert.equal(detail.delivery.matchesRevision, false);
+  assert.equal(detail.delivery.desiredCommitSha, SHA_NEW);
+  assert.equal(detail.delivery.liveCommitSha, SHA_OLD);
+  assert.equal(detail.delivery.error, 'Cloudflare API 500');
+
+  // Mirror lag without error reports pending, not live.
+  sql.exec(`UPDATE sites SET cloudflare_error=NULL WHERE id='s1'`);
+  detail = await getDetail(1);
+  assert.equal(detail.delivery.status, 'pending');
+  assert.equal(detail.delivery.matchesRevision, false);
+  assert.equal(detail.delivery.reason, 'cloudflare_mirror_pending');
+
+  // Once cloudflare_production_deploy catches up to dep-new, live is confirmed.
+  sql.exec(`UPDATE sites SET cloudflare_production_deploy='dep-new', cloudflare_deployed_at=300 WHERE id='s1'`);
+  detail = await getDetail(1);
+  assert.equal(detail.delivery.status, 'live');
+  assert.equal(detail.delivery.matchesRevision, true);
+  assert.equal(detail.delivery.liveCommitSha, SHA_NEW);
+  assert.equal(detail.delivery.liveDeployedAt, 300);
+});
+
+test('external provider targets and projects without targets remain unknown even after landing', async () => {
+  const { sql, getDetail } = await fixture();
+  sql.exec(`INSERT INTO tickets(id,user_id,project_id,title,status,kind,landed_ref,landed_sha,created_at,updated_at)
+    VALUES (1,'client','p1','Update portal','done','system','main','${SHA_NEW}',1,1);
+  INSERT INTO ticket_runs(id,ticket_id,executor,status,commit_sha,started_at,finished_at)
+    VALUES (10,1,'dsh-go','ok','${SHA_NEW}',10,20);`);
+
+  // No deploy target recorded.
+  let detail = await getDetail(1);
+  assert.equal(detail.delivery.source, 'none');
+  assert.equal(detail.delivery.status, 'unknown');
+  assert.equal(detail.delivery.matchesRevision, false);
+  assert.equal(detail.delivery.reason, 'no_deploy_target');
+
+  // External Cloudflare Workers Builds target recorded: landing still does not prove live.
+  sql.prepare(`UPDATE projects SET deploy_target=? WHERE id='p1'`).run(
+    JSON.stringify({ provider: 'cloudflare', kind: 'workers', name: 'ptechsolutions', productionBranch: 'main', builds: 'provider' }),
+  );
+  detail = await getDetail(1);
+  assert.equal(detail.delivery.source, 'external');
+  assert.equal(detail.delivery.status, 'unknown');
+  assert.equal(detail.delivery.matchesRevision, false);
+  assert.equal(detail.delivery.provider, 'cloudflare');
+  assert.equal(detail.delivery.builds, 'provider');
+  assert.equal(detail.delivery.targetLabel, 'Cloudflare Workers (ptechsolutions)');
+});
