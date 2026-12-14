@@ -8,7 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
-import { callClientTool } from '../src/clientTools.ts';
+import { CLIENT_TOOLS, callClientTool } from '../src/clientTools.ts';
 import { portal } from '../src/portal.ts';
 import { sha256 } from '../src/shared.ts';
 
@@ -84,8 +84,34 @@ async function fixture() {
     [3, 'system', 'Status changed to “In review”.', 0],
   ] as const;
   for (const [ticketId, author, body, internal] of thread) message.run(ticketId, author, body, internal, 30);
-  return { env, ctx, token, portal };
+  return { env, ctx, token, portal, sql };
 }
+
+test('portal_assess_website takes one exact project id and reads only authorized assessments', async () => {
+  const { env, ctx, sql } = await fixture();
+  const name = 'portal_assess_website';
+  const tool = CLIENT_TOOLS.find(t => t.name === name);
+  assert.equal(tool?.readOnly, true);
+  assert.deepEqual(tool?.inputSchema.required, ['project_id']);
+  assert.equal(tool?.inputSchema.additionalProperties, false);
+  const token = 'cat_assessment';
+  sql.prepare(`INSERT INTO agent_tokens(user_id,label,token_hash,created_at) VALUES ('client','test',?,1)`).run(await sha256(token));
+  sql.exec(`INSERT INTO projects(id,slug,name,created_at) VALUES ('b','proj-b','Other',1)`);
+  const assess = (args: Record<string, unknown>) => callClientTool(env, ctx, token, name, args);
+  for (const project_id of [undefined, 1, ['a'], '', '.', '..', '%2e%2e', 'a/../a', 'a?x', 'a#x', ' a', 'a,b']) {
+    await assert.rejects(assess({ project_id }), /bad_project/);
+  }
+  await assert.rejects(assess({ project_id: 'a', accept: true }), /bad_project/);
+  await assert.rejects(assess({ project_id: 'b' }), /not_found/);
+  const result = await assess({ project_id: 'a' });
+  assert.equal(result?.projectId, 'a');
+  assert.equal(result?.acceptsResponsibility, false);
+  assert.ok(Array.isArray(result?.findings));
+  assert.doesNotMatch(JSON.stringify(result), /client@example.com/);
+  sql.exec(`UPDATE projects SET owner_user_id=NULL WHERE id='a';
+    UPDATE user_projects SET project_role='reporter' WHERE project_id='a'`);
+  await assert.rejects(assess({ project_id: 'a' }), /not_found/);
+});
 
 test('portal_requests agrees with the board and request detail during recovery', async () => {
   const { env, ctx, token } = await fixture();
