@@ -53,6 +53,7 @@ export const PLUGIN_BORN: Record<string, string> = {
   'dsh-action-cards': '2026-10-10',
   'dsh-admin': '2026-10-12',
   'dsh-ai-workspace': '2026-10-10',
+  'dsh-discriminator': '2026-12-16',
   'dsh-external-agents': '2026-11-05',
   'dsh-file-editor': '2026-10-27',
   'dsh-git-graph': '2026-10-27',

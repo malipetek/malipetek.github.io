@@ -1,0 +1,13 @@
+# Discriminator — user-triggered adversarial review of the main agent.
+# /discriminate [focus] forks the chat and questions the main agent.
+# Tune maxQuestions (1–8) or timeoutMs (at least 10000) here if needed.
+- insert:
+    - id: discriminator
+      name: '@malipetek/dsh-discriminator'
+      config:
+        maxQuestions: 3
+        timeoutMs: 600000
+        # The forked Discriminator always runs on this route.
+        model:
+          provider: opencode-go
+          model: deepseek-v4.1-flash

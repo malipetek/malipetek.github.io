@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Discriminator",
+    "description": "Mevcut konuşmayı çatallar ve ana ajanı yalakalık, pohpohlama ve gereksiz iyimser yanıtlar konusunda sorgulamak için hırçın bir Discriminator gönderir. Bir sohbette /discriminate [odak] yazın. Çatal, ana ajana asıl sohbette kendi dilinden sorular sorar ve ana ajan orada yanıtlar; iş bitince ana sohbetteki bir kart Discriminator'ın ne iddia ettiğini, ana ajanın neyi savunduğunu ve neyi itiraf ettiğini gösterir. Her çalışma opencode-go / deepseek-v4.1-flash yoluna sabitlenmiş bir sorgulama çatalı ekler ve Discriminator ile ana ajan için model istekleri yapar. İlk isteğinden önce çatal devralınan görüntüleri metin yer tutucularıyla değiştirir; yine görüntü/base64 hatasıyla biten bir tur en fazla iki kez yeniden denenir. Eklenti dosya düzenlemez; Discriminator'a da düzenlememesi söylenir, ancak çatalın araçlarını devralır. Eklenti kapatılınca komut ve kart oluşturucu kaldırılır."
+  }
+}

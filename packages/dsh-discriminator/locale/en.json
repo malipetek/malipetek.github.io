@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Discriminator",
+    "description": "Forks the current conversation and sends an adversarial Discriminator to interrogate the main agent about sycophancy, flattery and sugarcoated answers. Run /discriminate [focus] in a chat. The fork asks the main agent questions in the original chat, where it answers; when finished, a card in the main chat reports what the Discriminator claims, what the main agent insists on, and what it confessed. Each run adds an interrogation fork pinned to opencode-go / deepseek-v4.1-flash and makes model requests for the Discriminator and the main agent. Before its first request the fork replaces inherited images with text placeholders, and a turn that still ends in an image/base64 error is retried up to twice. The plugin does not edit files; the Discriminator is instructed not to either, but it inherits the fork's tools. Turning the plugin off removes the command and the card renderer."
+  }
+}
