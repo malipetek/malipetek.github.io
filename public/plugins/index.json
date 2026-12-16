@@ -1,0 +1,428 @@
+{
+  "format": 1,
+  "title": {
+    "en": "M. Ali Petek's DeepSeek Harness plugins",
+    "tr": "M. Ali Petek'in DeepSeek Harness eklentileri"
+  },
+  "description": {
+    "en": "DeepSeek Harness plugins by M. Ali Petek, from malipetek.dev.",
+    "tr": "malipetek.dev'den M. Ali Petek'in DeepSeek Harness eklentileri."
+  },
+  "metadata": {
+    "categories": {},
+    "labels": {},
+    "sortKeys": {}
+  },
+  "plugins": [
+    {
+      "name": "@malipetek/dsh-projects-panel",
+      "title": "Projects",
+      "description": "Browse the projects folder as cards, like or prune them, and switch the workspace to one of them.",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJjdXJyZW50Q29sb3IiIHN0cm9rZS13aWR0aD0iMS42IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogIDxwYXRoIGQ9Ik0yLjUgNi40YzAtMS4xLjktMiAyLTJoNC4xbDIgMi4yaDYuOWMxLjEgMCAyIC45IDIgMnY4LjRjMCAxLjEtLjkgMi0yIDJINC41Yy0xLjEgMC0yLS45LTItMnoiLz4KPC9zdmc+Cg==",
+      "author": "Muhammet Ali Petek",
+      "homepage": "https://malipetek.dev/plugins/dsh-projects-panel",
+      "repository": {
+        "url": "https://github.com/malipetek/malipetek.github.io",
+        "directory": "packages/dsh-projects-panel"
+      },
+      "metadata": {
+        "keywords": [
+          "dsh",
+          "dsh-plugin",
+          "deepseek-harness",
+          "cordis"
+        ]
+      },
+      "versions": [
+        {
+          "version": "1.0.0",
+          "publishTimestamp": 1791800183,
+          "source": {
+            "type": "npm"
+          }
+        }
+      ]
+    },
+    {
+      "name": "@malipetek/dsh-projects-manager",
+      "title": "Projects manager",
+      "description": "Momentum tracking for your projects: per-project stall scoring, a ranked review, and a weekday nudge.",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJjdXJyZW50Q29sb3IiIHN0cm9rZS13aWR0aD0iMS42IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogIDxwYXRoIGQ9Ik0zIDE3LjUgOCAxMWwzLjUgMy41TDE1IDEwbDMgMy41Ii8+CiAgPHBhdGggZD0iTTE1LjUgOS41SDE4VjEyIi8+CiAgPHBhdGggZD0iTTIuOCAyMC4yaDE4LjQiLz4KPC9zdmc+Cg==",
+      "author": "Muhammet Ali Petek",
+      "homepage": "https://malipetek.dev/plugins/dsh-projects-manager",
+      "repository": {
+        "url": "https://github.com/malipetek/malipetek.github.io",
+        "directory": "packages/dsh-projects-manager"
+      },
+      "metadata": {
+        "keywords": [
+          "dsh",
+          "dsh-plugin",
+          "deepseek-harness",
+          "cordis",
+          "projects",
+          "momentum"
+        ]
+      },
+      "versions": [
+        {
+          "version": "1.1.0",
+          "publishTimestamp": 1796652927,
+          "source": {
+            "type": "npm"
+          }
+        },
+        {
+          "version": "1.0.0",
+          "publishTimestamp": 1791800187,
+          "source": {
+            "type": "npm"
+          }
+        }
+      ]
+    },
+    {
+      "name": "@malipetek/dsh-ai-workspace",
+      "title": "AI Workspace",
+      "description": "Managed dev processes with captured logs, a live panel, and agent instructions to read the logs instead of re-running commands.",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJjdXJyZW50Q29sb3IiIHN0cm9rZS13aWR0aD0iMS42IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogIDxyZWN0IHg9IjIuNSIgeT0iMy41IiB3aWR0aD0iMTkiIGhlaWdodD0iMTMiIHJ4PSIyIi8+CiAgPHBhdGggZD0iTTguNSAyMC41aDciLz4KICA8cGF0aCBkPSJNMTIgMTYuNXY0Ii8+CiAgPHBhdGggZD0iTTYuNSA4bDIgMi0yIDIiLz4KICA8cGF0aCBkPSJNMTEgMTJoNCIvPgo8L3N2Zz4K",
+      "author": "Muhammet Ali Petek",
+      "homepage": "https://malipetek.dev/plugins/dsh-ai-workspace",
+      "repository": {
+        "url": "https://github.com/malipetek/malipetek.github.io",
+        "directory": "packages/dsh-ai-workspace"
+      },
+      "metadata": {
+        "keywords": [
+          "dsh",
+          "dsh-plugin",
+          "deepseek-harness",
+          "cordis",
+          "dev-server",
+          "logs"
+        ]
+      },
+      "versions": [
+        {
+          "version": "1.0.0",
+          "publishTimestamp": 1791800216,
+          "source": {
+            "type": "npm"
+          }
+        }
+      ]
+    },
+    {
+      "name": "@malipetek/dsh-git-graph",
+      "title": "Git graph",
+      "description": "Working tree, commit graph, branches, and fetch, pull and push from the Sidebar.",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0IiBmaWxsPSJub25lIiBzdHJva2Utd2lkdGg9IjEuNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj4KICA8cGF0aCBkPSJNNyA0LjV2MTUiIHN0cm9rZT0iIzQxNzZlNiIvPgogIDxwYXRoIGQ9Ik0xNyA0LjV2NGEzIDMgMCAwIDEtMyAzaC00IiBzdHJva2U9IiM0MTc2ZTYiLz4KICA8cGF0aCBkPSJNMTcgMTkuNXYtNCIgc3Ryb2tlPSIjMjJjNTVlIi8+CiAgPGNpcmNsZSBjeD0iNyIgY3k9IjMuMiIgcj0iMi4yIiBmaWxsPSIjNDE3NmU2IiBzdHJva2U9IiM0MTc2ZTYiLz4KICA8Y2lyY2xlIGN4PSI3IiBjeT0iMjAuOCIgcj0iMi4yIiBmaWxsPSIjNDE3NmU2IiBzdHJva2U9IiM0MTc2ZTYiLz4KICA8Y2lyY2xlIGN4PSIxNyIgY3k9IjMuMiIgcj0iMi4yIiBmaWxsPSIjMjJjNTVlIiBzdHJva2U9IiMyMmM1NWUiLz4KICA8Y2lyY2xlIGN4PSIxNyIgY3k9IjIwLjgiIHI9IjIuMiIgZmlsbD0iIzIyYzU1ZSIgc3Ryb2tlPSIjMjJjNTVlIi8+Cjwvc3ZnPgo=",
+      "author": "Muhammet Ali Petek",
+      "homepage": "https://malipetek.dev/plugins/dsh-git-graph",
+      "repository": {
+        "url": "https://github.com/malipetek/malipetek.github.io",
+        "directory": "packages/dsh-git-graph"
+      },
+      "metadata": {
+        "keywords": [
+          "dsh",
+          "dsh-plugin",
+          "deepseek-harness",
+          "cordis",
+          "git",
+          "source control",
+          "diff"
+        ]
+      },
+      "versions": [
+        {
+          "version": "1.0.0",
+          "publishTimestamp": 1791800203,
+          "source": {
+            "type": "npm"
+          }
+        }
+      ]
+    },
+    {
+      "name": "@malipetek/dsh-file-editor",
+      "title": "File editor",
+      "description": "An editable workspace tree with create, rename and delete, and a text editor that saves through the session's filesystem.",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0IiBmaWxsPSJub25lIiBzdHJva2Utd2lkdGg9IjEuNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj4KICA8cGF0aCBkPSJNNSAyLjVoOGw1IDVWMTlhMS41IDEuNSAwIDAgMS0xLjUgMS41aC0xMUExLjUgMS41IDAgMCAxIDQgMTlWNEExLjUgMS41IDAgMCAxIDUuNSAyLjVaIiBzdHJva2U9IiM0MTc2ZTYiLz4KICA8cGF0aCBkPSJNMTMgMi41djVoNSIgc3Ryb2tlPSIjNDE3NmU2Ii8+CiAgPHBhdGggZD0iTTggMTd2LTIuM2w1LjYtNS42IDIuMyAyLjMtNS42IDUuNkg4WiIgZmlsbD0iI2Y1OWUwYiIgc3Ryb2tlPSIjZjU5ZTBiIi8+Cjwvc3ZnPgo=",
+      "author": "Muhammet Ali Petek",
+      "homepage": "https://malipetek.dev/plugins/dsh-file-editor",
+      "repository": {
+        "url": "https://github.com/malipetek/malipetek.github.io",
+        "directory": "packages/dsh-file-editor"
+      },
+      "metadata": {
+        "keywords": [
+          "dsh",
+          "dsh-plugin",
+          "deepseek-harness",
+          "cordis",
+          "files",
+          "editor",
+          "workspace"
+        ]
+      },
+      "versions": [
+        {
+          "version": "1.0.0",
+          "publishTimestamp": 1791800181,
+          "source": {
+            "type": "npm"
+          }
+        }
+      ]
+    },
+    {
+      "name": "@malipetek/dsh-action-cards",
+      "title": "Action cards",
+      "description": "Turn the agent's proposed actions into editable, one-click action cards.",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJjdXJyZW50Q29sb3IiIHN0cm9rZS13aWR0aD0iMS42IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogIDxwYXRoIGQ9Ik0xMy41IDIuNSA0LjUgMTMuMmg1LjJsLTEuMiA4LjMgOS0xMC43aC01LjJ6Ii8+Cjwvc3ZnPgo=",
+      "author": "Muhammet Ali Petek",
+      "homepage": "https://malipetek.dev/plugins/dsh-action-cards",
+      "repository": {
+        "url": "https://github.com/malipetek/malipetek.github.io",
+        "directory": "packages/dsh-action-cards"
+      },
+      "metadata": {
+        "keywords": [
+          "dsh",
+          "dsh-plugin",
+          "deepseek-harness",
+          "cordis",
+          "approvals",
+          "tooling"
+        ]
+      },
+      "versions": [
+        {
+          "version": "1.0.1",
+          "publishTimestamp": 1796652949,
+          "source": {
+            "type": "npm"
+          }
+        },
+        {
+          "version": "1.0.0",
+          "publishTimestamp": 1791800172,
+          "source": {
+            "type": "npm"
+          }
+        }
+      ]
+    },
+    {
+      "name": "@malipetek/dsh-discriminator",
+      "title": "Discriminator",
+      "description": "Forks the chat and sends a Discriminator to interrogate the main agent for sycophancy, flattery and sugarcoated answers.",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIzNiIgaGVpZ2h0PSIzNiIgdmlld0JveD0iMCAwIDM2IDM2IiBmaWxsPSJub25lIj4KICA8cmVjdCB4PSIyIiB5PSIyIiB3aWR0aD0iMzIiIGhlaWdodD0iMzIiIHJ4PSI4IiBmaWxsPSIjMEIxRjMzIi8+CiAgPHBhdGggZD0iTTE4IDYuOCAyNyAxMC41djcuMmMwIDUuNS0zLjYgOS40LTkgMTEtNS40LTEuNi05LTUuNS05LTExdi03LjJMMTggNi44WiIgc3Ryb2tlPSIjNjZEOUVGIiBzdHJva2Utd2lkdGg9IjEuNyIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgogIDxwYXRoIGQ9Ik0xOCAxMnY2LjQiIHN0cm9rZT0iIzY2RDlFRiIgc3Ryb2tlLXdpZHRoPSIyLjEiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogIDxjaXJjbGUgY3g9IjE4IiBjeT0iMjIuNCIgcj0iMS4yIiBmaWxsPSIjNjZEOUVGIi8+Cjwvc3ZnPgo=",
+      "author": "Muhammet Ali Petek",
+      "homepage": "https://malipetek.dev/plugins/dsh-discriminator",
+      "repository": {
+        "url": "https://github.com/malipetek/malipetek.github.io",
+        "directory": "packages/dsh-discriminator"
+      },
+      "metadata": {
+        "keywords": [
+          "dsh",
+          "dsh-plugin",
+          "deepseek-harness",
+          "cordis",
+          "sycophancy",
+          "adversarial-review",
+          "interrogation",
+          "fork"
+        ]
+      },
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1797449924,
+          "source": {
+            "type": "npm"
+          }
+        }
+      ]
+    },
+    {
+      "name": "@malipetek/dsh-external-agents",
+      "title": "External Agents",
+      "description": "Run Claude Code, Devin, opencode or another DeepSeek Harness as an external ACP agent, pick which one handles a task, and let it delegate work to harness workers.",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJjdXJyZW50Q29sb3IiIHN0cm9rZS13aWR0aD0iMS42IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogIDwhLS0gVHdvIGFnZW50cyBoYW5kaW5nIHdvcmsgdG8gZWFjaCBvdGhlci4gLS0+CiAgPHJlY3QgeD0iMi41IiB5PSI0IiB3aWR0aD0iNyIgaGVpZ2h0PSI3IiByeD0iMS42IiAvPgogIDxyZWN0IHg9IjE0LjUiIHk9IjEzIiB3aWR0aD0iNyIgaGVpZ2h0PSI3IiByeD0iMS42IiAvPgogIDxwYXRoIGQ9Ik05LjUgNy41aDIuMmEyLjMgMi4zIDAgMCAxIDIuMyAyLjN2LjkiIC8+CiAgPHBhdGggZD0ibTEyLjYgOS45IDEuNCAxLjQgMS40LTEuNCIgLz4KICA8cGF0aCBkPSJNMTQuNSAxNi41aC0yLjJhMi4zIDIuMyAwIDAgMS0yLjMtMi4zdi0uOSIgLz4KICA8cGF0aCBkPSJtMTEuNCAxNC4xLTEuNC0xLjQtMS40IDEuNCIgLz4KPC9zdmc+Cg==",
+      "author": "Muhammet Ali Petek",
+      "homepage": "https://malipetek.dev/plugins/dsh-external-agents",
+      "repository": {
+        "url": "https://github.com/malipetek/malipetek.github.io",
+        "directory": "packages/dsh-external-agents"
+      },
+      "metadata": {
+        "keywords": [
+          "dsh",
+          "dsh-plugin",
+          "deepseek-harness",
+          "cordis",
+          "acp",
+          "agent-client-protocol",
+          "claude-code",
+          "devin"
+        ]
+      },
+      "versions": [
+        {
+          "version": "0.7.4",
+          "publishTimestamp": 1797199320,
+          "source": {
+            "type": "npm"
+          }
+        },
+        {
+          "version": "0.7.3",
+          "publishTimestamp": 1796990064,
+          "source": {
+            "type": "npm"
+          }
+        },
+        {
+          "version": "0.7.2",
+          "publishTimestamp": 1796915859,
+          "source": {
+            "type": "npm"
+          }
+        },
+        {
+          "version": "0.7.1",
+          "publishTimestamp": 1796847463,
+          "source": {
+            "type": "npm"
+          }
+        },
+        {
+          "version": "0.7.0",
+          "publishTimestamp": 1796652972,
+          "source": {
+            "type": "npm"
+          }
+        },
+        {
+          "version": "0.6.3",
+          "publishTimestamp": 1795049812,
+          "source": {
+            "type": "npm"
+          }
+        },
+        {
+          "version": "0.6.2",
+          "publishTimestamp": 1794706568,
+          "source": {
+            "type": "npm"
+          }
+        },
+        {
+          "version": "0.6.1",
+          "publishTimestamp": 1794439255,
+          "source": {
+            "type": "npm"
+          }
+        },
+        {
+          "version": "0.6.0",
+          "publishTimestamp": 1794438854,
+          "source": {
+            "type": "npm"
+          }
+        },
+        {
+          "version": "0.5.1",
+          "publishTimestamp": 1794009344,
+          "source": {
+            "type": "npm"
+          }
+        },
+        {
+          "version": "0.5.0",
+          "publishTimestamp": 1794009037,
+          "source": {
+            "type": "npm"
+          }
+        },
+        {
+          "version": "0.4.1",
+          "publishTimestamp": 1794006012,
+          "source": {
+            "type": "npm"
+          }
+        },
+        {
+          "version": "0.4.0",
+          "publishTimestamp": 1793999616,
+          "source": {
+            "type": "npm"
+          }
+        },
+        {
+          "version": "0.3.0",
+          "publishTimestamp": 1793992232,
+          "source": {
+            "type": "npm"
+          }
+        },
+        {
+          "version": "0.2.2",
+          "publishTimestamp": 1793933303,
+          "source": {
+            "type": "npm"
+          }
+        },
+        {
+          "version": "0.2.1",
+          "publishTimestamp": 1793831118,
+          "source": {
+            "type": "npm"
+          }
+        },
+        {
+          "version": "0.2.0",
+          "publishTimestamp": 1793830922,
+          "source": {
+            "type": "npm"
+          }
+        }
+      ]
+    },
+    {
+      "name": "@malipetek/dsh-recall",
+      "title": "Recall",
+      "description": "Search every past conversation and catch up on a project from one thread.",
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJjdXJyZW50Q29sb3IiIHN0cm9rZS13aWR0aD0iMS42IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogIDxwYXRoIGQ9Ik0xMiAzYTkgOSAwIDEgMCAwIDE4IDkgOSAwIDAgMCAwLTE4eiIgb3BhY2l0eT0iMC4zNSIvPgogIDxwYXRoIGQ9Ik0xMiA3djVsMy41IDIiLz4KICA8cGF0aCBkPSJNMy41IDEyQTguNSA4LjUgMCAwIDEgMTIgMy41Ii8+CiAgPHBhdGggZD0iTTIwLjUgMTJBOC41IDguNSAwIDAgMSAxMiAyMC41Ii8+Cjwvc3ZnPgo=",
+      "author": "Muhammet Ali Petek",
+      "homepage": "https://malipetek.dev/plugins/dsh-recall",
+      "repository": {
+        "url": "https://github.com/malipetek/malipetek.github.io",
+        "directory": "packages/dsh-recall"
+      },
+      "metadata": {
+        "keywords": [
+          "dsh",
+          "dsh-plugin",
+          "deepseek-harness",
+          "cordis",
+          "memory",
+          "sessions",
+          "recall"
+        ]
+      },
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1796652952,
+          "source": {
+            "type": "npm"
+          }
+        }
+      ]
+    }
+  ]
+}
