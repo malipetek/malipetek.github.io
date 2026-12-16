@@ -711,7 +711,7 @@ const ghUrl = (repo, token) => repo.replace('https://github.com/', `https://x-ac
  * Point origin at the token URL for this run. The token lives an hour and
  * expires on its own; a stale URL is refreshed again at the next run.
  */
-async function ghRemote(config, project, cwd) {
+export async function ghRemote(config, project, cwd) {
   if (!project?.githubApp || !project.repo || !project.slug) return;
   await git(cwd, 'remote', 'set-url', 'origin', ghUrl(project.repo, await ghToken(config, project.slug))).catch(() => {});
 }
@@ -1932,6 +1932,15 @@ class Node {
           continue;
         }
         const repo = await git(project.path, 'rev-parse', '--show-toplevel');
+        // A run's GitHub App token expires in an hour; the checkout's origin
+        // still has the last run's token when a land is requested later.
+        // Refresh it before fetching, as a run, build or rebuild does.
+        await ghRemote(config, {
+          ...project,
+          slug: item.slug,
+          repo: item.repo ?? project.repo,
+          githubApp: item.githubApp ?? project.githubApp,
+        }, repo);
         const result = await landWork(this.config, repo, { shared: item.shared });
         log(
           `#${item.ticketId} land → ${result.ok ? `origin ${result.ref} (${result.sha.slice(0, 8)})` : `failed: ${result.error}`}`,
