@@ -385,6 +385,8 @@ test('project-scoped token gets 403 on tenant-B repo, deploy, bundle, screenshot
 test('heartbeat: a scoped token renews only in-scope runs and sees only in-scope land work', async () => {
   const { sql, env } = fixture();
   sql.exec(`UPDATE tickets SET land_requested_at = 1 WHERE id IN (1, 2)`);
+  sql.exec(`INSERT INTO github_installations(id, account_login, created_at, updated_at) VALUES (12345, 'example', 1, 1)`);
+  sql.exec(`UPDATE projects SET repo = 'https://github.com/example/a.git', github_installation_id = 12345 WHERE id = 'proj-a'`);
   const macA = await mintNodeToken(env, { nodeId: 'mac-a', allowedProjectIds: ['proj-a'] });
 
   const res = await node.request('/node/heartbeat', {
@@ -406,9 +408,12 @@ test('heartbeat: a scoped token renews only in-scope runs and sees only in-scope
     }),
   }, env);
   assert.equal(res.status, 200);
-  const body = (await res.json()) as { land: { ticketId: number; slug: string }[] };
+  const body = (await res.json()) as { land: { ticketId: number; slug: string; shared: string; repo: string | null; githubApp: boolean }[] };
   assert.deepEqual(body.land.map((item) => item.ticketId), [1]);
   assert.deepEqual(body.land.map((item) => item.slug), ['proj-a']);
+  assert.equal(body.land[0].repo, 'https://github.com/example/a.git');
+  assert.equal(body.land[0].githubApp, true);
+  assert.equal(body.land[0].shared, 'malipetek/ticket-1');
   const run1 = sql.prepare(`SELECT lease_expires_at FROM ticket_runs WHERE id = 1`).get() as any;
   const run2 = sql.prepare(`SELECT lease_expires_at FROM ticket_runs WHERE id = 2`).get() as any;
   assert.ok(run1.lease_expires_at > 1);

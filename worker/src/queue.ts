@@ -463,15 +463,15 @@ export async function heartbeat(
   // holds. The node does the git; the Worker has no repo credentials.
   const { results: land } = visibleSlugs.length
     ? await env.DB.prepare(
-        `SELECT t.id AS ticket_id, t.kind, p.slug
+        `SELECT t.id AS ticket_id, t.kind, p.slug, p.repo, p.github_installation_id
            FROM tickets t JOIN projects p ON p.id = t.project_id
           WHERE t.land_requested_at IS NOT NULL AND t.status <> 'in_progress'
             AND p.slug IN (${visibleSlugs.map(() => '?').join(',')})
           ORDER BY t.land_requested_at LIMIT 5`,
       )
         .bind(...visibleSlugs)
-        .all<{ ticket_id: number; kind: string; slug: string }>()
-    : { results: [] as { ticket_id: number; kind: string; slug: string }[] };
+        .all<{ ticket_id: number; kind: string; slug: string; repo: string | null; github_installation_id: number | null }>()
+    : { results: [] as { ticket_id: number; kind: string; slug: string; repo: string | null; github_installation_id: number | null }[] };
   // A client's agent asked for a preview build of the change it sent, on a
   // hosted-site project this node holds. The node applies the files, pushes,
   // builds and deploys — same result contract as land.
@@ -555,6 +555,11 @@ export async function heartbeat(
       ticketId: item.ticket_id,
       slug: item.slug,
       shared: `malipetek/${item.kind === 'client' ? 'ticket' : 'task'}-${item.ticket_id}`,
+      // The token that was minted for a run expires within the hour. A land
+      // can be asked for much later, so the node needs the project's current
+      // repo and auth mode to mint a fresh one before fetching the work branch.
+      repo: item.repo ?? null,
+      githubApp: Boolean(item.github_installation_id),
     })),
     builds: (builds ?? []).map((item) => ({ ticketId: item.ticket_id, slug: item.slug, site: item.site })),
     rebuilds: rebuilds ?? [],
