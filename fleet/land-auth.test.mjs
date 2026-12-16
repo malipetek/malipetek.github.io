@@ -5,7 +5,7 @@ import http from 'node:http';
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ghRemote } from './node.mjs';
+import { landTicket } from './node.mjs';
 
 /** A portal double that mints a fresh installation token for one project. */
 async function tokenServer({ token = 'fresh-installation-token' } = {}) {
@@ -38,11 +38,26 @@ test('a land request refreshes the GitHub App token on the repo remote before fe
   execFileSync('git', ['remote', 'add', 'origin', 'https://x-access-token:expired-token@github.com/example/private.git'], { cwd: repo });
 
   // The slug is unique: ghToken caches per slug for the life of the process.
-  await ghRemote({ endpoint: portal.endpoint, token: 'ntk_test' }, {
+  let landed = null;
+  const result = await landTicket({ endpoint: portal.endpoint, token: 'ntk_test' }, {
     slug: 'land-auth-refresh-test', githubApp: true, repo: 'https://github.com/example/private.git',
-  }, repo);
+  }, {
+    ticketId: 910099, slug: 'land-auth-refresh-test', shared: 'malipetek/ticket-910099',
+    repo: 'https://github.com/example/private.git', githubApp: true,
+  }, repo, (config, gotRepo, args) => {
+    landed = {
+      endpoint: config.endpoint,
+      repo: gotRepo,
+      shared: args.shared,
+      url: execFileSync('git', ['remote', 'get-url', 'origin'], { cwd: repo, encoding: 'utf8' }).trim(),
+    };
+    return { ok: true, ref: 'main', sha: '0'.repeat(40) };
+  });
 
   assert.deepEqual(portal.seen, [{ path: '/node/git-token', body: { slug: 'land-auth-refresh-test' } }]);
-  const url = execFileSync('git', ['remote', 'get-url', 'origin'], { cwd: repo, encoding: 'utf8' }).trim();
-  assert.equal(url, 'https://x-access-token:fresh-installation-token@github.com/example/private.git');
+  assert.deepEqual(result, { ok: true, ref: 'main', sha: '0'.repeat(40) });
+  assert.equal(landed.endpoint, portal.endpoint);
+  assert.equal(landed.repo, repo);
+  assert.equal(landed.shared, 'malipetek/ticket-910099');
+  assert.equal(landed.url, 'https://x-access-token:fresh-installation-token@github.com/example/private.git');
 });
