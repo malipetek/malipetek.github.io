@@ -1,0 +1,69 @@
+{
+  "name": "@malipetek/dsh-discriminator",
+  "version": "0.1.0",
+  "main": "index.js",
+  "description": "Forks a conversation and sends a Discriminator to interrogate the main agent for sycophancy and sugarcoating.",
+  "type": "module",
+  "icon": "./icon.svg",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "test",
+    "docs"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-chat"
+      ]
+    },
+    "meta": {
+      "title": "Discriminator",
+      "description": "Forks the chat and sends a Discriminator to interrogate the main agent for sycophancy, flattery and sugarcoated answers."
+    }
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "cordis",
+    "sycophancy",
+    "adversarial-review",
+    "interrogation",
+    "fork"
+  ],
+  "author": "Muhammet Ali Petek",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/malipetek/malipetek.github.io.git",
+    "directory": "packages/dsh-discriminator"
+  },
+  "homepage": "https://malipetek.dev/plugins/dsh-discriminator",
+  "bugs": {
+    "url": "https://github.com/malipetek/malipetek.github.io/issues"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
