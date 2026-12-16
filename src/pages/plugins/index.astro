@@ -13,6 +13,7 @@ export const prerender = false;
 
 const plugins = await getPlugins();
 const cards = plugins.map((plugin) => ({ plugin, release: pluginRelease(plugin) }));
+const indexUrl = 'https://malipetek.dev/plugins/index.json';
 
 /* This track's marks on the strip: a package appears the day it first
    landed in the repo (PLUGIN_BORN). Undated packages stay on the shelf
@@ -56,6 +57,30 @@ const stripItems: RiverItem[] = plugins.flatMap((p) => {
   </header>
 
   <TrackStrip lane={LANES.find((l) => l.id === 'plugins')!} items={stripItems} unit="packages" />
+
+  <section class="plugin-index" aria-labelledby="plugin-index-title">
+    <div class="plugin-index-lead">
+      <h2 id="plugin-index-title">Add this shelf to DSH Desktop</h2>
+      <p>
+        In DeepSeek Harness, open <strong>Plugins → Discover → Add index source</strong> and paste this
+        address. Discover lists every plugin on this page with its icon and versions.
+      </p>
+    </div>
+    <div class="plugin-index-source">
+      <a class="plugin-index-url" href="/plugins/index.json" aria-label="Open the plugin index JSON">
+        {indexUrl}
+      </a>
+      <button
+        class="btn plugin-index-button"
+        type="button"
+        data-copy-value={indexUrl}
+        data-label="Copy index URL"
+        title="Copy the DSH Desktop index source address"
+      >
+        Copy index URL
+      </button>
+    </div>
+  </section>
 
   <ol class="plugin-grid">
     {
@@ -297,6 +322,98 @@ const stripItems: RiverItem[] = plugins.flatMap((p) => {
     font-size: 15px;
     line-height: 1.6;
     color: var(--ink-soft);
+  }
+
+  /* One index URL for DSH Desktop's Discover tab. A quiet index-card below
+     the timeline, before the per-plugin install cards. */
+  .plugin-index {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(18rem, auto);
+    align-items: center;
+    gap: clamp(0.9rem, 2.4vw, 2.25rem);
+    padding: clamp(1rem, 2vw, 1.35rem) clamp(1rem, 2.2vw, 1.5rem);
+    border: 1px solid var(--rule);
+    border-radius: var(--r-md);
+    background: var(--paper);
+  }
+
+  .plugin-index h2 {
+    margin: 0 0 0.3em;
+    font-size: clamp(1.25rem, 1.8vw, 1.55rem);
+    line-height: 1.15;
+    text-wrap: balance;
+  }
+
+  .plugin-index p {
+    margin: 0;
+    max-width: 58ch;
+    font-size: 1rem;
+    line-height: 1.5;
+    color: var(--ink-soft);
+  }
+
+  .plugin-index strong {
+    color: var(--ink);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .plugin-index-source {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.55rem;
+  }
+
+  .plugin-index-url {
+    min-width: 0;
+    padding: 0.55rem 0.7rem;
+    border: 1px dashed var(--rule-strong);
+    border-radius: var(--r-sm);
+    background: var(--bone);
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    line-height: 1.5;
+    letter-spacing: 0;
+    text-decoration: none;
+    overflow-wrap: anywhere;
+  }
+
+  .plugin-index-url:hover {
+    border-color: var(--ink);
+  }
+
+  .plugin-index-button {
+    min-height: 44px;
+    padding: 0.7em 1.05em;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  .plugin-index-button[data-copied='true'] {
+    border-color: var(--ink);
+    background: var(--ink);
+    color: var(--bone);
+  }
+
+  @media (max-width: 900px) {
+    .plugin-index {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  @media (max-width: 480px) {
+    .plugin-index-source {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .plugin-index-button {
+      justify-content: center;
+    }
   }
 
   @media (prefers-reduced-motion: reduce) {

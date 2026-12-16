@@ -1,5 +1,6 @@
 /**
- * "Copy agent instructions" — the first action on every plugin.
+ * Copy buttons — "Copy agent instructions" on every plugin, plus the plugin-index
+ * URL announcement on the plugins page.
  *
  * One delegated listener rather than a handler per button: the shelf renders
  * cards and detail pages independently, and cards are re-rendered by view
@@ -11,10 +12,10 @@ export function initCopyAgentInstructions(): void {
 
   document.addEventListener('click', async (event) => {
     const target = event.target as Element | null;
-    const button = target?.closest<HTMLButtonElement>('[data-copy-agent]');
+    const button = target?.closest<HTMLButtonElement>('[data-copy-agent], [data-copy-value]');
     if (button === null || button === undefined) return;
 
-    const text = button.dataset.copyAgent ?? '';
+    const text = button.dataset.copyAgent ?? button.dataset.copyValue ?? '';
     if (text.length === 0) return;
     const label = button.dataset.label ?? 'Copy agent instructions';
 
