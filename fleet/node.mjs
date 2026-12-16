@@ -717,6 +717,21 @@ export async function ghRemote(config, project, cwd) {
 }
 
 /**
+ * Put a requested ticket branch on the main line. Its last run's installation
+ * token has expired by the time a person asks for the land, so refresh the
+ * remote's GitHub App auth first, exactly as a run, build or rebuild does.
+ */
+export async function landTicket(config, project, item, repo, land = landWork) {
+  await ghRemote(config, {
+    ...project,
+    slug: item.slug,
+    repo: item.repo ?? project.repo,
+    githubApp: item.githubApp ?? project.githubApp,
+  }, repo);
+  return land(config, repo, { shared: item.shared });
+}
+
+/**
  * Clone a project's repo with this machine's own git credentials. The URL came
  * from a client, so: https or ssh only, no other protocols, no submodules, no
  * credential prompt that would hang the node. A GitHub https URL that fails is
@@ -1932,16 +1947,7 @@ class Node {
           continue;
         }
         const repo = await git(project.path, 'rev-parse', '--show-toplevel');
-        // A run's GitHub App token expires in an hour; the checkout's origin
-        // still has the last run's token when a land is requested later.
-        // Refresh it before fetching, as a run, build or rebuild does.
-        await ghRemote(config, {
-          ...project,
-          slug: item.slug,
-          repo: item.repo ?? project.repo,
-          githubApp: item.githubApp ?? project.githubApp,
-        }, repo);
-        const result = await landWork(this.config, repo, { shared: item.shared });
+        const result = await landTicket(this.config, project, item, repo);
         log(
           `#${item.ticketId} land → ${result.ok ? `origin ${result.ref} (${result.sha.slice(0, 8)})` : `failed: ${result.error}`}`,
         );
