@@ -11,7 +11,8 @@
     "changeset": "changeset",
     "version-packages": "changeset version",
     "release": "changeset publish",
-    "deploy": "astro build && wrangler deploy"
+    "deploy": "astro build && wrangler deploy",
+    "plugin-index": "node scripts/plugin-market-index.mjs"
   },
   "dependencies": {
     "@astrojs/cloudflare": "12.6.13",

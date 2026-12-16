@@ -67,6 +67,8 @@ importers:
 
   packages/dsh-ai-workspace: {}
 
+  packages/dsh-discriminator: {}
+
   packages/dsh-external-agents:
     dependencies:
       yaml:

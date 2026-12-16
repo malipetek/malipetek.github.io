@@ -150,6 +150,7 @@ one prompt, record_learning. This server has no client portal tools.
 
 - HTML: ${LAB_ORIGIN}/plugins
 - JSON list: ${LAB_ORIGIN}/plugins.json
+- DSH plugin index (add in DSH Desktop → Plugins → Index sources): ${LAB_ORIGIN}/plugins/index.json
 - One plugin as JSON: ${LAB_ORIGIN}/plugins/<slug>.json
 
 Plugins are Cordis packages for DeepSeek Harness, published to npm under the

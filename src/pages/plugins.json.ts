@@ -1,6 +1,7 @@
 /*
  * /plugins.json — the whole shelf in one request, so an agent can decide which
- * plugin it needs without walking the HTML.
+ * plugin it needs without walking the HTML. For DeepSeek Harness's Discover
+ * tab, the format-1 market index is at /plugins/index.json instead.
  */
 export const prerender = false;
 
