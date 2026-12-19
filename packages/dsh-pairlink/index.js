@@ -221,6 +221,7 @@ function definitions(service) {
 
 export function apply(ctx, config = {}) {
   const service = new PairlinkService(ctx, config)
+  ctx.provide('pairlink', service)
   let cleaned = false
   const cleanup = () => {
     if (cleaned) return

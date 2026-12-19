@@ -106,6 +106,14 @@ function fakeContext({ reply, existing = [] } = {}) {
               ? { agent }
               : { error: { code: 'session/not-found', message: `Session ${id} was not found` } }
           },
+          async events(request) {
+            const id = request?.address?.sessionId
+            const agent = byId.get(id)
+            return {
+              records: (agent?.session.snapshotEvents(0) ?? []).map((event) => ({ type: 'event', event })),
+              hasMore: false,
+            }
+          },
         }
       }
       return undefined
@@ -296,6 +304,11 @@ test('the host can share an existing conversation, and the guest’s task runs t
   const hostExec = ownerExec('host-owner')
   const joinerExec = ownerExec('joiner-owner')
   const guestPeer = await pairForTest(host, joiner, hostExec, joinerExec)
+  const beforeShareView = await joiner.view()
+  assert.equal(beforeShareView.paired, true)
+  assert.equal(beforeShareView.hostLabel, 'Host test desktop')
+  assert.equal(beforeShareView.shared, null)
+  assert.deepEqual(beforeShareView.messages, [])
 
   const listed = await host.sessions({}, hostExec)
   assert.match(listed, /existing-chat-1 — "Existing chat about fish"/)
@@ -331,6 +344,17 @@ test('the host can share an existing conversation, and the guest’s task runs t
   const answer = await sendPromise
   assert.match(answer, /Shared answer: tuna\./)
   assert.match(answer, /\[Ran in shared conversation "Existing chat about fish" \(existing-chat-1\)\.\]/)
+  const sharedView = await joiner.view()
+  assert.equal(sharedView.sessionId, 'existing-chat-1')
+  assert.equal(sharedView.title, 'Existing chat about fish')
+  assert.equal(sharedView.error, null)
+  assert.deepEqual(sharedView.messages.map((message) => [message.role, message.by]), [
+    ['user', 'guest'],
+    ['assistant', 'host-agent'],
+  ])
+  assert.equal(sharedView.messages[0].text, 'What did we decide about the fish?', 'the viewer shows the guest’s plain text')
+  assert.equal(sharedView.messages[1].text, 'Shared answer: tuna.')
+  assert.notEqual(sharedView.messages[1].seq, sharedView.messages[0].seq)
   assert.equal(hostFake.state.created.length, 0, 'a shared task does not create a dedicated session')
   const existingAgent = hostFake.state.existingAgents.get('existing-chat-1')
   const userMessages = existingAgent.session.snapshotEvents(0).filter((event) => event.type === 'user/message')
@@ -354,10 +378,17 @@ test('the host can share an existing conversation, and the guest’s task runs t
   assert.match(tankAnswer, /Tank answer\./)
   assert.match(tankAnswer, /shared conversation "Existing chat about tanks" \(existing-chat-2\)/)
   assert.equal(hostFake.state.created.length, 0)
+  const secondView = await joiner.view()
+  assert.equal(secondView.sessionId, 'existing-chat-2')
+  assert.deepEqual(secondView.messages.map((message) => message.text), ['What about the tank?', 'Tank answer.'])
 
   const unshareText = await host.shareSession({ session_id: 'dedicated' }, hostExec)
   assert.match(unshareText, /Stopped sharing an existing conversation/)
   await until(() => guestPeer.shared === null, 'the guest to clear the shared conversation')
+  const clearedView = await joiner.view()
+  assert.equal(clearedView.paired, true)
+  assert.equal(clearedView.shared, null)
+  assert.deepEqual(clearedView.messages, [])
   const dedicatedText = await joiner.send({ message: 'Back to a new session', wait_seconds: 5 }, joinerExec)
   assert.match(dedicatedText, /remote reply for:/)
   assert.doesNotMatch(dedicatedText, /Ran in shared conversation/)

@@ -5,11 +5,13 @@ Pair two DeepSeek Harness desktops by code, then hand tasks to the other desktop
 The person who creates the invitation is the **host**. The person who joins is the **guest**.
 After the host approves the guest, the guest's agent can call `pairlink_send` to give the
 host's agent a task. By default the host's agent works on it in a dedicated Session in the
-offered workspace; the host can also point the guest at an existing conversation. Its
+offered workspace; the host can also point the guest at an existing conversation and the
+guest gets a read-only **Pairlink** page in DSH showing that conversation. The agent's
 final reply is returned to the guest.
 
-This is agent-level access, not screen sharing. The guest never gets a shell, files, or a
-DSH Remote session directly. It asks the host agent, which uses the host's normal tools,
+This is not screen sharing and gives no shell or file access. The guest sees the text of
+the one conversation the host chooses to share (excluding tool calls, thinking and system
+reminders), and its messages go through the host agent using the host's normal tools,
 model, workspace policy, and approvals. Pairing is one-directional per invitation: for
 two-way tasking, each desktop invites the other separately.
 
@@ -19,8 +21,9 @@ two-way tasking, each desktop invites the other separately.
 dsh plugin add @malipetek/dsh-pairlink
 ```
 
-Restart DeepSeek Harness after installing so the Host tools load. Both desktops need the
-plugin. You can also install a local folder from **Plugins → Add plugin**.
+Restart DeepSeek Harness after installing so the Host tools and the **Pairlink** page
+load. Both desktops need the plugin; the read-only viewer in 0.3.0 needs 0.3.0 on both
+ends. You can also install a local folder from **Plugins → Add plugin**.
 
 ## Pair two desktops
 
@@ -70,18 +73,22 @@ that guest's next and later tasks.
 
    That is `pairlink_share_session`. To share the conversation you are talking in, use
    `session_id: "current"`. If this desktop hosts more than one guest, pass `peer_id` too.
-3. **Guest:** your next `pairlink_send` is inserted as a user message into that existing
-   conversation. The host agent answers using that conversation's history and normal
-   tools, and its final reply comes back to you. `pairlink_status` shows which
-   conversation the host shared. You do not receive the earlier transcript, only the
-   final reply to each task.
+3. **Guest:** open **Pairlink** in the DSH sidebar. The read-only page shows the shared
+   conversation's visible messages, refreshes every few seconds, and lists only that
+   one conversation. Your next `pairlink_send` is inserted as a user message into it; the
+   host agent answers using that conversation's history and normal tools, and its final
+   reply comes back to both the chat and the page. `pairlink_status` also shows which
+   conversation the host shared.
 4. **Host:** stop sharing with `session_id: "dedicated"` (or `clear: true`). The guest's
    next task returns to its dedicated Pairlink session (a new one is created if needed).
 
-The host cannot change the shared conversation while that guest has a running or queued
-task. Only ordinary top-level conversations can be shared; subagent and side sessions are
-excluded. Pairlink 0.2.0 adds these controls on both desktops; newer hosts also label the
-task result with the conversation that ran it.
+The viewer shows text from user messages and assistant replies only — not tool calls,
+reasoning, or DSH runtime system reminders. It is read-only and keeps the latest 120
+visible messages (up to 120,000 characters), marking the view truncated when older ones
+are omitted. Changing or clearing the shared conversation closes that view. The host
+cannot change the shared conversation while that guest has a running or queued task.
+Only ordinary top-level conversations can be shared; subagent and side sessions are
+excluded. Both desktops need Pairlink 0.3.0 for the page.
 
 ## Connections without a shared network
 
@@ -116,8 +123,8 @@ npx wrangler deploy --config relay/wrangler.toml
 
 That produces `https://pairlink-relay.<subdomain>.workers.dev/relay`; pass it as
 `relay_url` (the plugin turns `https://` into `wss://`). The Node relay and direct transport
-are exercised by the tests; the Worker variant is included for deployment and has not
-been exercised against a live Cloudflare account here.
+are exercised by the tests; the Worker variant was also exercised in a live relayed pairing
+between two DSH desktops.
 
 The relay is stateless apart from one room per active invitation. Stop using it and any
 in-flight pairings stop; create a new invitation through another relay.
@@ -135,6 +142,13 @@ in-flight pairings stop; create a new invitation through another relay.
   `pairlink_*` tools so it cannot approve another peer or re-invite anyone. During a
   guest task that runs in a shared existing conversation, that conversation's agent (and
   its subagents) are also blocked from `pairlink_*` tools until the turn ends.
+- **Read-only transcript.** Only the guest’s own **Pairlink** page can request the
+  transcript, and only for the conversation the host explicitly shared. The encrypted
+  Pairlink channel carries the visible message text (latest 120 messages, capped). It
+  contains no tool calls, reasoning or runtime system reminders, but it does include the
+  host owner's earlier messages in that conversation. Clearing the share or closing the
+  pairing stops further viewing. The page cannot send messages; sending still goes
+  through `pairlink_send` and the host agent.
 - **Approval is for the pairing, not each task.** After approval, the guest's agent may
   send tasks until the pairing is closed. The host's normal DSH tool approvals still
   apply, and can still stop the agent. Pair only people you would let ask your agent to
@@ -142,12 +156,13 @@ in-flight pairings stop; create a new invitation through another relay.
   boundary: the remote session keeps the host's normal tools.
 - **Session destination.** By default remote tasks run in a new Session in the offered
   workspace. If the host shares an existing conversation, the task is inserted there and
-  the host agent can use that conversation's context. No new event type and no special
-  remote-shell channel are added.
-- **Sharing exposes that conversation to prompting.** A guest cannot browse the
-  transcript, but can ask questions that the host agent answers with the conversation's
-  context, and can steer it. Share only conversations whose contents you consent to
-  expose to that guest.
+  the host agent can use that conversation's context. The guest can read that
+  conversation's visible text in its own read-only **Pairlink** page. No new event type
+  and no special remote-shell channel are added.
+- **Sharing exposes that conversation to reading and prompting.** The guest sees the
+  conversation's visible user and assistant text, can ask questions that the host agent
+  answers with the conversation's context, and can steer it. Share only conversations
+  whose contents you consent to expose to that guest.
 - **One request at a time.** An invitation accepts one join request; approving it consumes
   the invitation. Each joined peer gets one task queue (tasks run one after another).
 - **In memory only.** Restarting DeepSeek Harness, unloading the plugin, or closing the app
@@ -219,6 +234,8 @@ desktop's agent send tasks to a dedicated Session here with normal tools and app
 If the owner wants a guest to continue an existing conversation, use pairlink_sessions
 to find its id and pairlink_share_session to select it; share only conversations the
 owner consents to expose. Use pairlink_share_session with session_id "dedicated" to stop.
+With Pairlink 0.3.0 on both desktops, the joining desktop can open the Pairlink page in
+the DSH sidebar to read the shared conversation's visible text; the page is read-only.
 ```
 
 ## Development
@@ -229,6 +246,7 @@ node --test test/pairlink.test.mjs
 
 The tests cover the encrypted handshake, explicit approval, wrong-code refusal, the
 direct and relay routes, the remote-session restrictions and reply flow, sharing an
-existing conversation (including remote-tool denial during that turn), and closure.
-The installed tools and pairing flow were exercised in DSH Desktop on this machine; the
-Cloudflare Worker relay and a second physical desktop remain to be tested by their owners.
+existing conversation (including remote-tool denial during that turn), the read-only
+viewer transcript, and closure. The installed tools, relayed pairing, sharing and viewer
+were exercised in DSH Desktop on this machine; the rendered Client page is checked in the
+installed desktop profile.
