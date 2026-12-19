@@ -1,4 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
 import {
   generatePairCode,
   hostHandshake,
@@ -24,6 +27,65 @@ import {
 } from './lib/invite.js'
 
 const REMOTE_METHOD_DESCRIPTOR = '@deepseek-ai/dsh-typert-protocol/remote-methods'
+const PAIRLINK_STORE_VERSION = 1
+const STORE_FILE_MODE = 0o600
+
+function defaultStoreDir() {
+  return join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'pairlink')
+}
+
+function validateStoredPeer(raw, kind) {
+  if (!raw || typeof raw !== 'object') return null
+  if (typeof raw.id !== 'string' || !/^peer-[a-f0-9]{12}$/.test(raw.id)) return null
+  if (typeof raw.psk !== 'string' || typeof raw.room !== 'string' || !/^[a-f0-9]{64}$/.test(raw.room)) return null
+  const psk = Buffer.from(raw.psk, 'base64')
+  if (psk.length !== 32) return null
+  if (typeof raw.relayUrl !== 'string' || !/^wss?:\/\//.test(raw.relayUrl)) return null
+  if (typeof raw.createdAt !== 'number' || !Number.isFinite(raw.createdAt)) return null
+  if (typeof raw.sas !== 'string' || !/^\d{6}$/.test(raw.sas)) return null
+  if (kind === 'inbound') {
+    if (typeof raw.name !== 'string' || !raw.name) return null
+    const target = raw.target && typeof raw.target.sessionId === 'string' && typeof raw.target.title === 'string'
+      ? { sessionId: raw.target.sessionId, title: raw.target.title }
+      : null
+    const selection = raw.selection
+      && typeof raw.selection.provider === 'string'
+      && typeof raw.selection.model === 'string'
+      ? {
+          provider: raw.selection.provider,
+          model: raw.selection.model,
+          ...(typeof raw.selection.reasoningEffort === 'string' ? { reasoningEffort: raw.selection.reasoningEffort } : {}),
+        }
+      : null
+    return {
+      id: raw.id,
+      name: raw.name,
+      sas: raw.sas,
+      psk,
+      room: raw.room,
+      relayUrl: raw.relayUrl,
+      createdAt: raw.createdAt,
+      target,
+      selection,
+      cwd: typeof raw.cwd === 'string' ? raw.cwd : null,
+      preset: typeof raw.preset === 'string' ? raw.preset : null,
+    }
+  }
+  if (typeof raw.hostLabel !== 'string' || !raw.hostLabel) return null
+  const shared = raw.shared && typeof raw.shared.sessionId === 'string' && typeof raw.shared.title === 'string'
+    ? { sessionId: raw.shared.sessionId, title: raw.shared.title }
+    : null
+  return {
+    id: raw.id,
+    hostLabel: raw.hostLabel,
+    sas: raw.sas,
+    psk,
+    room: raw.room,
+    relayUrl: raw.relayUrl,
+    createdAt: raw.createdAt,
+    shared,
+  }
+}
 
 function deferred() {
   let resolve
@@ -150,6 +212,12 @@ export class PairlinkService {
       maxTaskChars: numberSetting(this.rawConfig.maxTaskChars, 12_000, 100, 100_000),
       maxReplyChars: numberSetting(this.rawConfig.maxReplyChars, 30_000, 100, 200_000),
       maxDirectAddresses: numberSetting(this.rawConfig.maxDirectAddresses, 6, 1, 12),
+      persist: this.rawConfig.persist !== false,
+      storeDir: typeof this.rawConfig.storeDir === 'string' && this.rawConfig.storeDir
+        ? this.rawConfig.storeDir
+        : defaultStoreDir(),
+      reconnectBaseMs: numberSetting(this.rawConfig.reconnectBaseMs, 500, 50, 60_000),
+      reconnectMaxMs: numberSetting(this.rawConfig.reconnectMaxMs, 5_000, 100, 10 * 60_000),
     }
     this.label = safeLabel(this.rawConfig.label || process.env.PAIRLINK_LABEL || defaultLabel(), defaultLabel())
     this.activeInvite = null
@@ -161,11 +229,221 @@ export class PairlinkService {
     this.remoteAgentIds = new Set()
     this.remoteBusySessions = new Set()
     this.disposed = false
+    this.restoredPeers = []
+    this.#loadStore()
+    if (this.restoredPeers.length > 0) {
+      queueMicrotask(() => {
+        if (this.disposed) return
+        for (const peer of this.restoredPeers) this.#scheduleReconnect(peer, 0)
+      })
+    }
     this.typertRemote = Object.freeze({
       service: this,
       serviceKey: 'pairlink',
       namespace: 'pairlink',
     })
+  }
+
+  #storePath() {
+    return join(this.config.storeDir, 'state.json')
+  }
+
+  #warnStore(error) {
+    try { this.ctx.logger?.warn?.('pairlink: could not use the saved pairing store', error) } catch { /* ignore */ }
+  }
+
+  #loadStore() {
+    if (!this.config.persist) return
+    let parsed
+    try {
+      parsed = JSON.parse(readFileSync(this.#storePath(), 'utf8'))
+    } catch (error) {
+      if (error?.code !== 'ENOENT') this.#warnStore(error)
+      return
+    }
+    if (!parsed || parsed.version !== PAIRLINK_STORE_VERSION) return
+    const restored = []
+    for (const raw of Array.isArray(parsed.inbound) ? parsed.inbound : []) {
+      const clean = validateStoredPeer(raw, 'inbound')
+      if (!clean || this.inboundPeers.has(clean.id)) continue
+      const peer = {
+        ...clean,
+        closed: false,
+        connected: false,
+        channel: null,
+        connection: null,
+        handle: null,
+        agentId: null,
+        queue: Promise.resolve(),
+        queued: 0,
+        invite: null,
+        reconnectAttempts: 0,
+        reconnectTimer: null,
+        reconnectConnection: null,
+      }
+      this.inboundPeers.set(peer.id, peer)
+      restored.push(peer)
+    }
+    for (const raw of Array.isArray(parsed.outbound) ? parsed.outbound : []) {
+      const clean = validateStoredPeer(raw, 'outbound')
+      if (!clean || this.outboundPeers.has(clean.id)) continue
+      const peer = {
+        ...clean,
+        closed: false,
+        connected: false,
+        channel: null,
+        connection: null,
+        taskIds: new Set(),
+        pendingTranscripts: new Map(),
+        reconnectAttempts: 0,
+        reconnectTimer: null,
+        reconnectConnection: null,
+      }
+      this.outboundPeers.set(peer.id, peer)
+      restored.push(peer)
+    }
+    this.restoredPeers = restored
+  }
+
+  #saveStore() {
+    if (!this.config.persist || this.disposed) return
+    const inbound = []
+    for (const peer of this.inboundPeers.values()) {
+      if (peer.closed || !peer.relayUrl || !peer.room || !peer.psk) continue
+      inbound.push({
+        id: peer.id,
+        name: peer.name,
+        sas: peer.sas,
+        psk: peer.psk.toString('base64'),
+        room: peer.room,
+        relayUrl: peer.relayUrl,
+        createdAt: peer.createdAt,
+        target: peer.target ? { sessionId: peer.target.sessionId, title: peer.target.title } : null,
+        selection: peer.selection ? { ...peer.selection } : null,
+        cwd: peer.cwd ?? null,
+        preset: peer.preset ?? null,
+      })
+    }
+    const outbound = []
+    for (const peer of this.outboundPeers.values()) {
+      if (peer.closed || !peer.relayUrl || !peer.room || !peer.psk) continue
+      outbound.push({
+        id: peer.id,
+        hostLabel: peer.hostLabel,
+        sas: peer.sas,
+        psk: peer.psk.toString('base64'),
+        room: peer.room,
+        relayUrl: peer.relayUrl,
+        createdAt: peer.createdAt,
+        shared: peer.shared ? { sessionId: peer.shared.sessionId, title: peer.shared.title } : null,
+      })
+    }
+    try {
+      const file = this.#storePath()
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+      try { chmodSync(dirname(file), 0o700) } catch { /* best effort */ }
+      const temporary = `${file}.${process.pid}.tmp`
+      writeFileSync(temporary, `${JSON.stringify({ version: PAIRLINK_STORE_VERSION, inbound, outbound }, null, 2)}\n`, { encoding: 'utf8', mode: STORE_FILE_MODE })
+      try { chmodSync(temporary, STORE_FILE_MODE) } catch { /* best effort */ }
+      renameSync(temporary, file)
+    } catch (error) {
+      this.#warnStore(error)
+    }
+  }
+
+  #reconnectDelay(peer) {
+    const step = Math.max(0, Math.min(6, (peer.reconnectAttempts || 1) - 1))
+    return Math.min(this.config.reconnectMaxMs, this.config.reconnectBaseMs * (2 ** step))
+  }
+
+  #scheduleReconnect(peer, delay) {
+    if (peer.closed || peer.connected || peer.reconnectTimer || !peer.relayUrl || this.disposed) return
+    const timer = setTimeout(() => {
+      peer.reconnectTimer = null
+      void this.#reconnectOnce(peer)
+    }, Math.max(0, delay))
+    timer.unref?.()
+    peer.reconnectTimer = timer
+  }
+
+  #clearReconnect(peer) {
+    if (peer.reconnectTimer) {
+      clearTimeout(peer.reconnectTimer)
+      peer.reconnectTimer = null
+    }
+    const connection = peer.reconnectConnection
+    peer.reconnectConnection = null
+    if (connection) {
+      try { connection.close(4000, 'Pairing closed.') } catch { /* ignore */ }
+    }
+  }
+
+  #isInbound(peer) {
+    return this.inboundPeers.get(peer.id) === peer
+  }
+
+  async #reconnectOnce(peer) {
+    if (peer.closed || peer.connected || this.disposed || !peer.relayUrl) return
+    const inbound = this.#isInbound(peer)
+    if (inbound ? this.inboundPeers.get(peer.id) !== peer : this.outboundPeers.get(peer.id) !== peer) return
+    let connection = null
+    try {
+      connection = await connectRelay(peer.relayUrl, {
+        room: peer.room,
+        role: inbound ? 'host' : 'join',
+        timeoutMs: this.config.connectTimeoutMs,
+      })
+      if (peer.closed || this.disposed) {
+        try { connection.close(4000, 'Pairing closed.') } catch { /* ignore */ }
+        return
+      }
+      peer.reconnectConnection = connection
+      const handshake = inbound
+        ? await hostHandshake(connection, {
+            psk: peer.psk,
+            label: this.label,
+            peerId: peer.id,
+            expectedPeerId: peer.id,
+            timeoutMs: 24 * 60 * 60_000,
+          })
+        : await joinHandshake(connection, {
+            psk: peer.psk,
+            name: this.label,
+            peerId: peer.id,
+            timeoutMs: this.config.handshakeTimeoutMs,
+          })
+      if (peer.reconnectConnection === connection) peer.reconnectConnection = null
+      if (peer.closed || this.disposed) {
+        try { handshake.channel.close(4000, 'Pairing closed.') } catch { /* ignore */ }
+        return
+      }
+      const channel = handshake.channel
+      peer.channel = channel
+      peer.connection = connection
+      peer.connected = true
+      peer.reconnectAttempts = 0
+      peer.sas = handshake.sas
+      if (inbound) {
+        channel.onMessage = (message) => this.#onHostPeerMessage(peer, message)
+        channel.onClose = () => {
+          if (peer.channel === channel) this.#onInboundClosed(peer)
+        }
+      } else {
+        channel.onMessage = (message) => this.#onOutboundMessage(peer, message)
+        channel.onClose = () => {
+          if (peer.channel === channel) this.#onOutboundClosed(peer)
+        }
+      }
+    } catch {
+      if (connection) {
+        if (peer.reconnectConnection === connection) peer.reconnectConnection = null
+        try { connection.close(4000, 'Reconnect failed.') } catch { /* ignore */ }
+      }
+      if (!peer.closed && !this.disposed && peer.relayUrl) {
+        peer.reconnectAttempts = Math.min(20, (peer.reconnectAttempts || 0) + 1)
+        this.#scheduleReconnect(peer, this.#reconnectDelay(peer))
+      }
+    }
   }
 
   #relayPreference(args = {}) {
@@ -508,6 +786,9 @@ export class PairlinkService {
       connection: request.connection,
       createdAt: Date.now(),
       invite,
+      psk: invite.psk,
+      room: invite.room,
+      relayUrl: invite.relayUrl ?? null,
       selection: invite.selection,
       cwd: invite.cwd,
       preset: invite.preset,
@@ -517,6 +798,10 @@ export class PairlinkService {
       queued: 0,
       queue: Promise.resolve(),
       closed: false,
+      connected: true,
+      reconnectAttempts: 0,
+      reconnectTimer: null,
+      reconnectConnection: null,
     }
     this.inboundPeers.set(peerId, peer)
     this.activeInvite = null
@@ -537,13 +822,16 @@ export class PairlinkService {
       invite.relayConn = null
     }
     request.channel.onMessage = (message) => this.#onHostPeerMessage(peer, message)
-    request.channel.onClose = () => this.#dropInboundPeer(peer, 'The paired desktop disconnected.')
+    request.channel.onClose = () => {
+      if (peer.channel === request.channel) this.#onInboundClosed(peer)
+    }
     try {
       request.channel.send({ t: 'approved', peerId })
     } catch (error) {
       this.#dropInboundPeer(peer, 'Could not send approval.')
       throw new Error(`Could not confirm the pairing to the joining desktop: ${errorMessage(error)}`)
     }
+    this.#saveStore()
     return [
       `Approved. Paired with ${peer.name}.`,
       `peer_id: ${peerId}`,
@@ -555,6 +843,10 @@ export class PairlinkService {
 
   #onHostPeerMessage(peer, message) {
     if (peer.closed || !message || typeof message !== 'object') return
+    if (message.t === 'unpair') {
+      this.#dropInboundPeer(peer, 'The guest closed the pairing.', { notify: false })
+      return
+    }
     if (message.t === 'transcript_request' && typeof message.id === 'string' && /^view-[a-f0-9]{1,32}$/.test(message.id)) {
       void this.#sendTranscript(peer, message.id)
       return
@@ -872,6 +1164,9 @@ export class PairlinkService {
     if (peer.queued > 0) {
       throw new Error('Wait for that guest’s current and queued Pairlink tasks to finish before changing the shared conversation.')
     }
+    if (!peer.connected || !peer.channel) {
+      throw new Error(`${peer.name} is offline; Pairlink is reconnecting in the background. Try sharing again once the guest is back online.`)
+    }
     const previous = peer.target
     const raw = typeof args.session_id === 'string' ? args.session_id.trim() : ''
     const isDedicated = /^(dedicated|none|off)$/i.test(raw)
@@ -917,11 +1212,12 @@ export class PairlinkService {
       peer.target = previous
       throw new Error(`Could not tell ${peer.name} about the shared conversation: ${errorMessage(error)}`)
     }
+    this.#saveStore()
     if (!next) return `Stopped sharing an existing conversation with ${peer.name}. Their next task uses a dedicated Pairlink session.`
     return [
       `Sharing conversation "${next.title}" (${next.sessionId}) with ${peer.name}.`,
-      'Their next and later Pairlink tasks are added to that existing conversation until you share another one or pass session_id "dedicated" to stop. The guest sees only the final reply to each task, not the conversation history.',
-      'Only share conversations you consent to expose: the guest’s message is inserted into this conversation, using its context and the host agent’s normal tools.',
+      'Their next and later Pairlink tasks are added to that existing conversation until you share another one or pass session_id "dedicated" to stop. On Pairlink 0.3.0 or newer, the guest can also read its visible user and assistant messages in the read-only Pairlink page.',
+      'Only share conversations you consent to expose: the guest sees those messages and its task is inserted into this conversation, using its context and the host agent’s normal tools.',
     ].join('\n')
   }
 
@@ -965,7 +1261,11 @@ export class PairlinkService {
           name,
           timeoutMs: this.config.handshakeTimeoutMs,
         })
-        joined = { ...handshaken, connection }
+        joined = {
+          ...handshaken,
+          connection,
+          relayUrl: candidate.kind === 'relay' ? candidate.url : null,
+        }
         break
       } catch (error) {
         lastError = error
@@ -982,6 +1282,9 @@ export class PairlinkService {
       sas: joined.sas,
       channel: joined.channel,
       connection: joined.connection,
+      psk,
+      room,
+      relayUrl: joined.relayUrl ?? null,
       requestId: null,
       approved: false,
       peerId: null,
@@ -1037,8 +1340,15 @@ export class PairlinkService {
         sas: state.sas,
         channel,
         connection: state.connection,
+        psk: state.psk,
+        room: state.room,
+        relayUrl: state.relayUrl,
         createdAt: Date.now(),
         closed: false,
+        connected: true,
+        reconnectAttempts: 0,
+        reconnectTimer: null,
+        reconnectConnection: null,
         taskIds: new Set(),
         shared: null,
         pendingTranscripts: new Map(),
@@ -1048,7 +1358,10 @@ export class PairlinkService {
       state.approved = true
       state.peerId = peer.id
       channel.onMessage = (next) => this.#onOutboundMessage(peer, next)
-      channel.onClose = () => this.#dropOutboundPeer(peer, 'The host closed the pairing.')
+      channel.onClose = () => {
+        if (peer.channel === channel) this.#onOutboundClosed(peer)
+      }
+      this.#saveStore()
       state.approval.resolve({ ok: true, peerId: peer.id, hostLabel: peer.hostLabel })
       return
     }
@@ -1075,6 +1388,10 @@ export class PairlinkService {
 
   #onOutboundMessage(peer, message) {
     if (!message || typeof message !== 'object' || peer.closed) return
+    if (message.t === 'unpair') {
+      this.#dropOutboundPeer(peer, 'The host closed the pairing.', { notify: false })
+      return
+    }
     if (message.t === 'transcript' && typeof message.id === 'string') {
       const waiter = peer.pendingTranscripts?.get(message.id)
       if (!waiter) return
@@ -1091,6 +1408,7 @@ export class PairlinkService {
           title: typeof message.title === 'string' && message.title.trim() ? message.title : 'Untitled conversation',
         }
       }
+      this.#saveStore()
       return
     }
     if (message.t !== 'result' || typeof message.id !== 'string') return
@@ -1107,11 +1425,7 @@ export class PairlinkService {
     task.wait.resolve({ ok, text: task.text, error: task.error })
   }
 
-  #dropOutboundPeer(peer, reason) {
-    if (peer.closed) return
-    peer.closed = true
-    if (this.outboundPeers.get(peer.id) === peer) this.outboundPeers.delete(peer.id)
-    try { peer.channel.close(4000, 'Pairing closed.') } catch { /* ignore */ }
+  #failOutboundWaits(peer, reason) {
     if (peer.pendingTranscripts) {
       for (const waiter of peer.pendingTranscripts.values()) waiter.reject(new Error(reason))
       peer.pendingTranscripts.clear()
@@ -1124,6 +1438,36 @@ export class PairlinkService {
       task.finishedAt = Date.now()
       task.wait.resolve({ ok: false, error: task.error })
     }
+  }
+
+  #onOutboundClosed(peer) {
+    if (peer.closed) return
+    peer.channel = null
+    peer.connection = null
+    if (peer.relayUrl) {
+      peer.connected = false
+      this.#failOutboundWaits(peer, `The relay connection to ${peer.hostLabel} was interrupted; Pairlink is reconnecting.`)
+      this.#scheduleReconnect(peer, 0)
+      return
+    }
+    this.#dropOutboundPeer(peer, 'The host closed the pairing.')
+  }
+
+  #dropOutboundPeer(peer, reason, { notify = true, save = true } = {}) {
+    if (peer.closed) return
+    peer.closed = true
+    peer.connected = false
+    this.#clearReconnect(peer)
+    if (this.outboundPeers.get(peer.id) === peer) this.outboundPeers.delete(peer.id)
+    if (notify) {
+      try { peer.channel?.send({ t: 'unpair' }) } catch { /* the transient connection may already be gone */ }
+    }
+    try { peer.channel?.close(4000, 'Pairing closed.') } catch { /* ignore */ }
+    try { peer.connection?.close?.(4000, 'Pairing closed.') } catch { /* ignore */ }
+    peer.channel = null
+    peer.connection = null
+    this.#failOutboundWaits(peer, reason)
+    if (save) this.#saveStore()
   }
 
   #pickOutboundPeer(peerId) {
@@ -1166,6 +1510,9 @@ export class PairlinkService {
     this.#assertOwner(exec)
     if (this.disposed) throw new Error('Pairlink is no longer active.')
     const peer = this.#pickOutboundPeer(args.peer_id)
+    if (!peer.connected || !peer.channel) {
+      throw new Error(`Still paired with ${peer.hostLabel}, but the relay connection is reconnecting. Try pairlink_send again once pairlink_status shows the peer online.`)
+    }
     const message = typeof args.message === 'string' ? args.message.trim() : ''
     if (!message) throw new Error('Write the task message to send.')
     if (message.length > this.config.maxTaskChars) {
@@ -1215,7 +1562,7 @@ export class PairlinkService {
 
   #requestTranscript(peer, timeoutMs = 8000) {
     return new Promise((resolve, reject) => {
-      if (peer.closed) {
+      if (peer.closed || !peer.connected || !peer.channel) {
         reject(new Error('The paired desktop is no longer connected.'))
         return
       }
@@ -1269,6 +1616,7 @@ export class PairlinkService {
       peerId: peer.id,
       hostLabel: peer.hostLabel,
       sas: peer.sas,
+      connected: peer.connected === true,
       shared: peer.shared ? { ...peer.shared } : null,
     }
     if (!peer.shared) {
@@ -1278,6 +1626,15 @@ export class PairlinkService {
         truncated: false,
         capturedAt: null,
         error: null,
+      }
+    }
+    if (!peer.connected || !peer.channel) {
+      return {
+        ...base,
+        messages: [],
+        truncated: false,
+        capturedAt: null,
+        error: `Reconnecting to ${peer.hostLabel}… Your paired host and shared conversation are saved; this page will resume when the secure connection returns.`,
       }
     }
     try {
@@ -1346,7 +1703,7 @@ export class PairlinkService {
         : peer.handle
           ? `dedicated session ${peer.agentId}`
           : 'dedicated session not started yet'
-      lines.push(`  ${peer.id} — ${peer.name}; paired ${whenText(peer.createdAt)}; SAS ${peer.sas}; ${destination}`)
+      lines.push(`  ${peer.id} — ${peer.name}; ${peer.connected ? 'online' : 'reconnecting'}; paired ${whenText(peer.createdAt)}; SAS ${peer.sas}; ${destination}`)
     }
     lines.push('')
     lines.push('Waiting for host approval:')
@@ -1361,7 +1718,7 @@ export class PairlinkService {
       const destination = peer.shared
         ? `shared conversation "${peer.shared.title}" (${peer.shared.sessionId})`
         : 'new dedicated conversation per task'
-      lines.push(`  ${peer.id} — ${peer.hostLabel}; paired ${whenText(peer.createdAt)}; SAS ${peer.sas}; task target: ${destination}`)
+      lines.push(`  ${peer.id} — ${peer.hostLabel}; ${peer.connected ? 'online' : 'reconnecting'}; paired ${whenText(peer.createdAt)}; SAS ${peer.sas}; task target: ${destination}`)
     }
     if (this.recentJoinOutcomes.length > 0) {
       lines.push('')
@@ -1423,11 +1780,31 @@ export class PairlinkService {
     return `Closed all Pairlink pairings and invitations (${inbound.length} hosted, ${outbound.length} remote, ${pending.length} pending, ${hadInvite ? 1 : 0} invitation).`
   }
 
-  #dropInboundPeer(peer, reason) {
+  #onInboundClosed(peer) {
+    if (peer.closed) return
+    peer.channel = null
+    peer.connection = null
+    if (peer.relayUrl) {
+      peer.connected = false
+      this.#scheduleReconnect(peer, 0)
+      return
+    }
+    this.#dropInboundPeer(peer, 'The paired desktop disconnected.')
+  }
+
+  #dropInboundPeer(peer, reason, { notify = true, save = true } = {}) {
     if (peer.closed) return
     peer.closed = true
+    peer.connected = false
+    this.#clearReconnect(peer)
     if (this.inboundPeers.get(peer.id) === peer) this.inboundPeers.delete(peer.id)
-    try { peer.channel.close(4000, 'Pairing closed.') } catch { /* ignore */ }
+    if (notify) {
+      try { peer.channel?.send({ t: 'unpair' }) } catch { /* the transient connection may already be gone */ }
+    }
+    try { peer.channel?.close(4000, 'Pairing closed.') } catch { /* ignore */ }
+    try { peer.connection?.close?.(4000, 'Pairing closed.') } catch { /* ignore */ }
+    peer.channel = null
+    peer.connection = null
     const handle = peer.handle
     peer.handle = null
     if (handle) {
@@ -1450,6 +1827,7 @@ export class PairlinkService {
         invite.relayConn = null
       }
     }
+    if (save) this.#saveStore()
   }
 
   #trimTasks() {
@@ -1464,8 +1842,8 @@ export class PairlinkService {
     if (this.disposed) return
     this.disposed = true
     for (const state of [...this.pendingJoins.values()]) this.#finishPendingJoin(state, 'Pairlink unloaded.')
-    for (const peer of [...this.outboundPeers.values()]) this.#dropOutboundPeer(peer, 'Pairlink unloaded.')
-    for (const peer of [...this.inboundPeers.values()]) this.#dropInboundPeer(peer, 'Pairlink unloaded.')
+    for (const peer of [...this.outboundPeers.values()]) this.#dropOutboundPeer(peer, 'Pairlink unloaded.', { notify: false, save: false })
+    for (const peer of [...this.inboundPeers.values()]) this.#dropInboundPeer(peer, 'Pairlink unloaded.', { notify: false, save: false })
     await this.#finishInvite('Pairlink unloaded.')
   }
 

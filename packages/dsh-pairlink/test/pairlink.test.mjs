@@ -1,5 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PairlinkService } from '../service.js'
 import { startRelayServer } from '../relay/server.mjs'
 import { TOOL_NAMES } from '../lib/invite.js'
@@ -192,8 +195,8 @@ async function pairForTest(host, joiner, hostExec, joinerExec) {
 test('direct pairing requires approval, runs the task in a restricted remote session, and returns the reply', async (t) => {
   const hostFake = fakeContext({ reply: () => 'Remote answer: the fish is blue.' })
   const joinerFake = fakeContext()
-  const host = new PairlinkService(hostFake.ctx, { listenHost: '127.0.0.1', joinWaitSeconds: 0, sendWaitSeconds: 5 })
-  const joiner = new PairlinkService(joinerFake.ctx, { listenHost: '127.0.0.1', joinWaitSeconds: 0, sendWaitSeconds: 5 })
+  const host = new PairlinkService(hostFake.ctx, { listenHost: '127.0.0.1', persist: false, joinWaitSeconds: 0, sendWaitSeconds: 5 })
+  const joiner = new PairlinkService(joinerFake.ctx, { listenHost: '127.0.0.1', persist: false, joinWaitSeconds: 0, sendWaitSeconds: 5 })
   t.after(async () => {
     await host.dispose()
     await joiner.dispose()
@@ -298,8 +301,8 @@ test('the host can share an existing conversation, and the guest’s task runs t
       { id: 'blank-chat', title: 'Blank chat', blank: true },
     ],
   })
-  const host = new PairlinkService(hostFake.ctx, { listenHost: '127.0.0.1', joinWaitSeconds: 0, sendWaitSeconds: 5 })
-  const joiner = new PairlinkService(fakeContext().ctx, { listenHost: '127.0.0.1', joinWaitSeconds: 0, sendWaitSeconds: 5 })
+  const host = new PairlinkService(hostFake.ctx, { listenHost: '127.0.0.1', persist: false, joinWaitSeconds: 0, sendWaitSeconds: 5 })
+  const joiner = new PairlinkService(fakeContext().ctx, { listenHost: '127.0.0.1', persist: false, joinWaitSeconds: 0, sendWaitSeconds: 5 })
   t.after(async () => { await host.dispose(); await joiner.dispose() })
   const hostExec = ownerExec('host-owner')
   const joinerExec = ownerExec('joiner-owner')
@@ -404,8 +407,8 @@ test('relay pairing works when the desktops cannot reach each other directly', a
   const relay = await startRelayServer({ host: '127.0.0.1', port: 0 })
   const hostFake = fakeContext({ reply: () => 'via relay' })
   const joinerFake = fakeContext()
-  const host = new PairlinkService(hostFake.ctx, { listenHost: '127.0.0.1', joinWaitSeconds: 0, sendWaitSeconds: 5 })
-  const joiner = new PairlinkService(joinerFake.ctx, { listenHost: '127.0.0.1', joinWaitSeconds: 0, sendWaitSeconds: 5 })
+  const host = new PairlinkService(hostFake.ctx, { listenHost: '127.0.0.1', persist: false, joinWaitSeconds: 0, sendWaitSeconds: 5 })
+  const joiner = new PairlinkService(joinerFake.ctx, { listenHost: '127.0.0.1', persist: false, joinWaitSeconds: 0, sendWaitSeconds: 5 })
   t.after(async () => {
     await host.dispose()
     await joiner.dispose()
@@ -438,8 +441,8 @@ test('relay pairing works when the desktops cannot reach each other directly', a
 })
 
 test('denying a request closes it, and invite_only cancels an invitation without touching peers', async (t) => {
-  const host = new PairlinkService(fakeContext().ctx, { listenHost: '127.0.0.1', joinWaitSeconds: 0 })
-  const joiner = new PairlinkService(fakeContext().ctx, { listenHost: '127.0.0.1', joinWaitSeconds: 0 })
+  const host = new PairlinkService(fakeContext().ctx, { listenHost: '127.0.0.1', persist: false, joinWaitSeconds: 0 })
+  const joiner = new PairlinkService(fakeContext().ctx, { listenHost: '127.0.0.1', persist: false, joinWaitSeconds: 0 })
   t.after(async () => { await host.dispose(); await joiner.dispose() })
   const hostExec = ownerExec('host-owner')
   const joinerExec = ownerExec('joiner-owner')
@@ -471,8 +474,8 @@ test('denying a request closes it, and invite_only cancels an invitation without
 })
 
 test('invite-only close leaves an approved pairing alive', async (t) => {
-  const host = new PairlinkService(fakeContext().ctx, { listenHost: '127.0.0.1', joinWaitSeconds: 0, sendWaitSeconds: 5 })
-  const joiner = new PairlinkService(fakeContext().ctx, { listenHost: '127.0.0.1', joinWaitSeconds: 0, sendWaitSeconds: 5 })
+  const host = new PairlinkService(fakeContext().ctx, { listenHost: '127.0.0.1', persist: false, joinWaitSeconds: 0, sendWaitSeconds: 5 })
+  const joiner = new PairlinkService(fakeContext().ctx, { listenHost: '127.0.0.1', persist: false, joinWaitSeconds: 0, sendWaitSeconds: 5 })
   t.after(async () => { await host.dispose(); await joiner.dispose() })
   const hostExec = ownerExec('host-owner')
   const joinerExec = ownerExec('joiner-owner')
@@ -489,4 +492,110 @@ test('invite-only close leaves an approved pairing alive', async (t) => {
   assert.match(text, /no active invitation/i)
   assert.equal(host.inboundPeers.size, 1)
   assert.equal(joiner.outboundPeers.size, 1)
+})
+
+test('relay pairings survive unload, auto-reconnect with the saved share, and explicit close unpairs both sides', async (t) => {
+  let relay = await startRelayServer({ host: '127.0.0.1', port: 0 })
+  const hostDir = mkdtempSync(join(tmpdir(), 'pairlink-host-'))
+  const guestDir = mkdtempSync(join(tmpdir(), 'pairlink-guest-'))
+  const active = new Set()
+  const options = (storeDir) => ({
+    listenHost: '127.0.0.1',
+    persist: true,
+    storeDir,
+    joinWaitSeconds: 0,
+    sendWaitSeconds: 5,
+    reconnectBaseMs: 100,
+    reconnectMaxMs: 500,
+  })
+  const create = (fake, storeDir) => {
+    const service = new PairlinkService(fake.ctx, options(storeDir))
+    active.add(service)
+    return service
+  }
+  t.after(async () => {
+    for (const service of active) await service.dispose()
+    await relay.close()
+    rmSync(hostDir, { recursive: true, force: true })
+    rmSync(guestDir, { recursive: true, force: true })
+  })
+  const hostExec = ownerExec('host-owner')
+  const guestExec = ownerExec('guest-owner')
+  const relayUrl = `ws://127.0.0.1:${relay.port}/relay`
+
+  const hostFake = fakeContext({
+    existing: [{ id: 'persist-chat', title: 'Persisted chat', reply: () => 'Persisted reply.' }],
+  })
+  const guestFake = fakeContext()
+  const host = create(hostFake, hostDir)
+  const guest = create(guestFake, guestDir)
+  const inviteText = await host.invite({ label: 'Persistent host', relay_url: relayUrl }, hostExec)
+  await guest.join({ invite: inviteToken(inviteText), name: 'persistent-guest', wait_seconds: 0 }, guestExec)
+  const requestText = await until(() => host.requests(hostExec).includes('request_id:') ? host.requests(hostExec) : null, 'request')
+  const { id, sas } = requestDetails(requestText)
+  await host.decide({ request_id: id, decision: 'approve', sas }, hostExec)
+  await until(() => guest.outboundPeers.size === 1, 'approval over relay')
+  const originalPeer = [...guest.outboundPeers.values()][0]
+  const sharedText = await host.shareSession({ session_id: 'persist-chat' }, hostExec)
+  assert.match(sharedText, /read-only Pairlink page/)
+  await until(() => originalPeer.shared?.sessionId === 'persist-chat', 'shared conversation to reach the guest')
+  const firstAnswer = await guest.send({ message: 'Before restart', wait_seconds: 5 }, guestExec)
+  assert.match(firstAnswer, /Persisted reply\./)
+
+  // Simulate both apps unloading/restarting. dispose() must not send an unpair
+  // or erase the saved peer; the next services have to restore and reconnect.
+  await host.dispose()
+  await guest.dispose()
+  const hostStore = join(hostDir, 'state.json')
+  const guestStore = join(guestDir, 'state.json')
+  assert.equal(statSync(hostStore).mode & 0o777, 0o600)
+  assert.equal(statSync(guestStore).mode & 0o777, 0o600)
+  assert.equal(JSON.parse(readFileSync(hostStore, 'utf8')).inbound[0].target.sessionId, 'persist-chat')
+  assert.equal(JSON.parse(readFileSync(guestStore, 'utf8')).outbound[0].shared.sessionId, 'persist-chat')
+  assert.equal(JSON.parse(readFileSync(hostStore, 'utf8')).inbound[0].name, 'persistent-guest')
+
+  const hostAfterFake = fakeContext({
+    existing: [{ id: 'persist-chat', title: 'Persisted chat', reply: () => 'Persisted reply.' }],
+  })
+  const guestAfterFake = fakeContext()
+  const hostAfter = create(hostAfterFake, hostDir)
+  const guestAfter = create(guestAfterFake, guestDir)
+  const hostPeerAfter = hostAfter.inboundPeers.get(originalPeer.id)
+  const guestPeerAfter = guestAfter.outboundPeers.get(originalPeer.id)
+  assert.ok(hostPeerAfter && guestPeerAfter, 'saved peers are restored immediately from disk')
+  await until(() => hostPeerAfter.connected === true, 'the host to reconnect automatically', 8000)
+  await until(() => guestPeerAfter.connected === true, 'the guest to reconnect automatically', 8000)
+  assert.equal(guestPeerAfter.shared.sessionId, 'persist-chat')
+  assert.match(hostAfter.status(hostExec), /Persistent host|persistent-guest/)
+  assert.match(guestAfter.status(guestExec), /online;.*task target: shared conversation "Persisted chat" \(persist-chat\)/)
+  const viewer = await guestAfter.view()
+  assert.equal(viewer.connected, true)
+  assert.equal(viewer.title, 'Persisted chat')
+  assert.equal(typeof viewer.capturedAt, 'number')
+  assert.ok(Array.isArray(viewer.messages))
+  const answerAfter = await guestAfter.send({ message: 'After restart', wait_seconds: 5 }, guestExec)
+  assert.match(answerAfter, /Persisted reply\./)
+  assert.match(answerAfter, /\[Ran in shared conversation "Persisted chat" \(persist-chat\)\.\]/)
+  const viewerAfter = await guestAfter.view()
+  assert.equal(viewerAfter.messages.at(-1).text, 'Persisted reply.')
+
+  // A transient relay outage closes both sockets; neither service may erase
+  // the saved peers, and both must recover on their own when the relay is back.
+  const relayPort = relay.port
+  await relay.close()
+  await until(() => hostPeerAfter.connected === false && guestPeerAfter.connected === false, 'both peers to notice the relay outage', 4000)
+  relay = await startRelayServer({ host: '127.0.0.1', port: relayPort })
+  await until(() => hostPeerAfter.connected === true && guestPeerAfter.connected === true, 'both peers to reconnect after the relay outage', 8000)
+  const afterBlip = await guestAfter.send({ message: 'After relay blip', wait_seconds: 5 }, guestExec)
+  assert.match(afterBlip, /Persisted reply\./)
+  assert.match(afterBlip, /\[Ran in shared conversation "Persisted chat" \(persist-chat\)\.\]/)
+
+  // An explicit close travels as an unpair frame, so the peer must not
+  // resurrect the deleted pairing through its reconnect loop.
+  await guestAfter.close({ peer_id: originalPeer.id }, guestExec)
+  await until(() => hostAfter.inboundPeers.size === 0, 'the host to receive the unpair frame', 3000)
+  await new Promise((resolve) => setTimeout(resolve, 250))
+  assert.equal(hostAfter.inboundPeers.size, 0)
+  assert.equal(JSON.parse(readFileSync(hostStore, 'utf8')).inbound.length, 0)
+  assert.equal(JSON.parse(readFileSync(guestStore, 'utf8')).outbound.length, 0)
 })

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Pairlink",
-    "description": "İki DeepSeek Harness masaüstünü kodla eşleştirir. Ana makinenin sahibi katılan masaüstünü onaylayıp altı haneli kodu doğruladıktan sonra katılan masaüstünde ana makinenin paylaştığı mevcut konuşmayı gösteren salt okunur bir Pairlink sayfası açılır ve ajanı o konuşmaya görev gönderebilir; ana ajan kendi normal araçları ve onaylarıyla yanıtlar."
+    "description": "İki DeepSeek Harness masaüstünü kodla eşleştirir. Onay ve altı haneli kod doğrulamasından sonra katılan masaüstünde ana makinenin paylaştığı mevcut konuşmayı gösteren salt okunur bir Pairlink sayfası açılır ve ajanı o konuşmaya görev gönderebilir; ana ajan kendi normal araçları ve onaylarıyla yanıtlar. Aktarma (relay) eşleşmeleri kaydedilir ve yeniden başlatma, uyku veya ağ kopmalarından sonra otomatik olarak yeniden bağlanır."
   }
 }
