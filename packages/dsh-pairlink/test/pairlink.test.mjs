@@ -6,8 +6,90 @@ import { TOOL_NAMES } from '../lib/invite.js'
 
 const SELECTION = { provider: 'test-provider', model: 'test-model' }
 
-function fakeContext({ reply } = {}) {
-  const state = { created: [], restrictions: [], disposed: 0, cancelled: 0 }
+function fakeContext({ reply, existing = [] } = {}) {
+  const state = { created: [], restrictions: [], disposed: 0, cancelled: 0, existingAgents: new Map() }
+  const byId = new Map()
+  const listed = []
+  const defaultReply = reply ?? ((prompt) => `remote reply for: ${prompt.slice(-80)}`)
+
+  function makeAgent(id, {
+    selection = SELECTION,
+    cwd,
+    parentSession,
+    replyFor = defaultReply,
+    control = {},
+  } = {}) {
+    const events = []
+    let seq = 0
+    let idle = Promise.resolve()
+    const session = {
+      id,
+      header: { id, ...(cwd ? { cwd } : {}), ...(parentSession ? { parentSession } : {}) },
+      get seq() { return seq },
+      snapshotEvents(from = 0) { return events.filter((event) => event.seq >= from) },
+    }
+    const agent = {
+      id,
+      session,
+      model: { current: () => selection },
+      ctx: {
+        tools: {
+          restrict(filter) {
+            state.restrictions.push({ sessionId: id, filter })
+            return () => {}
+          },
+        },
+      },
+      followup(message) {
+        const prompt = message.content.map((block) => block.text ?? '').join('')
+        const finish = () => {
+          const text = typeof replyFor === 'function' ? replyFor(prompt) : replyFor
+          events.push({ seq: seq++, type: 'assistant/message', data: { message: { content: [{ type: 'text', text }] } } })
+          events.push({ seq: seq++, type: 'turn/end', data: { reason: { kind: 'completed' } } })
+        }
+        events.push({ seq: seq++, type: 'user/message', data: message })
+        if (control.hold) {
+          idle = new Promise((resolve) => {
+            control.release = () => {
+              finish()
+              resolve()
+            }
+          })
+          control.started = true
+        } else {
+          finish()
+          idle = Promise.resolve()
+        }
+      },
+      whenIdle() { return idle },
+      cancel() { state.cancelled += 1 },
+    }
+    byId.set(id, agent)
+    return agent
+  }
+
+  for (const spec of existing) {
+    const agent = makeAgent(spec.id, {
+      selection: spec.selection,
+      cwd: spec.cwd,
+      parentSession: spec.parentSession,
+      replyFor: spec.reply ?? ((prompt) => `existing reply for: ${prompt.slice(-80)}`),
+      control: spec.control,
+    })
+    state.existingAgents.set(spec.id, agent)
+    listed.push({
+      sessionId: spec.id,
+      updatedAt: spec.updatedAt ?? Date.now(),
+      agentAvailable: true,
+      running: false,
+      blank: spec.blank === true,
+      ...(spec.origin ? { origin: spec.origin } : {}),
+      ...(spec.parentSessionId ? { parentSessionId: spec.parentSessionId } : {}),
+      cwd: spec.cwd ?? '/tmp/existing-workspace',
+      projections: { kind: 'sequenced', asOfSeq: 0, values: { title: spec.title ?? `Conversation ${spec.id}` } },
+    })
+  }
+
   const ctx = {
     get(name) {
       if (name === 'agentDefaultModel') return { currentSelection: () => ({ ...SELECTION }) }
@@ -15,39 +97,26 @@ function fakeContext({ reply } = {}) {
         return { defaultDirectory: '/tmp/pairlink-test-workspace', get: () => '/tmp/pairlink-test-workspace' }
       }
       if (name === 'agentPresets') return { presetForSession: () => 'standard' }
+      if (name === 'sessionController') {
+        return {
+          async list() { return { items: listed.map((item) => ({ ...item })) } },
+          async resolveAgent(id) {
+            const agent = byId.get(id)
+            return agent
+              ? { agent }
+              : { error: { code: 'session/not-found', message: `Session ${id} was not found` } }
+          },
+        }
+      }
       return undefined
     },
     agents: {
+      get(id) { return byId.get(id) },
       async create(options) {
-        const events = []
-        let seq = 0
-        let nextReply = reply ?? ((prompt) => `remote reply for: ${prompt.slice(-80)}`)
-        const session = {
-          get seq() { return seq },
-          snapshotEvents(from = 0) { return events.filter((event) => event.seq >= from) },
-        }
-        const agent = {
-          id: options.sessionId,
-          session,
-          model: { current: () => options.agentOptions },
-          ctx: {
-            tools: {
-              restrict(filter) {
-                state.restrictions.push({ sessionId: options.sessionId, filter })
-                return () => {}
-              },
-            },
-          },
-          followup(message) {
-            const prompt = message.content.map((block) => block.text ?? '').join('')
-            const text = typeof nextReply === 'function' ? nextReply(prompt) : nextReply
-            events.push({ seq: seq++, type: 'user/message', data: { message } })
-            events.push({ seq: seq++, type: 'assistant/message', data: { message: { content: [{ type: 'text', text }] } } })
-            events.push({ seq: seq++, type: 'turn/end', data: { reason: { kind: 'completed' } } })
-          },
-          whenIdle() { return Promise.resolve() },
-          cancel() { state.cancelled += 1 },
-        }
+        const agent = makeAgent(options.sessionId, {
+          selection: options.agentOptions ?? SELECTION,
+          cwd: options.meta?.cwd,
+        })
         const handle = { agent, dispose: async () => { state.disposed += 1 } }
         state.created.push({ options, handle })
         return handle
@@ -95,6 +164,21 @@ function requestDetails(requestText) {
   assert.ok(id, 'request id is shown')
   assert.ok(sas, 'SAS is shown')
   return { id, sas }
+}
+
+async function pairForTest(host, joiner, hostExec, joinerExec) {
+  const inviteText = await host.invite({ label: 'Host test desktop' }, hostExec)
+  await joiner.join({
+    invite: inviteToken(inviteText),
+    address: loopbackAddress(inviteText),
+    name: 'join-test-desktop',
+    wait_seconds: 0,
+  }, joinerExec)
+  const requestText = await until(() => host.requests(hostExec).includes('request_id:') ? host.requests(hostExec) : null, 'request')
+  const { id, sas } = requestDetails(requestText)
+  await host.decide({ request_id: id, decision: 'approve', sas }, hostExec)
+  await until(() => joiner.outboundPeers.size === 1, 'approval')
+  return [...joiner.outboundPeers.values()][0]
 }
 
 test('direct pairing requires approval, runs the task in a restricted remote session, and returns the reply', async (t) => {
@@ -183,6 +267,106 @@ test('direct pairing requires approval, runs the task in a restricted remote ses
   assert.equal(host.inboundPeers.size, 0)
   await until(() => joiner.outboundPeers.size === 0, 'the joining desktop to notice closure')
   assert.equal(hostFake.state.disposed, 1)
+})
+
+test('the host can share an existing conversation, and the guest’s task runs there', async (t) => {
+  const sharedControl = {}
+  const hostFake = fakeContext({
+    existing: [
+      {
+        id: 'existing-chat-1',
+        title: 'Existing chat about fish',
+        cwd: '/tmp/existing-fish',
+        reply: () => 'Shared answer: tuna.',
+        control: sharedControl,
+      },
+      {
+        id: 'existing-chat-2',
+        title: 'Existing chat about tanks',
+        cwd: '/tmp/existing-tanks',
+        reply: () => 'Tank answer.',
+      },
+      { id: 'subagent-chat', title: 'Subagent chat', origin: 'subagent' },
+      { id: 'blank-chat', title: 'Blank chat', blank: true },
+    ],
+  })
+  const host = new PairlinkService(hostFake.ctx, { listenHost: '127.0.0.1', joinWaitSeconds: 0, sendWaitSeconds: 5 })
+  const joiner = new PairlinkService(fakeContext().ctx, { listenHost: '127.0.0.1', joinWaitSeconds: 0, sendWaitSeconds: 5 })
+  t.after(async () => { await host.dispose(); await joiner.dispose() })
+  const hostExec = ownerExec('host-owner')
+  const joinerExec = ownerExec('joiner-owner')
+  const guestPeer = await pairForTest(host, joiner, hostExec, joinerExec)
+
+  const listed = await host.sessions({}, hostExec)
+  assert.match(listed, /existing-chat-1 — "Existing chat about fish"/)
+  assert.match(listed, /existing-chat-2 — "Existing chat about tanks"/)
+  assert.doesNotMatch(listed, /subagent-chat/)
+  assert.doesNotMatch(listed, /blank-chat/)
+  assert.match(await host.sessions({ query: 'fish' }, hostExec), /existing-chat-1/)
+  assert.doesNotMatch(await host.sessions({ query: 'fish' }, hostExec), /existing-chat-2/)
+  await assert.rejects(
+    host.shareSession({ session_id: 'subagent-chat' }, hostExec),
+    /No shareable conversation has session_id/,
+  )
+
+  const shareText = await host.shareSession({ session_id: 'existing-chat-1' }, hostExec)
+  assert.match(shareText, /Sharing conversation "Existing chat about fish" \(existing-chat-1\) with join-test-desktop/)
+  await until(() => guestPeer.shared?.sessionId === 'existing-chat-1', 'the guest to learn the shared conversation')
+  assert.match(joiner.status(joinerExec), /shared conversation "Existing chat about fish" \(existing-chat-1\)/)
+  assert.match(host.status(hostExec), /sharing conversation "Existing chat about fish" \(existing-chat-1\)/)
+
+  sharedControl.hold = true
+  sharedControl.started = false
+  const sendPromise = joiner.send({ message: 'What did we decide about the fish?', wait_seconds: 5 }, joinerExec)
+  await until(() => sharedControl.started === true, 'the existing conversation to receive the task')
+  await assert.rejects(
+    host.invite({}, ownerExec('existing-chat-1')),
+    /only to this desktop’s owner/,
+  )
+  await assert.rejects(
+    host.shareSession({ session_id: 'existing-chat-2' }, hostExec),
+    /Wait for that guest’s current and queued Pairlink tasks/,
+  )
+  sharedControl.release()
+  const answer = await sendPromise
+  assert.match(answer, /Shared answer: tuna\./)
+  assert.match(answer, /\[Ran in shared conversation "Existing chat about fish" \(existing-chat-1\)\.\]/)
+  assert.equal(hostFake.state.created.length, 0, 'a shared task does not create a dedicated session')
+  const existingAgent = hostFake.state.existingAgents.get('existing-chat-1')
+  const userMessages = existingAgent.session.snapshotEvents(0).filter((event) => event.type === 'user/message')
+  assert.equal(userMessages.length, 1)
+  assert.equal(typeof userMessages[0].data.id, 'string')
+  assert.ok(userMessages[0].data.id.length > 0, 'the shared task message is identified for durable resume')
+  assert.equal(userMessages[0].data.role, 'user')
+  assert.equal(userMessages[0].data.source.kind, 'user')
+  assert.match(userMessages[0].data.content[0].text, /What did we decide about the fish\?/)
+  assert.match(userMessages[0].data.content[0].text, /\[pairlink-task:task-[a-f0-9]+\]/)
+  await until(() => host.inboundPeers.get(guestPeer.id).queued === 0, 'the host task queue to drain')
+
+  await assert.rejects(
+    host.shareSession({ query: 'chat' }, hostExec),
+    /More than one conversation matches "chat"/,
+  )
+  const currentText = await host.shareSession({ session_id: 'current' }, ownerExec('existing-chat-2'))
+  assert.match(currentText, /Sharing conversation "Existing chat about tanks" \(existing-chat-2\)/)
+  await until(() => guestPeer.shared?.sessionId === 'existing-chat-2', 'the guest to learn the second shared conversation')
+  const tankAnswer = await joiner.send({ message: 'What about the tank?', wait_seconds: 5 }, joinerExec)
+  assert.match(tankAnswer, /Tank answer\./)
+  assert.match(tankAnswer, /shared conversation "Existing chat about tanks" \(existing-chat-2\)/)
+  assert.equal(hostFake.state.created.length, 0)
+
+  const unshareText = await host.shareSession({ session_id: 'dedicated' }, hostExec)
+  assert.match(unshareText, /Stopped sharing an existing conversation/)
+  await until(() => guestPeer.shared === null, 'the guest to clear the shared conversation')
+  const dedicatedText = await joiner.send({ message: 'Back to a new session', wait_seconds: 5 }, joinerExec)
+  assert.match(dedicatedText, /remote reply for:/)
+  assert.doesNotMatch(dedicatedText, /Ran in shared conversation/)
+  assert.equal(hostFake.state.created.length, 1, 'returning to dedicated starts a fresh remote session')
+  const dedicatedUser = hostFake.state.created[0].handle.agent.session.snapshotEvents(0)
+    .find((event) => event.type === 'user/message')
+  assert.equal(typeof dedicatedUser.data.id, 'string')
+  assert.ok(dedicatedUser.data.id.length > 0, 'dedicated task messages are identified too')
+  assert.equal(dedicatedUser.data.role, 'user')
 })
 
 test('relay pairing works when the desktops cannot reach each other directly', async (t) => {

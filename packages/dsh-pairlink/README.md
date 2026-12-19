@@ -4,8 +4,9 @@ Pair two DeepSeek Harness desktops by code, then hand tasks to the other desktop
 
 The person who creates the invitation is the **host**. The person who joins is the **guest**.
 After the host approves the guest, the guest's agent can call `pairlink_send` to give the
-host's agent a task. The host's agent works on it on the host computer, in a dedicated
-Session in the offered workspace, and its final reply is returned to the guest.
+host's agent a task. By default the host's agent works on it in a dedicated Session in the
+offered workspace; the host can also point the guest at an existing conversation. Its
+final reply is returned to the guest.
 
 This is agent-level access, not screen sharing. The guest never gets a shell, files, or a
 DSH Remote session directly. It asks the host agent, which uses the host's normal tools,
@@ -49,9 +50,38 @@ plugin. You can also install a local folder from **Plugins → Add plugin**.
    That is `pairlink_send`. It waits up to 20 seconds for a reply by default. If the task is
    still running, it returns a `task-…` id; call `pairlink_result` with that id to wait.
 
-The host's agent receives a prefixed user message in a new Session in the offered
-workspace. The final assistant message from that turn is sent back. Only text is sent
-between the desktops.
+By default the host's agent receives a prefixed user message in a new Session in the
+offered workspace. The final assistant message from that turn is sent back. Only text is
+sent between the desktops.
+
+## Share an existing conversation
+
+The host can choose an ordinary conversation on the host computer as the destination for
+that guest's next and later tasks.
+
+1. **Host:** ask your agent to list recent conversations. It calls `pairlink_sessions`
+   (optionally with a title or working-directory search) and returns session ids, titles,
+   working directories, and whether each is running.
+2. **Host:** pick one and ask your agent to share it, for example:
+
+   ```json
+   { "session_id": "the-id-from-pairlink_sessions" }
+   ```
+
+   That is `pairlink_share_session`. To share the conversation you are talking in, use
+   `session_id: "current"`. If this desktop hosts more than one guest, pass `peer_id` too.
+3. **Guest:** your next `pairlink_send` is inserted as a user message into that existing
+   conversation. The host agent answers using that conversation's history and normal
+   tools, and its final reply comes back to you. `pairlink_status` shows which
+   conversation the host shared. You do not receive the earlier transcript, only the
+   final reply to each task.
+4. **Host:** stop sharing with `session_id: "dedicated"` (or `clear: true`). The guest's
+   next task returns to its dedicated Pairlink session (a new one is created if needed).
+
+The host cannot change the shared conversation while that guest has a running or queued
+task. Only ordinary top-level conversations can be shared; subagent and side sessions are
+excluded. Pairlink 0.2.0 adds these controls on both desktops; newer hosts also label the
+task result with the conversation that ran it.
 
 ## Connections without a shared network
 
@@ -102,14 +132,22 @@ in-flight pairings stop; create a new invitation through another relay.
   not expose task text on the network. The 16-character code carries 80 random bits.
 - **Owner-only management.** Invitations, approvals, and closure are only for the local
   owner's agents. A remote Session created by Pairlink is restricted from all
-  `pairlink_*` tools so it cannot approve another peer or re-invite anyone.
+  `pairlink_*` tools so it cannot approve another peer or re-invite anyone. During a
+  guest task that runs in a shared existing conversation, that conversation's agent (and
+  its subagents) are also blocked from `pairlink_*` tools until the turn ends.
 - **Approval is for the pairing, not each task.** After approval, the guest's agent may
   send tasks until the pairing is closed. The host's normal DSH tool approvals still
   apply, and can still stop the agent. Pair only people you would let ask your agent to
   work in that workspace. The offered directory is a working directory, not a permission
   boundary: the remote session keeps the host's normal tools.
-- **Dedicated Session.** Remote tasks run in a new Session in the offered workspace, with
-  its normal tools. No new event type and no special remote-shell channel are added.
+- **Session destination.** By default remote tasks run in a new Session in the offered
+  workspace. If the host shares an existing conversation, the task is inserted there and
+  the host agent can use that conversation's context. No new event type and no special
+  remote-shell channel are added.
+- **Sharing exposes that conversation to prompting.** A guest cannot browse the
+  transcript, but can ask questions that the host agent answers with the conversation's
+  context, and can steer it. Share only conversations whose contents you consent to
+  expose to that guest.
 - **One request at a time.** An invitation accepts one join request; approving it consumes
   the invitation. Each joined peer gets one task queue (tasks run one after another).
 - **In memory only.** Restarting DeepSeek Harness, unloading the plugin, or closing the app
@@ -131,6 +169,8 @@ approval or a question, the host owner still has to answer it.
 | `pairlink_decide` | Approve (with the matching code) or deny the pending request. |
 | `pairlink_send` | Send a task to a paired host agent and optionally wait for its reply. |
 | `pairlink_result` | Wait for or collect an earlier task's reply. |
+| `pairlink_sessions` | Host only: list recent conversations that can be shared with a guest. |
+| `pairlink_share_session` | Host only: choose an existing conversation (or `current` / `dedicated`) for that guest's tasks. |
 | `pairlink_status` | Show invitations, pending joins, peers, and recent task ids. |
 | `pairlink_close` | Close one pairing, cancel a pending join, or cancel everything. |
 
@@ -176,6 +216,9 @@ tools load. Read the plugin README and use pairlink_invite / pairlink_join as
 appropriate. Do not approve a pairing request unless the owner explicitly agrees and
 the six-digit code matches the other desktop. Explain that approving lets that
 desktop's agent send tasks to a dedicated Session here with normal tools and approvals.
+If the owner wants a guest to continue an existing conversation, use pairlink_sessions
+to find its id and pairlink_share_session to select it; share only conversations the
+owner consents to expose. Use pairlink_share_session with session_id "dedicated" to stop.
 ```
 
 ## Development
@@ -185,6 +228,7 @@ node --test test/pairlink.test.mjs
 ```
 
 The tests cover the encrypted handshake, explicit approval, wrong-code refusal, the
-direct and relay routes, the remote-session restrictions and reply flow, and closure.
+direct and relay routes, the remote-session restrictions and reply flow, sharing an
+existing conversation (including remote-tool denial during that turn), and closure.
 The installed tools and pairing flow were exercised in DSH Desktop on this machine; the
 Cloudflare Worker relay and a second physical desktop remain to be tested by their owners.

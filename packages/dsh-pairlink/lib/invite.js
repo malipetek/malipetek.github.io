@@ -9,6 +9,8 @@ export const TOOL_NAMES = [
   'pairlink_decide',
   'pairlink_send',
   'pairlink_result',
+  'pairlink_sessions',
+  'pairlink_share_session',
   'pairlink_status',
   'pairlink_close',
 ]

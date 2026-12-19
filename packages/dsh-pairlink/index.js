@@ -103,7 +103,7 @@ function definitions(service) {
     }),
     tool(service, {
       name: 'pairlink_send',
-      description: 'Send a task to a host you joined as its guest (guest → host only; hosting a guest does not let you send tasks to it). Its DeepSeek Harness agent works on the task in a dedicated session on that computer and returns its final reply. Text only; 12,000 characters per task and tasks run one at a time per host by default. This waits briefly for the reply; if it is still running it returns a task id for pairlink_result. Pairings are in memory and end on restart or pairlink_close.',
+      description: 'Send a task to a host you joined as its guest (guest → host only; hosting a guest does not let you send tasks to it). Its DeepSeek Harness agent works on the task in the conversation the host selected (or a new dedicated session by default) and returns its final reply. Text only; 12,000 characters per task and tasks run one at a time per host by default. This waits briefly for the reply; if it is still running it returns a task id for pairlink_result. Pairings are in memory and end on restart or pairlink_close.',
       parameters: {
         type: 'object',
         properties: {
@@ -146,8 +146,54 @@ function definitions(service) {
       run: (svc, args, exec) => svc.result(args, exec),
     }),
     tool(service, {
+      name: 'pairlink_sessions',
+      description: 'List recent ordinary conversations on this desktop so the host owner can choose one to share with a paired guest. Returns session ids, titles, working directories, running state and update times; optional query filters by title, cwd or id. Owner-only. Subagent and side sessions are excluded. After choosing an id, use pairlink_share_session.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: {
+            type: 'string',
+            description: 'Optional title, working-directory or session-id fragment to filter the list.',
+          },
+          limit: {
+            type: 'number',
+            description: 'Maximum rows to show, 1–25. Defaults to 12.',
+          },
+        },
+        additionalProperties: false,
+      },
+      run: (svc, args, exec) => svc.sessions(args, exec),
+    }),
+    tool(service, {
+      name: 'pairlink_share_session',
+      description: 'Host owner only. Choose an existing conversation on this computer for a paired guest’s next and later Pairlink tasks. The guest’s task is inserted as a user message into that conversation; the guest receives only the final reply, not the conversation history. Use a session_id from pairlink_sessions, session_id "current" for the conversation you are talking in, or session_id "dedicated" (or clear: true) to return to that guest’s dedicated Pairlink session. Cannot change while that guest has a running or queued task. Only share conversations you consent to expose.',
+      parameters: {
+        type: 'object',
+        properties: {
+          session_id: {
+            type: 'string',
+            description: 'A session_id from pairlink_sessions, "current" for the conversation running this tool, or "dedicated" to stop sharing.',
+          },
+          query: {
+            type: 'string',
+            description: 'Optional title or cwd fragment instead of session_id. It must match exactly one conversation.',
+          },
+          peer_id: {
+            type: 'string',
+            description: 'Hosted guest peer id from pairlink_status. Only needed when this desktop hosts more than one guest.',
+          },
+          clear: {
+            type: 'boolean',
+            description: 'If true, stop sharing an existing conversation and return this guest to a dedicated Pairlink session.',
+          },
+        },
+        additionalProperties: false,
+      },
+      run: (svc, args, exec) => svc.shareSession(args, exec),
+    }),
+    tool(service, {
       name: 'pairlink_status',
-      description: 'Show this desktop’s current invitation, pending approval requests, hosted peers (they can send tasks to you), hosts you joined (you can send tasks to them), recent join outcomes and recent tasks, with the ids needed to send, check results or close a pairing.',
+      description: 'Show this desktop’s current invitation, pending approval requests, hosted peers (they can send tasks to you, and whether a conversation is shared with them), hosts you joined (you can send tasks to them, and which conversation the host shared), recent join outcomes and recent tasks, with the ids needed to send, check results, share a conversation or close a pairing.',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
       run: (svc, _args, exec) => svc.status(exec),
     }),

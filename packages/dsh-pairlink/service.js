@@ -49,6 +49,31 @@ function textFromContent(content) {
     .join('')
 }
 
+function deepFreeze(value) {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value)
+    for (const child of Object.values(value)) deepFreeze(child)
+  }
+  return value
+}
+
+/** Same shape as @deepseek-ai/dsh-llm createUserMessage: identified, frozen, user-role. */
+function createUserMessage({ content, source }) {
+  return deepFreeze({ id: randomUUID(), role: 'user', content, source })
+}
+
+function conversationTitle(item) {
+  const title = item?.projections?.values?.title
+  return typeof title === 'string' && title.trim() ? title.trim() : 'Untitled conversation'
+}
+
+function conversationMatches(session, query) {
+  const needle = query.toLowerCase()
+  return session.title.toLowerCase().includes(needle)
+    || session.sessionId.toLowerCase().includes(needle)
+    || session.cwd.toLowerCase().includes(needle)
+}
+
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error)
 }
@@ -93,6 +118,7 @@ export class PairlinkService {
     this.recentJoinOutcomes = []
     this.tasks = new Map()
     this.remoteAgentIds = new Set()
+    this.remoteBusySessions = new Set()
     this.disposed = false
   }
 
@@ -104,11 +130,12 @@ export class PairlinkService {
   }
 
   #isRemoteAgent(exec) {
+    const blocked = (sessionId) => this.remoteAgentIds.has(sessionId) || this.remoteBusySessions.has(sessionId)
     const id = exec?.agent?.id
-    if (id && this.remoteAgentIds.has(id)) return true
+    if (id && blocked(id)) return true
     let parent = exec?.agent?.session?.header?.parentSession
     for (let depth = 0; parent && depth < 32; depth += 1) {
-      if (this.remoteAgentIds.has(parent)) return true
+      if (blocked(parent)) return true
       parent = this.ctx.agents?.get?.(parent)?.session?.header?.parentSession
     }
     return false
@@ -440,6 +467,8 @@ export class PairlinkService {
       preset: invite.preset,
       handle: null,
       agentId: null,
+      target: null,
+      queued: 0,
       queue: Promise.resolve(),
       closed: false,
     }
@@ -495,9 +524,11 @@ export class PairlinkService {
         } catch { /* the peer may already be gone */ }
         return
       }
+      peer.queued += 1
       peer.queue = peer.queue
         .then(() => this.#runHostTask(peer, id, text))
         .catch(() => { /* per-task failures are returned over the channel */ })
+        .finally(() => { peer.queued = Math.max(0, peer.queued - 1) })
     }
   }
 
@@ -535,14 +566,53 @@ export class PairlinkService {
     return handle
   }
 
+  async #resolveSharedAgent(target) {
+    if (!target?.sessionId) throw new Error('No existing conversation is selected for this guest.')
+    const controller = this.ctx.get('sessionController')
+    if (controller?.resolveAgent) {
+      const result = await controller.resolveAgent(target.sessionId)
+      if (result?.agent) return result.agent
+      const error = result?.error
+      throw new Error(`Could not open the shared conversation${target.title ? ` "${target.title}"` : ''} (${error?.message ?? error?.code ?? 'session unavailable'}). The host owner can list conversations with pairlink_sessions and share it again.`)
+    }
+    const live = this.ctx.agents?.get?.(target.sessionId)
+    if (live) return live
+    throw new Error('This desktop cannot resume an existing conversation in this profile. The host owner can share a different conversation or return to a dedicated Pairlink session.')
+  }
+
+  #failureFromReason(reason) {
+    if (reason?.kind === 'error') return `Model error: ${reason.error?.message ?? 'unknown error'}`
+    if (reason?.kind === 'aborted') return 'The host owner stopped the task before it completed.'
+    if (reason?.kind === 'blocked') return 'The host blocked the task before it completed.'
+    if (reason?.kind === 'interrupted') return 'The task was interrupted before it completed.'
+    if (reason?.kind === 'max-tokens') return 'The host agent reached its response limit before it completed.'
+    return ''
+  }
+
   async #runHostTask(peer, taskId, text) {
     if (peer.closed) return
     let outcome
+    let targetSessionId = null
+    let targetTitle = null
+    let shared = false
     try {
-      const handle = await this.#ensureRemoteAgent(peer)
-      const session = handle.agent.session
+      const chosen = peer.target
+      shared = Boolean(chosen)
+      let agent
+      if (chosen) {
+        targetSessionId = chosen.sessionId
+        targetTitle = chosen.title
+        agent = await this.#resolveSharedAgent(chosen)
+      } else {
+        const handle = await this.#ensureRemoteAgent(peer)
+        agent = handle.agent
+        targetSessionId = agent.id
+      }
+      const session = agent.session
       const fromSeq = session.seq
+      const marker = `[pairlink-task:${taskId}]`
       const prompt = [
+        `Pairlink task id: ${taskId}`,
         `Pairlink task from ${peer.name} (a paired DeepSeek Harness desktop).`,
         '',
         'Complete this request on this computer using the same tools and permissions you normally have. The sender will receive only your final assistant reply from this turn, not your reasoning.',
@@ -550,14 +620,21 @@ export class PairlinkService {
         '--- BEGIN REMOTE REQUEST ---',
         text,
         '--- END REMOTE REQUEST ---',
+        '',
+        marker,
       ].join('\n')
-      handle.agent.followup({
-        content: [{ type: 'text', text: prompt }],
-        source: { kind: 'user' },
-      })
-      await handle.agent.whenIdle()
+      if (shared) this.remoteBusySessions.add(session.id)
+      try {
+        agent.followup(createUserMessage({
+          content: [{ type: 'text', text: prompt }],
+          source: { kind: 'user' },
+        }))
+        await agent.whenIdle()
+      } finally {
+        if (shared) this.remoteBusySessions.delete(session.id)
+      }
       if (peer.closed || this.disposed) return
-      outcome = this.#resultFromSession(session, fromSeq)
+      outcome = this.#resultFromSession(session, fromSeq, marker)
       if (outcome.ok) outcome.text = clip(outcome.text, this.config.maxReplyChars)
     } catch (error) {
       outcome = { ok: false, error: errorMessage(error) }
@@ -565,33 +642,158 @@ export class PairlinkService {
     if (peer.closed) return
     try {
       peer.channel.send(outcome.ok
-        ? { t: 'result', id: taskId, ok: true, text: outcome.text }
-        : { t: 'result', id: taskId, ok: false, error: outcome.error })
+        ? { t: 'result', id: taskId, ok: true, text: outcome.text, shared, sessionId: targetSessionId, sessionTitle: targetTitle }
+        : { t: 'result', id: taskId, ok: false, error: outcome.error, shared, sessionId: targetSessionId, sessionTitle: targetTitle })
     } catch { /* the peer may have disconnected after the turn */ }
   }
 
-  #resultFromSession(session, fromSeq) {
+  #resultFromSession(session, fromSeq, marker) {
     let events = []
     try { events = session.snapshotEvents(fromSeq) } catch { events = [] }
+    const start = events.findIndex((event) =>
+      event.type === 'user/message' && textFromContent(event.data?.content).includes(marker))
+    if (start < 0) {
+      return { ok: false, error: 'The agent did not pick up this Pairlink task before the conversation stopped. Try sending it again after the host conversation is idle.' }
+    }
     let answer = ''
     let failure = ''
-    for (const event of events) {
-      if (typeof event.seq === 'number' && event.seq < fromSeq) continue
+    let ended = false
+    for (let index = start + 1; index < events.length; index += 1) {
+      const event = events[index]
       if (event.type === 'assistant/message') {
         const text = textFromContent(event.data?.message?.content)
         if (text.trim()) answer = text
       } else if (event.type === 'turn/end') {
-        const reason = event.data?.reason
-        if (reason?.kind === 'error') failure = `Model error: ${reason.error?.message ?? 'unknown error'}`
-        else if (reason?.kind === 'aborted') failure = 'The host owner stopped the task before it completed.'
-        else if (reason?.kind === 'blocked') failure = 'The host blocked the task before it completed.'
-        else if (reason?.kind === 'interrupted') failure = 'The task was interrupted before it completed.'
-        else if (reason?.kind === 'max-tokens') failure = 'The host agent reached its response limit before it completed.'
+        failure = this.#failureFromReason(event.data?.reason)
+        ended = true
+        break
       }
     }
     if (answer) return { ok: true, text: answer }
     if (failure) return { ok: false, error: failure }
+    if (!ended) return { ok: false, error: 'The Pairlink task did not finish. Try again after the host conversation is idle.' }
     return { ok: true, text: '(The host agent finished without a text reply.)' }
+  }
+
+  async #listShareableSessions() {
+    const controller = this.ctx.get('sessionController')
+    if (!controller?.list) {
+      throw new Error('This DSH profile cannot list conversations. Use pairlink_share_session with session_id "current" or an id you already know.')
+    }
+    const result = await controller.list({}, new AbortController().signal)
+    return (Array.isArray(result?.items) ? result.items : [])
+      .filter((item) => item
+        && typeof item.sessionId === 'string'
+        && item.blank !== true
+        && item.origin !== 'subagent'
+        && item.origin !== 'side')
+      .map((item) => ({
+        sessionId: item.sessionId,
+        title: conversationTitle(item),
+        cwd: typeof item.cwd === 'string' ? item.cwd : '',
+        updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : 0,
+        running: item.running === true,
+      }))
+  }
+
+  #sessionLine(session) {
+    return `- ${session.sessionId} — "${clip(session.title, 90)}" — ${session.running ? 'running' : 'idle'}${session.cwd ? ` — ${session.cwd}` : ''} — updated ${whenText(session.updatedAt)}`
+  }
+
+  #pickInboundPeer(peerId) {
+    if (peerId !== undefined && peerId !== null && peerId !== '') {
+      const peer = this.inboundPeers.get(String(peerId))
+      if (!peer) throw new Error(`No guest is paired as "${peerId}". Run pairlink_status to see hosted peer ids.`)
+      return peer
+    }
+    const peers = [...this.inboundPeers.values()]
+    if (peers.length === 0) throw new Error('No guest is paired with this desktop yet. Approve a join request first.')
+    if (peers.length > 1) {
+      throw new Error(`This desktop hosts ${peers.length} guests. Pass peer_id to choose one: ${peers.map((peer) => `${peer.id} (${peer.name})`).join(', ')}.`)
+    }
+    return peers[0]
+  }
+
+  async sessions(args = {}, exec = {}) {
+    this.#assertOwner(exec)
+    const all = await this.#listShareableSessions()
+    const query = typeof args.query === 'string' ? args.query.trim() : ''
+    const matched = query ? all.filter((session) => conversationMatches(session, query)) : all
+    const limit = Math.trunc(numberSetting(args.limit, 12, 1, 25))
+    if (matched.length === 0) {
+      return query
+        ? `No shareable conversation matches "${query}". Try a shorter query or run pairlink_sessions without one.`
+        : 'No shareable conversations were found on this desktop.'
+    }
+    const lines = ['Recent conversations on this desktop (most recent first):']
+    for (const session of matched.slice(0, limit)) lines.push(this.#sessionLine(session))
+    if (matched.length > limit) lines.push(`… and ${matched.length - limit} more; add a query to narrow the list.`)
+    lines.push(
+      '',
+      'To share one with a paired guest, run pairlink_share_session with its session_id (and peer_id if this desktop hosts more than one guest). Pass session_id "current" to share the conversation you are talking in, or "dedicated" to stop sharing.',
+      'Only ordinary top-level conversations are listed; subagent and side sessions cannot be shared.',
+    )
+    return lines.join('\n')
+  }
+
+  async shareSession(args = {}, exec = {}) {
+    this.#assertOwner(exec)
+    if (this.disposed) throw new Error('Pairlink is no longer active.')
+    const peer = this.#pickInboundPeer(args.peer_id)
+    if (peer.queued > 0) {
+      throw new Error('Wait for that guest’s current and queued Pairlink tasks to finish before changing the shared conversation.')
+    }
+    const previous = peer.target
+    const raw = typeof args.session_id === 'string' ? args.session_id.trim() : ''
+    const isDedicated = /^(dedicated|none|off)$/i.test(raw)
+    const clear = args.clear === true || isDedicated
+    if (args.clear === true && raw && !isDedicated) {
+      throw new Error('Use either clear: true or session_id, not both.')
+    }
+    let next = null
+    if (!clear) {
+      const query = typeof args.query === 'string' ? args.query.trim() : ''
+      if (!raw && !query) {
+        throw new Error('Specify a conversation: pass session_id from pairlink_sessions, session_id "current" for this conversation, a query, or "dedicated" to stop sharing.')
+      }
+      const sessions = await this.#listShareableSessions()
+      let selected = null
+      if (raw) {
+        const wanted = /^current$/i.test(raw)
+          ? (exec?.agent?.session?.id ?? exec?.agent?.id)
+          : raw
+        selected = sessions.find((session) => session.sessionId === wanted) ?? null
+        if (!selected) {
+          throw new Error(wanted === raw
+            ? `No shareable conversation has session_id "${raw}". Run pairlink_sessions to see valid ids. Subagent and side sessions cannot be shared.`
+            : 'This conversation cannot be shared (subagent and side sessions are excluded). Use pairlink_sessions to choose an ordinary conversation.')
+        }
+      } else {
+        const matches = sessions.filter((session) => conversationMatches(session, query))
+        if (matches.length === 0) throw new Error(`No shareable conversation matches "${query}". Run pairlink_sessions to see recent conversations.`)
+        if (matches.length > 1) {
+          throw new Error(`More than one conversation matches "${query}". Use the exact session_id from pairlink_sessions:\n${matches.slice(0, 8).map((session) => this.#sessionLine(session)).join('\n')}`)
+        }
+        selected = matches[0]
+      }
+      next = { sessionId: selected.sessionId, title: clip(selected.title, 120) }
+    }
+    if (clear && !previous) {
+      return `This desktop is not sharing an existing conversation with ${peer.name}; their tasks already use a dedicated Pairlink session.`
+    }
+    peer.target = next
+    try {
+      peer.channel.send({ t: 'share', sessionId: next?.sessionId ?? null, title: next?.title ?? null })
+    } catch (error) {
+      peer.target = previous
+      throw new Error(`Could not tell ${peer.name} about the shared conversation: ${errorMessage(error)}`)
+    }
+    if (!next) return `Stopped sharing an existing conversation with ${peer.name}. Their next task uses a dedicated Pairlink session.`
+    return [
+      `Sharing conversation "${next.title}" (${next.sessionId}) with ${peer.name}.`,
+      'Their next and later Pairlink tasks are added to that existing conversation until you share another one or pass session_id "dedicated" to stop. The guest sees only the final reply to each task, not the conversation history.',
+      'Only share conversations you consent to expose: the guest’s message is inserted into this conversation, using its context and the host agent’s normal tools.',
+    ].join('\n')
   }
 
   async join(args = {}, exec = {}) {
@@ -709,6 +911,7 @@ export class PairlinkService {
         createdAt: Date.now(),
         closed: false,
         taskIds: new Set(),
+        shared: null,
       }
       this.outboundPeers.set(peer.id, peer)
       this.pendingJoins.delete(state.id)
@@ -742,6 +945,17 @@ export class PairlinkService {
 
   #onOutboundMessage(peer, message) {
     if (!message || typeof message !== 'object' || peer.closed) return
+    if (message.t === 'share') {
+      if (message.sessionId === null || message.sessionId === undefined) {
+        peer.shared = null
+      } else if (typeof message.sessionId === 'string') {
+        peer.shared = {
+          sessionId: message.sessionId,
+          title: typeof message.title === 'string' && message.title.trim() ? message.title : 'Untitled conversation',
+        }
+      }
+      return
+    }
     if (message.t !== 'result' || typeof message.id !== 'string') return
     const task = this.tasks.get(message.id)
     if (!task || task.peerId !== peer.id || task.status !== 'pending') return
@@ -749,6 +963,9 @@ export class PairlinkService {
     task.status = ok ? 'done' : 'error'
     task.text = typeof message.text === 'string' ? message.text : ''
     task.error = typeof message.error === 'string' ? message.error : 'The remote task failed.'
+    task.shared = message.shared === true
+    task.sessionId = typeof message.sessionId === 'string' ? message.sessionId : null
+    task.sessionTitle = typeof message.sessionTitle === 'string' ? message.sessionTitle : null
     task.finishedAt = Date.now()
     task.wait.resolve({ ok, text: task.text, error: task.error })
   }
@@ -795,10 +1012,13 @@ export class PairlinkService {
     if (task.status === 'pending') {
       return `Task ${task.id} is still running on ${host}. Use pairlink_result with task_id "${task.id}" to check again.`
     }
+    const sharedNote = task.shared
+      ? `\n\n[Ran in shared conversation${task.sessionTitle ? ` "${task.sessionTitle}"` : ''}${task.sessionId ? ` (${task.sessionId})` : ''}.]`
+      : ''
     if (task.status === 'done') {
-      return `Task ${task.id} result from ${host}:\n\n${task.text || '(no text reply)'}`
+      return `Task ${task.id} result from ${host}:\n\n${task.text || '(no text reply)'}${sharedNote}`
     }
-    return `Task ${task.id} failed on ${host}: ${task.error}`
+    return `Task ${task.id} failed on ${host}: ${task.error}${sharedNote}`
   }
 
   async send(args = {}, exec = {}) {
@@ -872,7 +1092,12 @@ export class PairlinkService {
     lines.push('Hosting (paired desktops that may send this agent tasks):')
     if (this.inboundPeers.size === 0) lines.push('  none')
     for (const peer of this.inboundPeers.values()) {
-      lines.push(`  ${peer.id} — ${peer.name}; paired ${whenText(peer.createdAt)}; SAS ${peer.sas}; remote session ${peer.handle ? peer.agentId : 'not started yet'}`)
+      const destination = peer.target
+        ? `sharing conversation "${peer.target.title}" (${peer.target.sessionId})`
+        : peer.handle
+          ? `dedicated session ${peer.agentId}`
+          : 'dedicated session not started yet'
+      lines.push(`  ${peer.id} — ${peer.name}; paired ${whenText(peer.createdAt)}; SAS ${peer.sas}; ${destination}`)
     }
     lines.push('')
     lines.push('Waiting for host approval:')
@@ -884,7 +1109,10 @@ export class PairlinkService {
     lines.push('Sending tasks to (hosts you joined):')
     if (this.outboundPeers.size === 0) lines.push('  none')
     for (const peer of this.outboundPeers.values()) {
-      lines.push(`  ${peer.id} — ${peer.hostLabel}; paired ${whenText(peer.createdAt)}; SAS ${peer.sas}`)
+      const destination = peer.shared
+        ? `shared conversation "${peer.shared.title}" (${peer.shared.sessionId})`
+        : 'new dedicated conversation per task'
+      lines.push(`  ${peer.id} — ${peer.hostLabel}; paired ${whenText(peer.createdAt)}; SAS ${peer.sas}; task target: ${destination}`)
     }
     if (this.recentJoinOutcomes.length > 0) {
       lines.push('')
