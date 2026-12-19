@@ -22,8 +22,9 @@ dsh plugin add @malipetek/dsh-pairlink
 ```
 
 Restart DeepSeek Harness after installing so the Host tools and the **Pairlink** page
-load. Both desktops need the plugin; the read-only viewer in 0.3.0 needs 0.3.0 on both
-ends. You can also install a local folder from **Plugins → Add plugin**.
+load. Both desktops need the plugin. Pairlink 0.4.0 adds saved relay pairings and
+automatic reconnect; both ends need 0.4.0 or newer for that. You can also install a local
+folder from **Plugins → Add plugin**.
 
 ## Pair two desktops
 
@@ -88,7 +89,8 @@ visible messages (up to 120,000 characters), marking the view truncated when old
 are omitted. Changing or clearing the shared conversation closes that view. The host
 cannot change the shared conversation while that guest has a running or queued task.
 Only ordinary top-level conversations can be shared; subagent and side sessions are
-excluded. Both desktops need Pairlink 0.3.0 for the page.
+excluded. Both desktops need Pairlink 0.3.0 or newer for the page, and 0.4.0 or newer
+for saved relay pairings that reconnect automatically.
 
 ## Connections without a shared network
 
@@ -126,8 +128,32 @@ That produces `https://pairlink-relay.<subdomain>.workers.dev/relay`; pass it as
 are exercised by the tests; the Worker variant was also exercised in a live relayed pairing
 between two DSH desktops.
 
-The relay is stateless apart from one room per active invitation. Stop using it and any
-in-flight pairings stop; create a new invitation through another relay.
+The relay is stateless apart from one room per active pairing. If the relay restarts or
+the network drops, a Pairlink 0.4.0 host and guest keep their pairing and reconnect to
+the same room automatically. The relay URL must stay the same and be reachable by both
+desktops. An invitation that was never approved still expires normally.
+
+## Saved pairings and reconnect
+
+With Pairlink 0.4.0 or newer on both desktops, an approved pairing made over a relay is
+saved on each computer. Restarting DSH, unloading the plugin, closing the laptop lid, or
+losing the relay briefly no longer erases it: both ends keep retrying with bounded backoff
+(0.5 s up to 5 s) and restore the encrypted connection, the shared conversation, and the
+read-only viewer automatically. You may need to wait a few seconds after the other
+desktop comes back online.
+
+- The pairing is stored locally under `~/.dsh/pairlink/state.json` (or `$DSH_HOME/pairlink`)
+  with owner-only file permissions. It contains the pairing key, peer labels, saved task
+  target and share metadata — never the conversation transcript or task text.
+- `pairlink_close` on a connected peer sends a signed-frame notification and deletes the
+  saved pairing on both sides. If one end is offline when closed, run `pairlink_close`
+  there too if its status still shows the saved peer reconnecting.
+- A direct-only (same-LAN) pairing has no relay to reconnect through and remains in
+  memory. A relay-connected pairing is persisted; invitations not yet approved are not.
+- If the link drops while a task is running, its pending result on the guest is marked
+  failed rather than replayed twice. Check the shared conversation before resending.
+- Set `persist: false` to keep all pairings in memory, or `pairlink_close` with no
+  arguments to unpair everything and erase this desktop’s saved Pairlink peers.
 
 ## Security and limits
 
@@ -165,9 +191,12 @@ in-flight pairings stop; create a new invitation through another relay.
   whose contents you consent to expose to that guest.
 - **One request at a time.** An invitation accepts one join request; approving it consumes
   the invitation. Each joined peer gets one task queue (tasks run one after another).
-- **In memory only.** Restarting DeepSeek Harness, unloading the plugin, or closing the app
-  ends the pairing and cancels the local listener. Invitations expire after 10 minutes by
-  default. Create a new invitation to reconnect.
+- **Saved relay pairings.** Relay pairings are kept in a local `0600` file containing
+  the pairing secret needed to reconnect and the metadata listed above. Protect your
+  account and DSH home directory; use `pairlink_close` or `persist: false` if you do not
+  want the pairing saved. Reconnection still performs a fresh key exchange and checks
+  the saved peer id, so knowing the file path without its secret is not enough to pair.
+  Direct-only pairings remain in memory. Invitations expire after 10 minutes by default.
 - **Limits.** 12,000 characters per task and 30,000 per returned reply by default. Text only:
   file attachments are not supported.
 
@@ -212,6 +241,10 @@ The bundle's row config accepts:
 | `maxTaskChars` | `12000` | Longest task a guest can send. |
 | `maxReplyChars` | `30000` | Longest reply sent back to a guest. |
 | `maxDirectAddresses` | `6` | Direct addresses listed in an invitation. |
+| `persist` | `true` | Save approved relay pairings on disk and reconnect them automatically. `false` keeps them in memory only. |
+| `storeDir` | `$DSH_HOME/pairlink` (`~/.dsh/pairlink`) | Directory for `state.json`, created owner-only (`0700`, file `0600`). |
+| `reconnectBaseMs` | `500` | First reconnect delay; doubles after each failed attempt. |
+| `reconnectMaxMs` | `5000` | Maximum delay between automatic reconnect attempts while the relay or peer is offline. |
 
 To set a default in your Harness profile:
 
@@ -234,8 +267,11 @@ desktop's agent send tasks to a dedicated Session here with normal tools and app
 If the owner wants a guest to continue an existing conversation, use pairlink_sessions
 to find its id and pairlink_share_session to select it; share only conversations the
 owner consents to expose. Use pairlink_share_session with session_id "dedicated" to stop.
-With Pairlink 0.3.0 on both desktops, the joining desktop can open the Pairlink page in
-the DSH sidebar to read the shared conversation's visible text; the page is read-only.
+With Pairlink 0.3.0 or newer on both desktops, the joining desktop can open the Pairlink
+page in the DSH sidebar to read the shared conversation's visible text; the page is
+read-only. With 0.4.0 or newer on both, relay pairings and the chosen share are saved and
+reconnect automatically after restart, sleep or relay loss. You can verify state with
+pairlink_status: each peer says "online" or "reconnecting".
 ```
 
 ## Development
@@ -247,6 +283,7 @@ node --test test/pairlink.test.mjs
 The tests cover the encrypted handshake, explicit approval, wrong-code refusal, the
 direct and relay routes, the remote-session restrictions and reply flow, sharing an
 existing conversation (including remote-tool denial during that turn), the read-only
-viewer transcript, and closure. The installed tools, relayed pairing, sharing and viewer
-were exercised in DSH Desktop on this machine; the rendered Client page is checked in the
-installed desktop profile.
+viewer transcript, saved relay pairings across service reload, automatic recovery after a
+relay outage, and explicit unpair propagation. The installed tools, relayed pairing,
+sharing and viewer were exercised in DSH Desktop on this machine; the rendered Client page
+is checked in the installed desktop profile.

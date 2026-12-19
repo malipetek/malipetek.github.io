@@ -265,7 +265,7 @@ function withTimeout(promise, timeoutMs, message) {
  * Client side of the handshake: send the encrypted join hello, wait for the
  * encrypted host hello, then return an encrypted channel and the short SAS.
  */
-export function joinHandshake(connection, { psk, name, timeoutMs = 8000 }) {
+export function joinHandshake(connection, { psk, name, peerId, timeoutMs = 8000 }) {
   return withTimeout(new Promise((resolve, reject) => {
     const joinNonce = randomBytes(16).toString('base64')
     let finished = false
@@ -284,13 +284,21 @@ export function joinHandshake(connection, { psk, name, timeoutMs = 8000 }) {
         if (typeof payload.label !== 'string' || typeof payload.nonce !== 'string') {
           throw new Error('Malformed host pairing hello')
         }
+        if (peerId !== undefined && payload.peerId !== peerId) {
+          throw new Error('The host at this pairing address is not the desktop this guest was paired with.')
+        }
         const hostNonce = Buffer.from(payload.nonce, 'base64')
         const joinNonceBuffer = Buffer.from(joinNonce, 'base64')
         if (hostNonce.length !== 16) throw new Error('Malformed host pairing nonce')
         const sessionKey = deriveSession(psk, joinNonceBuffer, hostNonce)
         const channel = new SecureChannel(connection, { sessionKey, role: 'join' })
         finished = true
-        resolve({ channel, hostLabel: payload.label, sas: channel.sas })
+        resolve({
+          channel,
+          hostLabel: payload.label,
+          sas: channel.sas,
+          peerId: typeof payload.peerId === 'string' ? payload.peerId : null,
+        })
       } catch (error) {
         fail(error instanceof Error ? error : new Error(String(error)))
       }
@@ -301,6 +309,7 @@ export function joinHandshake(connection, { psk, name, timeoutMs = 8000 }) {
         protocol: 1,
         name,
         nonce: joinNonce,
+        ...(typeof peerId === 'string' ? { peerId } : {}),
       })))
     } catch (error) {
       fail(error instanceof Error ? error : new Error(String(error)))
@@ -312,7 +321,7 @@ export function joinHandshake(connection, { psk, name, timeoutMs = 8000 }) {
  * Host side of the handshake. Resolves only after the client proves knowledge
  * of the pairing code. The caller must still obtain explicit owner approval.
  */
-export function hostHandshake(connection, { psk, label, timeoutMs = 8000, firstFrame } = {}) {
+export function hostHandshake(connection, { psk, label, peerId, expectedPeerId, timeoutMs = 8000, firstFrame } = {}) {
   return withTimeout(new Promise((resolve, reject) => {
     let finished = false
     const fail = (error) => {
@@ -330,6 +339,9 @@ export function hostHandshake(connection, { psk, label, timeoutMs = 8000, firstF
         if (typeof payload.nonce !== 'string' || typeof payload.name !== 'string') {
           throw new Error('Malformed joining desktop hello')
         }
+        if (expectedPeerId !== undefined && payload.peerId !== expectedPeerId) {
+          throw new Error('The joining desktop is not the guest paired with this host.')
+        }
         const joinNonce = Buffer.from(payload.nonce, 'base64')
         if (joinNonce.length !== 16) throw new Error('Malformed joining desktop nonce')
         const hostNonce = randomBytes(16)
@@ -339,10 +351,16 @@ export function hostHandshake(connection, { psk, label, timeoutMs = 8000, firstF
           protocol: 1,
           label,
           nonce: hostNonce.toString('base64'),
+          ...(typeof peerId === 'string' ? { peerId } : {}),
         })))
         const channel = new SecureChannel(connection, { sessionKey, role: 'host' })
         finished = true
-        resolve({ channel, joinerName: payload.name, sas: channel.sas })
+        resolve({
+          channel,
+          joinerName: payload.name,
+          sas: channel.sas,
+          peerId: typeof payload.peerId === 'string' ? payload.peerId : null,
+        })
       } catch (error) {
         fail(error instanceof Error ? error : new Error(String(error)))
       }

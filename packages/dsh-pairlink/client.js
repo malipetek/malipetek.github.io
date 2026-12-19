@@ -159,6 +159,7 @@ window.__ModuleLoader__.load({
       const messages = Array.isArray(snapshot?.messages) ? snapshot.messages : []
       const title = snapshot?.paired && snapshot.title ? snapshot.title : shared?.title
       const sessionId = snapshot?.paired && snapshot.sessionId ? snapshot.sessionId : shared?.sessionId
+      const reconnecting = Boolean(shared) && snapshot?.connected === false
 
       let body
       if (!snapshot && loading) {
@@ -199,12 +200,17 @@ window.__ModuleLoader__.load({
                   snapshot.truncated ? h('span', null, 'newest messages shown') : null,
                 ),
               ),
-              h('span', { className: `dsh-pairlink-pill ${activeError ? 'is-err' : 'is-ok'}` },
+              h('span', { className: `dsh-pairlink-pill ${activeError || reconnecting ? 'is-err' : 'is-ok'}` },
                 h('span', { className: 'dsh-pairlink-dot', 'aria-hidden': true }),
-                activeError ? 'Retrying' : 'Live · read-only',
+                reconnecting ? 'Reconnecting' : activeError ? 'Retrying' : 'Live · read-only',
               ),
             ),
-            messages.length === 0
+            reconnecting
+              ? h('div', { className: 'dsh-pairlink-empty' },
+                  h('h2', null, 'Waiting for the relay'),
+                  h('p', null, 'Your pairing and shared conversation are saved. Messages reappear here automatically when the secure connection returns. You can close DSH or sleep safely.'),
+                )
+              : messages.length === 0
               ? h('div', { className: 'dsh-pairlink-empty' },
                   h('h2', null, 'No visible messages yet'),
                   h('p', null, 'Messages from the host owner and host agent appear here. Tool calls, thinking and runtime system reminders are not shown.'),
@@ -245,7 +251,7 @@ window.__ModuleLoader__.load({
             ),
           ),
           activeError && snapshot
-            ? h(Note, { tone: 'error', title: rpcError ? 'Viewer connection issue' : 'Shared conversation notice' }, activeError)
+            ? h(Note, { tone: rpcError ? 'error' : reconnecting ? 'warn' : 'error', title: rpcError ? 'Viewer connection issue' : reconnecting ? 'Reconnecting automatically' : 'Shared conversation notice' }, activeError)
             : null,
           body,
         ),
