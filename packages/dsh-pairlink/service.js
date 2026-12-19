@@ -23,6 +23,8 @@ import {
   whenText,
 } from './lib/invite.js'
 
+const REMOTE_METHOD_DESCRIPTOR = '@deepseek-ai/dsh-typert-protocol/remote-methods'
+
 function deferred() {
   let resolve
   const promise = new Promise((done) => { resolve = done })
@@ -74,6 +76,45 @@ function conversationMatches(session, query) {
     || session.cwd.toLowerCase().includes(needle)
 }
 
+const TRANSCRIPT_MAX_MESSAGES = 120
+const TRANSCRIPT_MAX_MESSAGE_CHARS = 4_000
+const TRANSCRIPT_MAX_CHARS = 120_000
+const TRANSCRIPT_QUERY_MESSAGES = 200
+
+/** Turn stored session events into the small read-only chat model the viewer renders. */
+function transcriptEntry(event) {
+  if (!event || typeof event !== 'object') return null
+  const seq = typeof event.seq === 'number' ? event.seq : null
+  if (seq === null) return null
+  if (event.type === 'user/message') {
+    const data = event.data
+    if (data?.source?.kind !== 'user') return null
+    let text = textFromContent(data.content).trim()
+    if (!text) return null
+    let by = 'host-owner'
+    const marker = text.match(/\[pairlink-task:task-[a-f0-9]+\]\s*$/i)
+    if (marker) {
+      by = 'guest'
+      const inner = text.match(/--- BEGIN REMOTE REQUEST ---\n([\s\S]*?)\n--- END REMOTE REQUEST ---/)
+      if (inner) text = inner[1].trim()
+      else text = text.slice(0, marker.index).trim()
+    }
+    return { role: 'user', by, seq, text: clip(text, TRANSCRIPT_MAX_MESSAGE_CHARS) }
+  }
+  if (event.type === 'assistant/message') {
+    const blocks = event.data?.message?.content
+    if (!Array.isArray(blocks)) return null
+    const text = blocks
+      .filter((block) => block?.type === 'text' && typeof block.text === 'string')
+      .map((block) => block.text)
+      .join('\n')
+      .trim()
+    if (!text) return null
+    return { role: 'assistant', by: 'host-agent', seq, text: clip(text, TRANSCRIPT_MAX_MESSAGE_CHARS) }
+  }
+  return null
+}
+
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error)
 }
@@ -120,6 +161,11 @@ export class PairlinkService {
     this.remoteAgentIds = new Set()
     this.remoteBusySessions = new Set()
     this.disposed = false
+    this.typertRemote = Object.freeze({
+      service: this,
+      serviceKey: 'pairlink',
+      namespace: 'pairlink',
+    })
   }
 
   #relayPreference(args = {}) {
@@ -509,6 +555,10 @@ export class PairlinkService {
 
   #onHostPeerMessage(peer, message) {
     if (peer.closed || !message || typeof message !== 'object') return
+    if (message.t === 'transcript_request' && typeof message.id === 'string' && /^view-[a-f0-9]{1,32}$/.test(message.id)) {
+      void this.#sendTranscript(peer, message.id)
+      return
+    }
     if (message.t === 'task') {
       const id = typeof message.id === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(message.id) ? message.id : null
       const text = typeof message.text === 'string' ? message.text : ''
@@ -529,6 +579,85 @@ export class PairlinkService {
         .then(() => this.#runHostTask(peer, id, text))
         .catch(() => { /* per-task failures are returned over the channel */ })
         .finally(() => { peer.queued = Math.max(0, peer.queued - 1) })
+    }
+  }
+
+  async #sendTranscript(peer, requestId) {
+    const target = peer.target
+    let payload
+    if (!target) {
+      payload = {
+        t: 'transcript',
+        id: requestId,
+        ok: false,
+        error: 'The host owner has not shared an existing conversation with you yet. Ask them to run pairlink_sessions and pairlink_share_session.',
+      }
+    } else {
+      try {
+        const transcript = await this.#readTranscript(target)
+        payload = {
+          t: 'transcript',
+          id: requestId,
+          ok: true,
+          sessionId: target.sessionId,
+          title: target.title,
+          ...transcript,
+        }
+      } catch (error) {
+        payload = {
+          t: 'transcript',
+          id: requestId,
+          ok: false,
+          sessionId: target.sessionId,
+          title: target.title,
+          error: `Could not read the shared conversation: ${errorMessage(error)}`,
+        }
+      }
+    }
+    if (peer.closed) return
+    try {
+      peer.channel.send(payload)
+    } catch {
+      try {
+        peer.channel.send({ t: 'transcript', id: requestId, ok: false, error: 'The shared conversation is too large to display.' })
+      } catch { /* the peer may have disconnected */ }
+    }
+  }
+
+  async #readTranscript(target) {
+    if (!target?.sessionId) throw new Error('No conversation is selected.')
+    const controller = this.ctx.get('sessionController')
+    let records = []
+    let hasMore = false
+    if (controller?.events) {
+      const page = await controller.events({
+        address: { kind: 'session', sessionId: target.sessionId },
+        maxMessages: TRANSCRIPT_QUERY_MESSAGES,
+      }, AbortSignal.timeout(8000))
+      records = Array.isArray(page?.records) ? page.records : []
+      hasMore = page?.hasMore === true
+    } else {
+      const live = this.ctx.agents?.get?.(target.sessionId)?.session
+      if (!live?.snapshotEvents) throw new Error('This DSH profile cannot read conversation history for the viewer.')
+      records = live.snapshotEvents(0).map((event) => ({ type: 'event', event }))
+    }
+    const entries = records
+      .map((record) => transcriptEntry(record?.event ?? record))
+      .filter(Boolean)
+      .sort((left, right) => left.seq - right.seq)
+    const recent = entries.slice(-TRANSCRIPT_MAX_MESSAGES)
+    const selected = []
+    let totalChars = 0
+    for (let index = recent.length - 1; index >= 0; index -= 1) {
+      const entry = recent[index]
+      if (totalChars + entry.text.length > TRANSCRIPT_MAX_CHARS) break
+      selected.unshift(entry)
+      totalChars += entry.text.length
+    }
+    return {
+      messages: selected,
+      truncated: hasMore || selected.length < entries.length,
+      capturedAt: Date.now(),
     }
   }
 
@@ -912,6 +1041,7 @@ export class PairlinkService {
         closed: false,
         taskIds: new Set(),
         shared: null,
+        pendingTranscripts: new Map(),
       }
       this.outboundPeers.set(peer.id, peer)
       this.pendingJoins.delete(state.id)
@@ -945,6 +1075,13 @@ export class PairlinkService {
 
   #onOutboundMessage(peer, message) {
     if (!message || typeof message !== 'object' || peer.closed) return
+    if (message.t === 'transcript' && typeof message.id === 'string') {
+      const waiter = peer.pendingTranscripts?.get(message.id)
+      if (!waiter) return
+      peer.pendingTranscripts.delete(message.id)
+      waiter.resolve(message)
+      return
+    }
     if (message.t === 'share') {
       if (message.sessionId === null || message.sessionId === undefined) {
         peer.shared = null
@@ -975,6 +1112,10 @@ export class PairlinkService {
     peer.closed = true
     if (this.outboundPeers.get(peer.id) === peer) this.outboundPeers.delete(peer.id)
     try { peer.channel.close(4000, 'Pairing closed.') } catch { /* ignore */ }
+    if (peer.pendingTranscripts) {
+      for (const waiter of peer.pendingTranscripts.values()) waiter.reject(new Error(reason))
+      peer.pendingTranscripts.clear()
+    }
     for (const taskId of peer.taskIds) {
       const task = this.tasks.get(taskId)
       if (!task || task.status !== 'pending') continue
@@ -1070,6 +1211,114 @@ export class PairlinkService {
       if (waitMs > 0) await Promise.race([task.wait.promise, wait(waitMs)])
     }
     return this.#taskLine(task)
+  }
+
+  #requestTranscript(peer, timeoutMs = 8000) {
+    return new Promise((resolve, reject) => {
+      if (peer.closed) {
+        reject(new Error('The paired desktop is no longer connected.'))
+        return
+      }
+      const id = newId('view')
+      const timer = setTimeout(() => {
+        peer.pendingTranscripts?.delete(id)
+        reject(new Error('The host did not answer the conversation view request.'))
+      }, timeoutMs)
+      timer.unref?.()
+      peer.pendingTranscripts.set(id, {
+        resolve: (message) => {
+          clearTimeout(timer)
+          resolve(message)
+        },
+        reject: (error) => {
+          clearTimeout(timer)
+          reject(error)
+        },
+      })
+      try {
+        peer.channel.send({ t: 'transcript_request', id })
+      } catch (error) {
+        clearTimeout(timer)
+        peer.pendingTranscripts.delete(id)
+        reject(error instanceof Error ? error : new Error(String(error)))
+      }
+    })
+  }
+
+  /**
+   * Read-only transcript of the conversation this desktop's paired host shared.
+   * Called from the Client Pairlink page through the typed Remote gateway.
+   */
+  async view() {
+    const peers = [...this.outboundPeers.values()].filter((peer) => !peer.closed)
+    if (peers.length === 0) {
+      return {
+        paired: false,
+        pending: this.pendingJoins.size,
+        waitingForApproval: [...this.pendingJoins.values()].map((state) => ({
+          hostLabel: state.hostLabel,
+          sas: state.sas,
+        })),
+        error: null,
+      }
+    }
+    const peer = peers[0]
+    const base = {
+      paired: true,
+      peerCount: peers.length,
+      peerId: peer.id,
+      hostLabel: peer.hostLabel,
+      sas: peer.sas,
+      shared: peer.shared ? { ...peer.shared } : null,
+    }
+    if (!peer.shared) {
+      return {
+        ...base,
+        messages: [],
+        truncated: false,
+        capturedAt: null,
+        error: null,
+      }
+    }
+    try {
+      const answer = await this.#requestTranscript(peer)
+      if (!answer.ok) {
+        return {
+          ...base,
+          messages: [],
+          truncated: false,
+          capturedAt: null,
+          error: typeof answer.error === 'string' ? answer.error : 'The host could not read the shared conversation.',
+        }
+      }
+      const messages = Array.isArray(answer.messages)
+        ? answer.messages
+          .filter((entry) => entry && typeof entry.text === 'string' && typeof entry.seq === 'number')
+          .map((entry) => ({
+            seq: entry.seq,
+            role: entry.role === 'assistant' ? 'assistant' : 'user',
+            by: entry.by === 'guest' ? 'guest' : entry.by === 'host-owner' ? 'host-owner' : 'host-agent',
+            text: entry.text,
+          }))
+        : []
+      return {
+        ...base,
+        sessionId: typeof answer.sessionId === 'string' ? answer.sessionId : peer.shared.sessionId,
+        title: typeof answer.title === 'string' && answer.title.trim() ? answer.title : peer.shared.title,
+        messages,
+        truncated: answer.truncated === true,
+        capturedAt: typeof answer.capturedAt === 'number' ? answer.capturedAt : Date.now(),
+        error: null,
+      }
+    } catch (error) {
+      return {
+        ...base,
+        messages: [],
+        truncated: false,
+        capturedAt: null,
+        error: errorMessage(error),
+      }
+    }
   }
 
   status(exec = {}) {
@@ -1229,3 +1478,13 @@ export class PairlinkService {
     }
   }
 }
+
+Object.defineProperty(PairlinkService.prototype, REMOTE_METHOD_DESCRIPTOR, {
+  configurable: true,
+  value: Object.freeze({
+    version: 1,
+    methods: Object.freeze([
+      Object.freeze({ method: 'view', invocation: Object.freeze({ kind: 'direct' }) }),
+    ]),
+  }),
+})
