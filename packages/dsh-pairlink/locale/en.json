@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Pairlink",
+    "description": "Pairs two DeepSeek Harness desktops by code. After the host owner approves a joining desktop and checks its six-digit code, the joining desktop's agent can send tasks to the host's agent; the host agent runs them in a dedicated workspace session with its normal tools and approvals."
+  }
+}

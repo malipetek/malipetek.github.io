@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Pairlink",
+    "description": "İki DeepSeek Harness masaüstünü kodla eşleştirir. Ana makinenin sahibi katılan masaüstünü onaylayıp altı haneli kodu doğruladıktan sonra katılan masaüstünün ajanı ana ajanına görev gönderebilir; ana ajan görevleri kendi normal araçları ve onaylarıyla ayrı bir çalışma alanı oturumunda çalıştırır."
+  }
+}

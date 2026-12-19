@@ -79,6 +79,8 @@ importers:
 
   packages/dsh-git-graph: {}
 
+  packages/dsh-pairlink: {}
+
   packages/dsh-projects-manager: {}
 
   packages/dsh-projects-panel: {}

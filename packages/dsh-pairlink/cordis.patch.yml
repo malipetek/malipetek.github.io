@@ -1,0 +1,5 @@
+# Pairlink — owner-approved desktop pairing for DeepSeek Harness.
+- insert:
+    - id: pairlink
+      name: '@malipetek/dsh-pairlink'
+      config: {}

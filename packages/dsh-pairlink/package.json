@@ -1,0 +1,62 @@
+{
+  "name": "@malipetek/dsh-pairlink",
+  "version": "0.1.0",
+  "description": "Pair DeepSeek Harness desktops by code so a joining desktop's agent can send tasks to the host agent after approval.",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "cordis",
+    "pairing",
+    "remote-agent",
+    "peer-to-peer"
+  ],
+  "author": "Muhammet Ali Petek",
+  "license": "MIT",
+  "icon": "./icon.svg",
+  "homepage": "https://malipetek.dev/plugins/dsh-pairlink",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/malipetek/malipetek.github.io.git",
+    "directory": "packages/dsh-pairlink"
+  },
+  "bugs": {
+    "url": "https://github.com/malipetek/malipetek.github.io/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "service.js",
+    "lib",
+    "relay",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "test"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.4"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "meta": {
+      "title": "Pairlink",
+      "description": "Pairs two DeepSeek Harness desktops by code. After the host owner approves a joining desktop and checks its six-digit code, the joining desktop's agent can send tasks to the host's agent; the host agent runs them in a dedicated workspace session with its normal tools and approvals."
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

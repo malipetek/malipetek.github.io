@@ -1,0 +1,11 @@
+name = "pairlink-relay"
+main = "worker.mjs"
+compatibility_date = "2025-01-01"
+
+[[durable_objects.bindings]]
+name = "PAIRLINK_ROOMS"
+class_name = "PairlinkRoom"
+
+[[migrations]]
+tag = "v1"
+new_classes = ["PairlinkRoom"]
