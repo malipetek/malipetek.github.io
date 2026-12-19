@@ -57,6 +57,7 @@ export const PLUGIN_BORN: Record<string, string> = {
   'dsh-external-agents': '2026-11-05',
   'dsh-file-editor': '2026-10-27',
   'dsh-git-graph': '2026-10-27',
+  'dsh-pairlink': '2026-12-19',
   'dsh-projects-manager': '2026-10-10',
   'dsh-projects-panel': '2026-10-10',
   'dsh-recall': '2026-11-25',

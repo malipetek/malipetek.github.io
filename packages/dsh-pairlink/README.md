@@ -1,0 +1,190 @@
+# @malipetek/dsh-pairlink
+
+Pair two DeepSeek Harness desktops by code, then hand tasks to the other desktop's agent.
+
+The person who creates the invitation is the **host**. The person who joins is the **guest**.
+After the host approves the guest, the guest's agent can call `pairlink_send` to give the
+host's agent a task. The host's agent works on it on the host computer, in a dedicated
+Session in the offered workspace, and its final reply is returned to the guest.
+
+This is agent-level access, not screen sharing. The guest never gets a shell, files, or a
+DSH Remote session directly. It asks the host agent, which uses the host's normal tools,
+model, workspace policy, and approvals. Pairing is one-directional per invitation: for
+two-way tasking, each desktop invites the other separately.
+
+## Install
+
+```sh
+dsh plugin add @malipetek/dsh-pairlink
+```
+
+Restart DeepSeek Harness after installing so the Host tools load. Both desktops need the
+plugin. You can also install a local folder from **Plugins → Add plugin**.
+
+## Pair two desktops
+
+1. **Host:** ask your Harness agent to create an invitation. It calls `pairlink_invite` and
+   prints a one-line `PAIRLINK1.…` string, a direct address, and optionally a relay.
+2. **Host:** send that one-line invite to your friend through a channel you trust.
+3. **Guest:** ask your agent to join that invitation. It calls `pairlink_join` with the
+   `PAIRLINK1.…` string. The tool waits briefly, then reports a six-digit verification code
+   and a `join_id` while the host decides.
+4. **Both:** compare the six-digit code out loud (or on a call). It is the same on the
+   host's `pairlink_requests` result and the guest's join result.
+5. **Host:** ask your agent to show the request (`pairlink_requests`), check the name,
+   offered workspace, and six-digit code, then approve it. If no request is listed yet,
+   wait a few seconds and run `pairlink_requests` again while your friend's join arrives:
+
+   ```json
+   { "request_id": "req-…", "decision": "approve", "sas": "123456" }
+   ```
+
+   That is `pairlink_decide`. With `decision: "deny"` the request closes instead.
+6. **Guest:** after approval, ask your agent to send a task:
+
+   ```json
+   { "message": "Summarize the test failures in this repo." }
+   ```
+
+   That is `pairlink_send`. It waits up to 20 seconds for a reply by default. If the task is
+   still running, it returns a `task-…` id; call `pairlink_result` with that id to wait.
+
+The host's agent receives a prefixed user message in a new Session in the offered
+workspace. The final assistant message from that turn is sent back. Only text is sent
+between the desktops.
+
+## Connections without a shared network
+
+A direct invitation uses WebSockets on the host's local network and includes the host's
+LAN addresses. Two desktops on the same network can use that with no server.
+
+For a friend elsewhere, pass a relay URL to `pairlink_invite`:
+
+```json
+{ "relay_url": "wss://relay.example/relay" }
+```
+
+The invite carries the relay to the guest, so the guest only needs `pairlink_join` with the
+invite. Both desktops connect out to the relay, so neither needs a forwarded port. A relay
+only forwards opaque Pairlink frames; it never receives the pairing code or the keys.
+
+### Run the included relay
+
+The package includes a tiny Node relay with no dependencies:
+
+```sh
+node relay/server.mjs
+# ws://<this-host>:8787/relay  (override with HOST=… PORT=…)
+```
+
+Put an HTTPS reverse proxy in front of it for `wss://` in production. To run it on
+Cloudflare instead, the package also includes a Durable Object Worker:
+
+```sh
+npx wrangler deploy --config relay/wrangler.toml
+```
+
+That produces `https://pairlink-relay.<subdomain>.workers.dev/relay`; pass it as
+`relay_url` (the plugin turns `https://` into `wss://`). The Node relay and direct transport
+are exercised by the tests; the Worker variant is included for deployment and has not
+been exercised against a live Cloudflare account here.
+
+The relay is stateless apart from one room per active invitation. Stop using it and any
+in-flight pairings stop; create a new invitation through another relay.
+
+## Security and limits
+
+- **Explicit approval.** A join request gets no access until the host approves it with
+  `pairlink_decide`. The host tool result shows the joining desktop's self-reported name,
+  the six-digit code, the offered workspace, and the route.
+- **Encrypted transport.** The pairing code and all frames are protected end to end with
+  AES-256-GCM keys derived from the one-time code. Even the plain `ws://` direct route does
+  not expose task text on the network. The 16-character code carries 80 random bits.
+- **Owner-only management.** Invitations, approvals, and closure are only for the local
+  owner's agents. A remote Session created by Pairlink is restricted from all
+  `pairlink_*` tools so it cannot approve another peer or re-invite anyone.
+- **Approval is for the pairing, not each task.** After approval, the guest's agent may
+  send tasks until the pairing is closed. The host's normal DSH tool approvals still
+  apply, and can still stop the agent. Pair only people you would let ask your agent to
+  work in that workspace. The offered directory is a working directory, not a permission
+  boundary: the remote session keeps the host's normal tools.
+- **Dedicated Session.** Remote tasks run in a new Session in the offered workspace, with
+  its normal tools. No new event type and no special remote-shell channel are added.
+- **One request at a time.** An invitation accepts one join request; approving it consumes
+  the invitation. Each joined peer gets one task queue (tasks run one after another).
+- **In memory only.** Restarting DeepSeek Harness, unloading the plugin, or closing the app
+  ends the pairing and cancels the local listener. Invitations expire after 10 minutes by
+  default. Create a new invitation to reconnect.
+- **Limits.** 12,000 characters per task and 30,000 per returned reply by default. Text only:
+  file attachments are not supported.
+
+Pairlink cannot turn the host into an unattended machine. If the host Harness asks a tool
+approval or a question, the host owner still has to answer it.
+
+## Tools
+
+| Tool | Purpose |
+| --- | --- |
+| `pairlink_invite` | Create a one-time direct/relay invitation and show its `PAIRLINK1.…` string. |
+| `pairlink_join` | Join an invitation; wait briefly for the host's decision. |
+| `pairlink_requests` | Show the pending request, workspace, and six-digit verification code. |
+| `pairlink_decide` | Approve (with the matching code) or deny the pending request. |
+| `pairlink_send` | Send a task to a paired host agent and optionally wait for its reply. |
+| `pairlink_result` | Wait for or collect an earlier task's reply. |
+| `pairlink_status` | Show invitations, pending joins, peers, and recent task ids. |
+| `pairlink_close` | Close one pairing, cancel a pending join, or cancel everything. |
+
+`pairlink_close` with `invite_only: true` cancels just the current invitation. With a
+`peer_id` from `pairlink_status` it unpairs that desktop. With no arguments it resets
+Pairlink on this desktop.
+
+## Configuration
+
+The bundle's row config accepts:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `relayUrl` | unset | Default `ws://` or `wss://` relay for `pairlink_invite`; the environment variable `PAIRLINK_RELAY_URL` is also read. |
+| `label` | hostname | Name shown to the other desktop; `PAIRLINK_LABEL` overrides it. |
+| `listenHost` | `0.0.0.0` | Interface for the direct WebSocket listener. |
+| `listenPort` | `0` | Direct listener port; `0` asks the OS for a free port. |
+| `inviteTtlMs` | `600000` | Invitation lifetime, 20 seconds to 24 hours. |
+| `joinWaitSeconds` | `15` | Default wait for `pairlink_join` approval, 0–60. |
+| `sendWaitSeconds` | `20` | Default wait for `pairlink_send`, 0–60. |
+| `resultWaitSeconds` | `30` | Default wait for `pairlink_result`, 0–60. |
+| `connectTimeoutMs` | `2500` | Timeout for each direct or relay connection attempt. |
+| `handshakeTimeoutMs` | `8000` | Timeout for the encrypted hello exchange. |
+| `maxTaskChars` | `12000` | Longest task a guest can send. |
+| `maxReplyChars` | `30000` | Longest reply sent back to a guest. |
+| `maxDirectAddresses` | `6` | Direct addresses listed in an invitation. |
+
+To set a default in your Harness profile:
+
+```yaml
+- id: pairlink
+  config:
+    relayUrl: wss://relay.example/relay
+    label: Ali's MacBook
+```
+
+## Agent instructions
+
+```
+Install @malipetek/dsh-pairlink in this DeepSeek Harness profile (or, for a local
+checkout, add its plugin folder from the repo). Restart DeepSeek Harness so the Host
+tools load. Read the plugin README and use pairlink_invite / pairlink_join as
+appropriate. Do not approve a pairing request unless the owner explicitly agrees and
+the six-digit code matches the other desktop. Explain that approving lets that
+desktop's agent send tasks to a dedicated Session here with normal tools and approvals.
+```
+
+## Development
+
+```sh
+node --test test/pairlink.test.mjs
+```
+
+The tests cover the encrypted handshake, explicit approval, wrong-code refusal, the
+direct and relay routes, the remote-session restrictions and reply flow, and closure.
+The installed tools and pairing flow were exercised in DSH Desktop on this machine; the
+Cloudflare Worker relay and a second physical desktop remain to be tested by their owners.
