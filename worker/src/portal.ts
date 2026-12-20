@@ -3952,6 +3952,29 @@ portal.get('/admin/agent-events', async (c) => {
   return reply(c, { items, counts: await agentEventCounts(c.env) });
 });
 
+/**
+ * Queue one rehearsal event so the closed loop can be exercised end to end
+ * without a client request. Super-admin only, and the key is namespaced and
+ * time-stamped so a rehearsal can never collide with or impersonate a real
+ * portal event: its kind is `request.created` only in shape, its summary says
+ * REHEARSAL, and its ticket id is 0 (no ticket is touched).
+ */
+portal.post('/admin/agent-events/rehearsal', async (c) => {
+  if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
+  const body = await readJson<{ note?: unknown }>(c);
+  const note = typeof body?.note === 'string' ? body.note.trim().slice(0, 200) : '';
+  const at = Date.now();
+  const recorded = await enqueueAgentEventSafely(c.env, {
+    key: `rehearsal:${at}:${crypto.randomUUID()}`,
+    kind: 'request.created',
+    ticketId: 0,
+    projectId: 'rehearsal',
+    summary: `REHEARSAL — closed-loop check${note ? `: ${note}` : ''} (no client request)`,
+    actorKind: 'system',
+  });
+  return reply(c, { ok: recorded });
+});
+
 portal.get('/admin/agent-events/summary', async (c) => {
   if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
   return reply(c, await agentEventCounts(c.env));
