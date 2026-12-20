@@ -67,7 +67,7 @@ import { healthMail, healthView, markHealthAlerted, runHealthChecks, type Health
 import { applyFix, AUTO_FIX_EVERY_SECONDS, NODE_COMMAND_TEXT, NODE_COMMANDS, queueNodeCommand, type FixDeps, type NodeCommand } from './maintenance.ts';
 import { latestReview, reviewLine, reviewRun } from './review.ts';
 import { maybeAutoApprove } from './approve.ts';
-import { agentEventCounts, briefAgentEvent, claimAgentEvents, closeAgentEvent, enqueueAgentEventSafely, listAgentEvents, releaseAgentEvent } from './agentEvents.ts';
+import { agentEventCounts, briefAgentEvent, briefAgentEvents, claimAgentEvents, closeAgentEvent, enqueueAgentEventSafely, listAgentEvents, releaseAgentEvent } from './agentEvents.ts';
 import { completeFirstPreview, limitCentsFor } from './firstPreview.ts';
 import { apiBase, cloudflareAccess } from './cfaccess.ts';
 import { changeEmailHtml, changeShotsForEmail, latestShotsByProject, screenshotResponse, screenshotsFor, verifyShotToken } from './screenshots.ts';
@@ -3985,6 +3985,27 @@ portal.post('/admin/agent-events/:id/brief', async (c) => {
   const item = await briefAgentEvent(c.env, id, token, sessionId);
   if (!item) return reply(c, { error: 'not_claimed' }, 409);
   return reply(c, { ok: true, item });
+});
+
+/**
+ * A poller briefs one ticket group as a unit. Keeping the group atomic stops a
+ * partial failure from leaving half the events claimable for a second session.
+ */
+portal.post('/admin/agent-events/brief', async (c) => {
+  if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
+  const body = await readJson<{ claimToken?: unknown; sessionId?: unknown; ids?: unknown }>(c);
+  const token = typeof body?.claimToken === 'string' ? body.claimToken : '';
+  const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : '';
+  if (!token || !sessionId || !Array.isArray(body?.ids) || body.ids.length === 0 || body.ids.length > 25) {
+    return reply(c, { error: 'bad_brief' }, 400);
+  }
+  const ids = body.ids.map((id) => Number(id));
+  if (ids.some((id) => !Number.isInteger(id) || id <= 0) || new Set(ids).size !== ids.length) {
+    return reply(c, { error: 'bad_brief' }, 400);
+  }
+  const result = await briefAgentEvents(c.env, ids, token, sessionId);
+  if (!result.ok) return reply(c, { error: 'not_claimed' }, 409);
+  return reply(c, { ok: true, items: result.items });
 });
 
 portal.post('/admin/agent-events/:id/close', async (c) => {

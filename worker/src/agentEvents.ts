@@ -273,6 +273,45 @@ export async function briefAgentEvent(
   return event ? toAgentEvent(event) : null;
 }
 
+/**
+ * Brief a whole claimed group in one statement. A group is the unit the poller
+ * turns into one session; marking only half of it briefed on a transient error
+ * would let the next poll start a second session for the same ticket. The
+ * count subquery makes the update all-or-none: if any id is no longer claimed
+ * with this token, none of them move.
+ */
+export async function briefAgentEvents(
+  env: Env,
+  ids: number[],
+  claimToken: string,
+  sessionId: string,
+): Promise<{ ok: boolean; items: AgentEvent[] }> {
+  const valid = ids.filter((id) => Number.isInteger(id) && id > 0);
+  const unique = [...new Set(valid)];
+  if (unique.length !== valid.length || unique.length === 0 || unique.length > 25) return { ok: false, items: [] };
+  const sid = String(sessionId ?? '').trim().slice(0, 160);
+  if (!sid || !claimToken) return { ok: false, items: [] };
+  const placeholders = unique.map(() => '?').join(',');
+  const t = now();
+  const updated = await env.DB.prepare(
+    `UPDATE agent_events
+        SET status = 'briefed', briefed_at = ?, session_id = ?,
+            lease_expires_at = NULL, updated_at = ?
+      WHERE id IN (${placeholders}) AND status = 'claimed' AND claim_token = ?
+        AND (SELECT count(*) FROM agent_events WHERE id IN (${placeholders}) AND status = 'claimed' AND claim_token = ?) = ?
+      RETURNING id`,
+  )
+    .bind(t, sid, t, ...unique, claimToken, ...unique, claimToken, unique.length)
+    .all<{ id: number }>();
+  if ((updated.results?.length ?? 0) !== unique.length) return { ok: false, items: [] };
+  const rows = await env.DB.prepare(
+    `${EVENT_SELECT} WHERE e.id IN (${placeholders}) AND e.claim_token = ? ORDER BY e.id ASC`,
+  )
+    .bind(...unique, claimToken)
+    .all<Row>();
+  return { ok: true, items: (rows.results ?? []).map(toAgentEvent) };
+}
+
 /** Give a claimed event back to the queue (for example after a transient wake failure). */
 export async function releaseAgentEvent(env: Env, id: number, claimToken: string): Promise<boolean> {
   if (!Number.isInteger(id) || id <= 0) return false;
