@@ -67,7 +67,7 @@ import { healthMail, healthView, markHealthAlerted, runHealthChecks, type Health
 import { applyFix, AUTO_FIX_EVERY_SECONDS, NODE_COMMAND_TEXT, NODE_COMMANDS, queueNodeCommand, type FixDeps, type NodeCommand } from './maintenance.ts';
 import { latestReview, reviewLine, reviewRun } from './review.ts';
 import { maybeAutoApprove } from './approve.ts';
-import { agentEventCounts, agentEventScorecard, briefAgentEvent, briefAgentEvents, briefedAgentEvents, claimAgentEvents, closeAgentEvent, closeBriefedAgentEvents, enqueueAgentEventSafely, listAgentEvents, releaseAgentEvent } from './agentEvents.ts';
+import { agentEventCounts, agentEventScorecard, briefAgentEvent, briefAgentEvents, briefedAgentEvents, claimAgentEvents, closeAgentEvent, closeBriefedAgentEvents, enqueueAgentEventSafely, listAgentEvents, rebindAgentEventSession, releaseAgentEvent } from './agentEvents.ts';
 import { completeFirstPreview, limitCentsFor } from './firstPreview.ts';
 import { apiBase, cloudflareAccess } from './cfaccess.ts';
 import { changeEmailHtml, changeShotsForEmail, latestShotsByProject, screenshotResponse, screenshotsFor, verifyShotToken } from './screenshots.ts';
@@ -4048,6 +4048,24 @@ portal.get('/admin/agent-events/session/:sessionId', async (c) => {
     return reply(c, { error: 'bad_session' }, 400);
   }
   return reply(c, { items: await briefedAgentEvents(c.env, sessionId) });
+});
+
+/**
+ * Point a briefed group at the conversation that really ran it. The Host knows
+ * the draft id it briefed with and the real session id it found by title.
+ */
+portal.post('/admin/agent-events/session/:sessionId/rebind', async (c) => {
+  if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
+  const fromSessionId = c.req.param('sessionId');
+  const body = await readJson<{ sessionId?: unknown; ids?: unknown }>(c);
+  const toSessionId = typeof body?.sessionId === 'string' ? body.sessionId : '';
+  if (!toSessionId) return reply(c, { error: 'bad_session' }, 400);
+  const ids = Array.isArray(body?.ids) ? body.ids.map((id) => Number(id)) : [];
+  if (ids.length > 50 || ids.some((id) => !Number.isInteger(id) || id <= 0)) {
+    return reply(c, { error: 'bad_ids' }, 400);
+  }
+  const result = await rebindAgentEventSession(c.env, { fromSessionId, toSessionId, ids });
+  return reply(c, { ok: true, rebound: result.rebound, skipped: result.skipped });
 });
 
 /**
