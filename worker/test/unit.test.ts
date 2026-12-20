@@ -1138,6 +1138,21 @@ test('mcp: /mcp describes preview edits without bypassing approval', () => {
   assert.match(PORTAL_INSTRUCTIONS, /every change, every review choice and every publish/);
 });
 
+test('mcp: client tool text describes use instead of ordering calls', () => {
+  const tools = toolsFor('portal', null) as { name: string; description?: string }[];
+  const text = (name: string) => tools.find((tool) => tool.name === name)?.description ?? '';
+  assert.doesNotMatch(text('portal_pending'), /call (it|this)|at the start of a conversation/i);
+  assert.doesNotMatch(text('portal_check_access'), /^After .* is done, check/i);
+  assert.doesNotMatch(text('start_change'), /\bthen\b|\bfirst\b/i);
+  assert.doesNotMatch(text('project_context'), /read this first/i);
+  assert.doesNotMatch(text('workspace_files'), /read what you need/i);
+  assert.doesNotMatch(text('site_publish'), /before calling it/i);
+  assert.doesNotMatch(PORTAL_INSTRUCTIONS, /At the start of a conversation, call portal_pending/);
+  for (const tool of tools) {
+    assert.doesNotMatch(tool.description ?? '', /always call|call (it|this) (first|at the start)|at the start of (a|every) conversation/i, tool.name);
+  }
+});
+
 test('cors: site preview branches on workers.dev are allowed, look-alikes are not', () => {
   assert.equal(isAllowedOrigin('https://malipetek.dev'), true);
   assert.equal(isAllowedOrigin('https://ptechsolutions.net'), true);
