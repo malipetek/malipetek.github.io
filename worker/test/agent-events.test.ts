@@ -454,6 +454,26 @@ test('the outcome route refuses an empty id list unless the caller says all', as
   assert.equal(((await all.json()) as any).closed.length, 1);
 });
 
+test('an outcome records who decided it: the session or an operator', async () => {
+  const { env, sql, sessionToken, request } = fixture();
+  await sessionToken(ADMIN, 'ali');
+  await enqueueAgentEvent(env, { key: 'ticket:61:a', kind: 'request.created', ticketId: 61, projectId: 'a', summary: 'x' });
+  await enqueueAgentEvent(env, { key: 'ticket:62:a', kind: 'request.created', ticketId: 62, projectId: 'a', summary: 'y' });
+  const claimed = await claimAgentEvents(env, { claimant: 'poller', limit: 10 });
+  const [agentEvent, operatorEvent] = claimed.items.map((item) => item.id);
+  await briefAgentEvents(env, [agentEvent], claimed.claimToken!, 'session-61');
+  await briefAgentEvent(env, operatorEvent, claimed.claimToken!, 'session-62');
+
+  // A shadow session's own line is the agent's judgement by default.
+  await request(ADMIN, 'POST', '/admin/agent-events/session/session-61/outcome', { outcome: 'done', ids: [agentEvent] });
+  const agentRow = sql.prepare('SELECT payload_json FROM agent_events WHERE id = ?').get(agentEvent) as any;
+  assert.equal(JSON.parse(String(agentRow.payload_json)).decidedBy, 'agent');
+
+  await request(ADMIN, 'POST', '/admin/agent-events/session/session-62/outcome', { outcome: 'dismissed', ids: [operatorEvent], decidedBy: 'operator' });
+  const operatorRow = sql.prepare('SELECT payload_json FROM agent_events WHERE id = ?').get(operatorEvent) as any;
+  assert.equal(JSON.parse(String(operatorRow.payload_json)).decidedBy, 'operator');
+});
+
 test('a rehearsal event is super-admin only, namespaced and never touches a ticket', async () => {
   const { env, sessionToken, request, sql } = fixture();
   await sessionToken(ADMIN, 'ali');

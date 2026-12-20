@@ -323,6 +323,13 @@ export interface AgentEventOutcomeInput {
    */
   all?: boolean;
   note?: string | null;
+  /**
+   * Who decided the outcome. A shadow session's own `EVENT OUTCOME:` line is
+   * `agent`; an operator accepting or dismissing through `/admin triage` is
+   * `operator`. Recorded on the event so the scorecard can tell a machine's
+   * judgement from a person's.
+   */
+  decidedBy?: 'agent' | 'operator';
 }
 
 /**
@@ -394,12 +401,16 @@ export async function closeBriefedAgentEvents(
   const events = await env.DB.prepare(`${EVENT_SELECT} WHERE e.id IN (${closedIds.map(() => '?').join(',')})`)
     .bind(...closedIds)
     .all<Row>();
-  if (note) {
+  const decidedBy = input.decidedBy === 'operator' ? 'operator' : 'agent';
+  if (note || decidedBy) {
     // The note is evidence for a later scorecard, not a ticket write: it stays
     // on the event row so the portal is untouched by a shadow conversation.
     await env.DB.batch(closedIds.map((id) => env.DB.prepare(
-      `UPDATE agent_events SET payload_json = json_set(COALESCE(payload_json, '{}'), '$.outcomeNote', ?) WHERE id = ?`,
-    ).bind(note, id))).catch(() => []);
+      `UPDATE agent_events
+          SET payload_json = json_set(COALESCE(payload_json, '{}'),
+                '$.outcomeNote', ?, '$.decidedBy', ?)
+        WHERE id = ?`,
+    ).bind(note, decidedBy, id))).catch(() => []);
   }
   return { closed: (events.results ?? []).map(toAgentEvent), skipped };
 }
