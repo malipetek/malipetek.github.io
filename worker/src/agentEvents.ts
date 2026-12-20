@@ -312,6 +312,68 @@ export async function briefAgentEvents(
   return { ok: true, items: (rows.results ?? []).map(toAgentEvent) };
 }
 
+export interface AgentEventOutcomeInput {
+  sessionId: string;
+  outcome: 'done' | 'dismissed';
+  /** Event ids the answer names; empty means every briefed event of that session. */
+  ids: number[];
+  note?: string | null;
+}
+
+/**
+ * Close the events a shadow session reported on.
+ *
+ * Only events this session was briefed with can close, and only once: the
+ * session id is the proof (the Host read the answer from that conversation's
+ * own log), so no claim token is needed. `ids` narrows the close to what the
+ * answer named; a session cannot close another session's events.
+ */
+export async function closeBriefedAgentEvents(
+  env: Env,
+  input: AgentEventOutcomeInput,
+): Promise<{ closed: AgentEvent[]; skipped: number[] }> {
+  const sid = String(input.sessionId ?? '').trim().slice(0, 160);
+  if (!sid || (input.outcome !== 'done' && input.outcome !== 'dismissed')) return { closed: [], skipped: [] };
+  const ids = [...new Set((Array.isArray(input.ids) ? input.ids : []).filter((id) => Number.isInteger(id) && id > 0))].slice(0, 50);
+  const t = now();
+  const note = typeof input.note === 'string' ? input.note.trim().slice(0, 500) : '';
+  const scoped = ids.length > 0;
+  const rows = await env.DB.prepare(
+    `UPDATE agent_events
+        SET status = ?, closed_at = ?, lease_expires_at = NULL, updated_at = ?
+      WHERE status = 'briefed' AND session_id = ? ${scoped ? 'AND id IN (' + ids.map(() => '?').join(',') + ')' : ''}
+      RETURNING id`,
+  )
+    .bind(input.outcome, t, t, sid, ...(scoped ? ids : []))
+    .all<{ id: number }>();
+  const closedIds = (rows.results ?? []).map((row) => Number(row.id));
+  const skipped = scoped ? ids.filter((id) => !closedIds.includes(id)) : [];
+  if (closedIds.length === 0) return { closed: [], skipped };
+  const events = await env.DB.prepare(`${EVENT_SELECT} WHERE e.id IN (${closedIds.map(() => '?').join(',')})`)
+    .bind(...closedIds)
+    .all<Row>();
+  if (note) {
+    // The note is evidence for a later scorecard, not a ticket write: it stays
+    // on the event row so the portal is untouched by a shadow conversation.
+    await env.DB.batch(closedIds.map((id) => env.DB.prepare(
+      `UPDATE agent_events SET payload_json = json_set(COALESCE(payload_json, '{}'), '$.outcomeNote', ?) WHERE id = ?`,
+    ).bind(note, id))).catch(() => []);
+  }
+  return { closed: (events.results ?? []).map(toAgentEvent), skipped };
+}
+
+/** The briefed events of one session, for the Host to read an answer against. */
+export async function briefedAgentEvents(env: Env, sessionId: string): Promise<AgentEvent[]> {
+  const sid = String(sessionId ?? '').trim().slice(0, 160);
+  if (!sid) return [];
+  const rows = await env.DB.prepare(
+    `${EVENT_SELECT} WHERE e.status = 'briefed' AND e.session_id = ? ORDER BY e.id ASC LIMIT 50`,
+  )
+    .bind(sid)
+    .all<Row>();
+  return (rows.results ?? []).map(toAgentEvent);
+}
+
 /** Give a claimed event back to the queue (for example after a transient wake failure). */
 export async function releaseAgentEvent(env: Env, id: number, claimToken: string): Promise<boolean> {
   if (!Number.isInteger(id) || id <= 0) return false;
