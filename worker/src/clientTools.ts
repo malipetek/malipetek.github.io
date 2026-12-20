@@ -88,14 +88,14 @@ export const CLIENT_TOOLS: ClientTool[] = [
     name: 'portal_pending',
     title: 'Waiting on me',
     description:
-      'What is waiting on this person across their projects: access PTech asked for that only they can give (for example inviting PTech in Google Play Console). Each item has an instruction to follow in their signed-in browser. Call it at the start of a conversation.',
+      'What is waiting on this person across their projects: access PTech asked for that only they can give (for example inviting PTech in Google Play Console). Each item includes an instruction for their signed-in browser. Useful when the person asks what is blocking setup or what they need to do next.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     readOnly: true,
   },
   {
     name: 'portal_check_access',
     title: 'Check access',
-    description: 'After a pending access item is done, check that PTech can now get in. Pass the project_id and integration from portal_pending.',
+    description: 'Checks whether PTech can now get into a project after the client completes an access item that was pending. Takes the project_id and integration from portal_pending.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -111,7 +111,7 @@ export const CLIENT_TOOLS: ClientTool[] = [
     name: 'portal_board',
     title: 'PTech portal',
     description:
-      'Draw this account as an interactive card in the conversation, in three tabs: projects (setup progress and the next step), sites (live or preview, with links) and requests (status, cost so far). Any request opens as a chat with your developer inside the card, where the person can read the thread and reply. Pass request_id to open that request’s conversation straight away, e.g. when they ask to see or answer request 12. Use it when the person wants to see their work rather than read a list. Mention only what matters afterwards — the card shows the details.',
+      'Draw this account as an interactive card in the conversation, in three tabs: projects (setup progress and the next step), sites (live or preview, with links) and requests (status, cost so far). Any request opens as a chat with your developer inside the card, where the person can read the thread and reply. Pass request_id to open that request’s conversation straight away, e.g. when they ask to see or answer request 12. Use it when the person wants to see their work rather than read a list.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -306,7 +306,7 @@ export const CLIENT_TOOLS: ClientTool[] = [
     name: 'portal_withdraw',
     title: 'Withdraw a request',
     description:
-      'Take back a request that has not been approved yet; it is closed and costs nothing. Once it is approved, ask with portal_reply instead.',
+      'Take back a request that has not been approved yet; it is closed and costs nothing. Approved requests cannot be withdrawn.',
     inputSchema: { type: 'object', properties: { request_id: REQUEST_ID }, required: ['request_id'], additionalProperties: false },
     readOnly: false,
   },
@@ -346,7 +346,7 @@ export const CLIENT_TOOLS: ClientTool[] = [
     name: 'start_change',
     title: 'Start a change',
     description:
-      'Open a change request for one of the client’s hosted sites and get a preview workspace for it. It records who is making the change. It does not publish to production or start a paid review. Read the site with project_context and workspace_files, send the changed files with submit_change, then rebuild the preview with preview_build. Publishing is a separate action: site_publish only after the client confirms that exact site and action. A developer review is optional and paid (finish_change).',
+      'Open a change request for one of the client’s hosted sites and return a preview workspace for it. It records who is making the change. It does not publish to production or start a paid review. Use it when the client asks to change a hosted site. The workspace contains the site’s files and holds the submitted changes for a preview build. Publishing is a separate action: site_publish only after the client confirms that exact site and action. A developer review is optional and paid (finish_change).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -363,7 +363,7 @@ export const CLIENT_TOOLS: ClientTool[] = [
     name: 'finish_change',
     title: 'Finish a change',
     description:
-      `Close a change you made with start_change, after its preview is built, once the client is happy with it. Two ways to go live, their choice. review true sends it to a developer for review first: they read it before it goes live and email the client when they are done. ${reviewEstimate()} review false keeps it as it is, closed, with nothing to bill; they can publish it themselves later with site_publish. Confirm before you call it.`,
+      `Close a change made with start_change once its preview is built and the client is happy with it. Two ways to go live, chosen by the client: review true sends it to a developer for review first — they read it before it goes live and email the client when they are done. ${reviewEstimate()} review false closes it with nothing to bill; the client can publish it themselves later with site_publish. Requires the client’s confirmation before it is called.`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -379,14 +379,14 @@ export const CLIENT_TOOLS: ClientTool[] = [
     name: 'project_context',
     title: 'Request context',
     description:
-      'Everything about one request you are working on (from start_change, or one a developer approved): the project brief, the whole conversation, the site’s state and how it builds. Read this first, and start from the preview the project already has.',
+      'Everything about one request you are working on (from start_change, or one a developer approved): the project brief, the whole conversation, the site’s state and how it builds.',
     inputSchema: { type: 'object', properties: { request_id: REQUEST_ID }, required: ['request_id'], additionalProperties: false },
     readOnly: true,
   },
   {
     name: 'workspace_files',
     title: 'List source files',
-    description: 'Every source file in the site’s current preview, as a path list. Read what you need with workspace_read. When `complete` is false the list is missing files: follow `note` instead of guessing paths.',
+    description: 'Every source file in the site’s current preview, as a path list. Paths from this list are accepted by workspace_read. When `complete` is false the list is missing files; the result’s `note` says so.',
     inputSchema: { type: 'object', properties: { request_id: REQUEST_ID }, required: ['request_id'], additionalProperties: false },
     readOnly: true,
   },
@@ -432,7 +432,7 @@ export const CLIENT_TOOLS: ClientTool[] = [
     name: 'preview_build',
     title: 'Build the preview',
     description:
-      'Apply the change you sent with submit_change and rebuild the preview site. A machine picks it up, usually within a minute or two; portal_request then shows the preview link in the thread.',
+      'Rebuild the preview site from the files submitted with submit_change. A machine picks it up, usually within a minute or two; the preview link then appears in the request thread.',
     inputSchema: { type: 'object', properties: { request_id: REQUEST_ID }, required: ['request_id'], additionalProperties: false },
     readOnly: false,
   },
@@ -454,14 +454,14 @@ export const CLIENT_TOOLS: ClientTool[] = [
     name: 'site_publish',
     title: 'Publish the site',
     description:
-      'Take the preview live, when the client is happy with it. The client may publish their own site, and the responsibility is theirs: every publish is recorded with who did it and through which app, a developer is emailed, and any change you made that they kept without review goes live unreviewed. Say that plainly and confirm with the client before calling it. The result lists those unreviewed changes. The other way to go live is a developer’s review first (finish_change with review true).',
+      'Take the preview live when the client is happy with it. The client may publish their own site, and the responsibility is theirs: every publish is recorded with who did it and through which app, a developer is emailed, and any change you made that they kept without review goes live unreviewed. The result lists those unreviewed changes. The client’s confirmation for that exact site and action is required. The other way to go live is a developer’s review first (finish_change with review true).',
     inputSchema: { type: 'object', properties: { project_id: { type: 'string' } }, required: ['project_id'], additionalProperties: false },
     readOnly: false,
   },
   {
     name: 'site_rollback',
     title: 'Roll the site back',
-    description: 'Point production at an older deploy from site_deploys: the way back when a publish went wrong. Recorded and emailed to a developer like a publish. Confirm with the client first.',
+    description: 'Point production at an older deploy from site_deploys: the way back when a publish went wrong. Recorded and emailed to a developer like a publish. Requires the client’s confirmation.',
     inputSchema: {
       type: 'object',
       properties: { project_id: { type: 'string' }, deploy_id: { type: 'string', description: 'A deploy id from site_deploys.' } },
