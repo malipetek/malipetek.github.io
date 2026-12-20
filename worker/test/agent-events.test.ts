@@ -1,0 +1,291 @@
+/*
+ * The portal's attention outbox: idempotent writes, leased claims, pause,
+ * claim-token acknowledgement and the admin routes that expose them.
+ *
+ * Runs all migrations in memory; no network.
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync, readdirSync } from 'node:fs';
+import { portal } from '../src/portal.ts';
+import { sha256 } from '../src/shared.ts';
+import {
+  agentEventCounts,
+  briefAgentEvent,
+  claimAgentEvents,
+  closeAgentEvent,
+  enqueueAgentEvent,
+  enqueueAgentEventSafely,
+  listAgentEvents,
+  releaseAgentEvent,
+} from '../src/agentEvents.ts';
+
+const ADMIN = 'agent-events-admin-token';
+const CLIENT = 'agent-events-client-token';
+
+function fixture() {
+  const sql = new DatabaseSync(':memory:');
+  for (const file of readdirSync(new URL('../migrations/', import.meta.url)).filter((f) => f.endsWith('.sql')).sort()) {
+    sql.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  }
+  const DB = {
+    prepare(query: string) {
+      let values: any[] = [];
+      const stmt = {
+        bind(...args: any[]) {
+          values = args;
+          return stmt;
+        },
+        async first() {
+          return sql.prepare(query).get(...values) ?? null;
+        },
+        async all() {
+          return { results: sql.prepare(query).all(...values) };
+        },
+        async run() {
+          const r = sql.prepare(query).run(...values);
+          return { meta: { changes: Number(r.changes) } };
+        },
+      };
+      return stmt;
+    },
+    async batch(statements: any[]) {
+      return Promise.all(statements.map((s) => s.run()));
+    },
+  };
+  const env = {
+    DB,
+    RATE_LIMIT: { async get() { return null; }, async put() {} },
+    SESSION_SECRET: 'test-agent-events-session-secret',
+    PORTAL_URL: 'https://ptechsolutions.net',
+    PORTAL_FROM_EMAIL: 'portal@ptechsolutions.net',
+    MAILER: { async send() { return true; } },
+  } as any;
+
+  sql.exec(`
+    INSERT INTO users(id,email,role,created_at,verified_at) VALUES
+      ('client','client@example.com','client',1,1),
+      ('ali','ali@example.com','admin',1,1);
+    INSERT INTO projects(id,slug,name,kind,brief,created_by,created_at) VALUES
+      ('a','shop','The Shop','existing','{"what":"A shop"}','client',1);
+    UPDATE projects SET owner_user_id='client' WHERE id='a';
+    INSERT INTO user_projects(user_id,project_id) VALUES ('client','a');
+  `);
+
+  const expires = Math.floor(Date.now() / 1000) + 3600;
+  const session = sql.prepare('INSERT INTO sessions(token_hash,user_id,expires_at,created_at) VALUES (?,?,?,?)');
+  const sessionToken = async (token: string, userId: string) => session.run(await sha256(token), userId, expires, 1);
+
+  const pending: Promise<unknown>[] = [];
+  const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p); }, passThroughOnException() {} } as any;
+  const request = async (token: string, method: string, path: string, body?: unknown) => {
+    const res = await portal.request(
+      path,
+      {
+        method,
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      },
+      env,
+      ctx,
+    );
+    await Promise.allSettled(pending.splice(0));
+    return res;
+  };
+
+  return { sql, env, sessionToken, request };
+}
+
+test('the safe enqueue helper never throws out of a committed portal write', async () => {
+  const errors: unknown[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args); };
+  try {
+    const broken = { DB: { prepare() { throw new Error('no such table'); } } } as any;
+    const ok = await enqueueAgentEventSafely(broken, { key: 'k', kind: 'request.created', summary: 'x' });
+    assert.equal(ok, false);
+    assert.equal(errors.length, 1);
+  } finally {
+    console.error = original;
+  }
+});
+
+test('an event key is idempotent; a claim is leased and a stale lease can be claimed again', async () => {
+  const { sql, env, sessionToken, request } = fixture();
+  await sessionToken(ADMIN, 'ali');
+  await sessionToken(CLIENT, 'client');
+
+  const first = await enqueueAgentEvent(env, {
+    key: 'ticket:1:created',
+    kind: 'request.created',
+    ticketId: 1,
+    projectId: 'a',
+    actorKind: 'client',
+    actorId: 'client',
+    summary: 'New request #1: Fix the layout',
+    payload: { via: 'portal' },
+  });
+  assert.equal(first.duplicate, false);
+  const again = await enqueueAgentEvent(env, {
+    key: 'ticket:1:created',
+    kind: 'request.created',
+    ticketId: 1,
+    projectId: 'a',
+    summary: 'A duplicate must not add a second row',
+  });
+  assert.equal(again.duplicate, true);
+  assert.equal((sql.prepare('SELECT count(*) AS n FROM agent_events').get() as any).n, 1);
+
+  const one = await claimAgentEvents(env, { claimant: 'poller-a', limit: 10, leaseSeconds: 60 });
+  assert.equal(one.items.length, 1);
+  assert.ok(one.claimToken);
+  assert.equal(one.items[0].attempts, 1);
+  assert.equal(one.items[0].payload.via, 'portal');
+
+  const two = await claimAgentEvents(env, { claimant: 'poller-b', limit: 10, leaseSeconds: 60 });
+  assert.equal(two.items.length, 0);
+  assert.equal(two.claimToken, null);
+
+  // A different claim token cannot close the claim.
+  assert.equal(await closeAgentEvent(env, one.items[0].id, 'not-the-token'), null);
+
+  // The lease expires; another poller may take it, and the old token is dead.
+  sql.prepare('UPDATE agent_events SET lease_expires_at = 0 WHERE id = ?').run(one.items[0].id);
+  const three = await claimAgentEvents(env, { claimant: 'poller-b', limit: 10, leaseSeconds: 60 });
+  assert.equal(three.items.length, 1);
+  assert.equal(three.items[0].attempts, 2);
+  assert.equal(await closeAgentEvent(env, one.items[0].id, one.claimToken!), null);
+
+  const closed = await closeAgentEvent(env, three.items[0].id, three.claimToken!);
+  assert.equal(closed?.status, 'done');
+  assert.equal((await agentEventCounts(env)).done, 1);
+
+  // The admin route is super-admin only, and the list can be filtered.
+  const denied = await request(CLIENT, 'POST', '/admin/agent-events/claim', { claimant: 'client-poller' });
+  assert.equal(denied.status, 403);
+  const listed = await request(ADMIN, 'GET', '/admin/agent-events?status=done');
+  assert.equal(listed.status, 200);
+  const listBody = (await listed.json()) as any;
+  assert.equal(listBody.items.length, 1);
+  assert.equal(listBody.counts.done, 1);
+});
+
+test('two concurrent claims cannot both receive the same event', async () => {
+  const { env } = fixture();
+  await enqueueAgentEvent(env, { key: 'ticket:5:created', kind: 'request.created', ticketId: 5, projectId: 'a', summary: 'New request #5' });
+  const [a, b] = await Promise.all([
+    claimAgentEvents(env, { claimant: 'poller-a' }),
+    claimAgentEvents(env, { claimant: 'poller-b' }),
+  ]);
+  assert.equal(a.items.length + b.items.length, 1);
+  assert.equal((await agentEventCounts(env)).claimed, 1);
+});
+
+test('claiming honours the pause setting and release returns a claim to the queue', async () => {
+  const { sql, env } = fixture();
+  await enqueueAgentEvent(env, { key: 'ticket:2:created', kind: 'request.created', ticketId: 2, projectId: 'a', summary: 'New request #2' });
+
+  sql.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('agentEventsPaused', 'true', 1)").run();
+  const paused = await claimAgentEvents(env, { claimant: 'poller-a' });
+  assert.equal(paused.paused, true);
+  assert.equal(paused.items.length, 0);
+  assert.equal((await agentEventCounts(env)).paused, true);
+
+  sql.prepare("UPDATE settings SET value = 'false' WHERE key = 'agentEventsPaused'").run();
+  const claimed = await claimAgentEvents(env, { claimant: 'poller-a' });
+  assert.equal(claimed.items.length, 1);
+  assert.equal(await releaseAgentEvent(env, claimed.items[0].id, 'bad-token'), false);
+  assert.equal(await releaseAgentEvent(env, claimed.items[0].id, claimed.claimToken!), true);
+
+  const after = await claimAgentEvents(env, { claimant: 'poller-b' });
+  assert.equal(after.items.length, 1);
+  assert.equal(after.items[0].attempts, 2);
+
+  const closed = await closeAgentEvent(env, after.items[0].id, after.claimToken!, 'dismissed');
+  assert.equal(closed?.status, 'dismissed');
+  const all = await listAgentEvents(env, { limit: 10 });
+  assert.equal(all.length, 1);
+  assert.equal(all[0].status, 'dismissed');
+});
+
+test('briefing records the session and stops the event from being claimed again before evidence', async () => {
+  const { env } = fixture();
+  await enqueueAgentEvent(env, { key: 'ticket:7:created', kind: 'request.created', ticketId: 7, projectId: 'a', summary: 'New request #7' });
+  const claimed = await claimAgentEvents(env, { claimant: 'poller-a' });
+  assert.equal(claimed.items.length, 1);
+  const briefed = await briefAgentEvent(env, claimed.items[0].id, claimed.claimToken!, 'session-7');
+  assert.equal(briefed?.status, 'briefed');
+  assert.equal(briefed?.session_id, 'session-7');
+  assert.ok(briefed?.briefed_at);
+  const again = await claimAgentEvents(env, { claimant: 'poller-b' });
+  assert.equal(again.items.length, 0);
+  const counts = await agentEventCounts(env);
+  assert.equal(counts.briefed, 1);
+  assert.equal(counts.done, 0);
+  assert.equal(await closeAgentEvent(env, briefed!.id, claimed.claimToken!, 'done'), null);
+});
+
+test('a new portal request and its client reply enqueue attention events', async () => {
+  const { sql, request, sessionToken } = fixture();
+  await sessionToken(CLIENT, 'client');
+
+  const created = await request(CLIENT, 'POST', '/portal/tickets', {
+    title: 'Fix the mobile menu',
+    body: 'The menu overlaps the heading on a phone.',
+    projectId: 'a',
+  });
+  assert.equal(created.status, 201);
+  const ticketId = Number(((await created.json()) as any).id);
+  const createdEvent = sql.prepare(`SELECT kind, actor_kind, actor_id, ticket_id, project_id, summary FROM agent_events WHERE ticket_id = ?`).get(ticketId) as any;
+  assert.equal(createdEvent?.kind, 'request.created');
+  assert.equal(createdEvent?.actor_kind, 'client');
+  assert.equal(createdEvent?.actor_id, 'client');
+  assert.equal(createdEvent?.project_id, 'a');
+  assert.match(String(createdEvent?.summary), /^New request #\d+: Fix the mobile menu/);
+
+  const replied = await request(CLIENT, 'POST', `/portal/tickets/${ticketId}/messages`, { body: 'Any update?' });
+  assert.equal(replied.status, 201);
+  const replyEvent = sql.prepare(`SELECT kind, actor_kind, actor_id FROM agent_events WHERE ticket_id = ? AND kind = 'request.client_reply'`).get(ticketId) as any;
+  assert.equal(replyEvent?.kind, 'request.client_reply');
+  assert.equal(replyEvent?.actor_kind, 'client');
+  assert.equal(replyEvent?.actor_id, 'client');
+});
+
+test('an admin approval writes a request.approved event through the portal route', async () => {
+  const { sql, request, sessionToken } = fixture();
+  await sessionToken(ADMIN, 'ali');
+  sql.exec(`
+    INSERT INTO tickets(id,user_id,project_id,title,status,kind,attention,created_at,updated_at)
+      VALUES (1,'client','a','Fix the layout','new','client','auto',1,1);
+    INSERT INTO ticket_messages(ticket_id,author,body,created_at) VALUES (1,'client','The menu overlaps the heading.',1);
+  `);
+
+  const res = await request(ADMIN, 'PATCH', '/admin/tickets/1', { status: 'approved' });
+  assert.equal(res.status, 200);
+  const event = sql.prepare(`SELECT kind, actor_kind, ticket_id, project_id, summary FROM agent_events WHERE ticket_id = 1`).get() as any;
+  assert.equal(event?.kind, 'request.approved');
+  assert.equal(event?.actor_kind, 'owner');
+  assert.equal(event?.project_id, 'a');
+  assert.match(String(event?.summary), /^Request #1 approved: Fix the layout/);
+});
+
+test('finishRun emits preview_ready or run_failed for the ticket', async () => {
+  const { sql, env } = fixture();
+  sql.exec(`
+    INSERT INTO tickets(id,user_id,project_id,title,status,kind,attention,created_at,updated_at)
+      VALUES (1,'client','a','Finish the menu','in_progress','client','checked',1,1);
+    INSERT INTO ticket_runs(ticket_id,executor,status,started_at) VALUES (1,'test','running',1);
+  `);
+  const report = {
+    ok: true, summary: 'changed the menu', branch: 'menu', commit: 'abc', sharedTo: null, sharedRef: '',
+    diffStat: '1 file changed', diff: 'diff', costUsd: 0.01, executor: 'test', model: 'deepseek-v4.1-flash',
+    sessionId: '', sessionDir: '', sessionLog: false, verify: null,
+  } as any;
+  const result = await (await import('../src/runs.ts')).finishRun(env, 1, report);
+  assert.equal(result.ok, true);
+  const event = sql.prepare(`SELECT kind, actor_kind, summary FROM agent_events WHERE ticket_id = 1 AND kind = 'request.preview_ready'`).get() as any;
+  assert.equal(event?.kind, 'request.preview_ready');
+  assert.equal(event?.actor_kind, 'automation');
+  assert.match(String(event?.summary), /ready for review/);
+});

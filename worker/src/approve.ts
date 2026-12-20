@@ -14,6 +14,7 @@
  */
 import { now, type Env } from './shared.ts';
 import { getSettings } from './queue.ts';
+import { enqueueAgentEventSafely } from './agentEvents.ts';
 
 export interface AutoApproveTicket {
   status: string;
@@ -76,5 +77,18 @@ export async function maybeAutoApprove(env: Env, ticketId: number): Promise<bool
       t,
     )
     .run();
+
+  const summary = await env.DB.prepare('SELECT title, project_id FROM tickets WHERE id = ?')
+    .bind(ticketId)
+    .first<{ title: string; project_id: string | null }>();
+  await enqueueAgentEventSafely(env, {
+    key: `ticket:${ticketId}:approved:${t}`,
+    kind: 'request.approved',
+    ticketId,
+    projectId: summary?.project_id ?? null,
+    actorKind: 'automation',
+    summary: `Request #${ticketId} auto-approved: ${String(summary?.title ?? '').replace(/\s+/g, ' ').slice(0, 200)}`,
+    payload: { auto: true },
+  });
   return true;
 }

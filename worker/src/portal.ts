@@ -67,6 +67,7 @@ import { healthMail, healthView, markHealthAlerted, runHealthChecks, type Health
 import { applyFix, AUTO_FIX_EVERY_SECONDS, NODE_COMMAND_TEXT, NODE_COMMANDS, queueNodeCommand, type FixDeps, type NodeCommand } from './maintenance.ts';
 import { latestReview, reviewLine, reviewRun } from './review.ts';
 import { maybeAutoApprove } from './approve.ts';
+import { agentEventCounts, briefAgentEvent, claimAgentEvents, closeAgentEvent, enqueueAgentEventSafely, listAgentEvents, releaseAgentEvent } from './agentEvents.ts';
 import { completeFirstPreview, limitCentsFor } from './firstPreview.ts';
 import { apiBase, cloudflareAccess } from './cfaccess.ts';
 import { changeEmailHtml, changeShotsForEmail, latestShotsByProject, screenshotResponse, screenshotsFor, verifyShotToken } from './screenshots.ts';
@@ -3211,7 +3212,16 @@ portal.post('/portal/tickets', async (c) => {
   // Autopilot + a budget under the cap: start without waiting for Ali. A
   // proposal spends nothing until an owner or approver promotes it.
   const autoApproved = intake || reporter ? false : await maybeAutoApprove(env, ticket.id);
-
+  await enqueueAgentEventSafely(env, {
+    key: `ticket:${ticket.id}:created`,
+    kind: 'request.created',
+    ticketId: ticket.id,
+    projectId: projectId,
+    actorKind: c.get('viaAgent') ? 'client_assistant' : 'client',
+    actorId: user.id,
+    summary: `New request #${ticket.id}: ${String(title).replace(/\s+/g, ' ').slice(0, 200)}`,
+    payload: { intake, proposed: reporter, via: c.get('viaAgent') ? 'client_assistant' : 'portal' },
+  });
   const ref = { id: ticket.id, title, client_email: user.email, client_locale: user.locale };
   c.executionCtx.waitUntil(
     Promise.all([
@@ -3496,6 +3506,16 @@ portal.post('/portal/tickets/:id/messages', async (c) => {
   const t = now();
   const stored = await postMessage(env, ticket.id, 'client', msg.text, false, files.uploads, t);
   await env.DB.prepare(WAITING_SQL).bind(t, t, ticket.id).run();
+  await enqueueAgentEventSafely(env, {
+    key: `ticket:${ticket.id}:client_reply:${stored.messageId ?? t}`,
+    kind: 'request.client_reply',
+    ticketId: ticket.id,
+    projectId: ticket.project_id,
+    actorKind: c.get('viaAgent') ? 'client_assistant' : 'client',
+    actorId: c.get('user').id,
+    summary: `Client replied on request #${ticket.id}: ${String(ticket.title ?? '').replace(/\s+/g, ' ').slice(0, 200)}`,
+    payload: { messageId: stored.messageId ?? null },
+  });
   c.executionCtx.waitUntil(
     Promise.all([
       relayClientMessage(env, ticket, stored.messageId, msg.text, stored, false),
@@ -3921,6 +3941,75 @@ portal.patch('/admin/superagent/inbox/:id', async (c) => {
   return reply(c, { item: updated });
 });
 
+/* ————— Portal → Superagent attention outbox ————— */
+
+portal.get('/admin/agent-events', async (c) => {
+  if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
+  const items = await listAgentEvents(c.env, {
+    status: c.req.query('status') ?? null,
+    limit: Number(c.req.query('limit') ?? 50),
+  });
+  return reply(c, { items, counts: await agentEventCounts(c.env) });
+});
+
+portal.get('/admin/agent-events/summary', async (c) => {
+  if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
+  return reply(c, await agentEventCounts(c.env));
+});
+
+/**
+ * PTech Admin's poller claims a batch. The response's claimToken is the only
+ * proof for acknowledging that batch; the lease lets a crashed poller's work be
+ * picked up again after it expires.
+ */
+portal.post('/admin/agent-events/claim', async (c) => {
+  if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
+  const body = await readJson<{ claimant?: unknown; limit?: unknown; leaseSeconds?: unknown }>(c);
+  const claimant = typeof body?.claimant === 'string' ? body.claimant.trim() : '';
+  if (!claimant) return reply(c, { error: 'bad_claimant' }, 400);
+  const result = await claimAgentEvents(c.env, {
+    claimant,
+    limit: Number(body?.limit ?? 10),
+    leaseSeconds: Number(body?.leaseSeconds ?? 120),
+  });
+  return reply(c, result);
+});
+
+portal.post('/admin/agent-events/:id/brief', async (c) => {
+  if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
+  const id = Number(c.req.param('id'));
+  const body = await readJson<{ claimToken?: unknown; sessionId?: unknown }>(c);
+  const token = typeof body?.claimToken === 'string' ? body.claimToken : '';
+  const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : '';
+  if (!token || !sessionId) return reply(c, { error: 'bad_brief' }, 400);
+  const item = await briefAgentEvent(c.env, id, token, sessionId);
+  if (!item) return reply(c, { error: 'not_claimed' }, 409);
+  return reply(c, { ok: true, item });
+});
+
+portal.post('/admin/agent-events/:id/close', async (c) => {
+  if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
+  const id = Number(c.req.param('id'));
+  const body = await readJson<{ claimToken?: unknown; outcome?: unknown }>(c);
+  const token = typeof body?.claimToken === 'string' ? body.claimToken : '';
+  if (!token) return reply(c, { error: 'bad_claim_token' }, 400);
+  const outcome = body?.outcome === 'dismissed' ? 'dismissed' : 'done';
+  const item = await closeAgentEvent(c.env, id, token, outcome);
+  if (!item) return reply(c, { error: 'not_claimed' }, 409);
+  return reply(c, { ok: true, item });
+});
+
+portal.post('/admin/agent-events/:id/release', async (c) => {
+  if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
+  const id = Number(c.req.param('id'));
+  const body = await readJson<{ claimToken?: unknown }>(c);
+  const token = typeof body?.claimToken === 'string' ? body.claimToken : '';
+  if (!token) return reply(c, { error: 'bad_claim_token' }, 400);
+  const ok = await releaseAgentEvent(c.env, id, token);
+  if (!ok) return reply(c, { error: 'not_claimed' }, 409);
+  return reply(c, { ok: true });
+});
+
 portal.get('/admin/tickets', async (c) => {
   const status = c.req.query('status');
   const filter = status && (STATUSES as readonly string[]).includes(status) ? status : null;
@@ -4242,6 +4331,19 @@ portal.patch('/admin/tickets/:id', async (c) => {
     );
   }
   if (statements.length) await env.DB.batch(statements);
+
+  if (transitioned && status === 'approved') {
+    await enqueueAgentEventSafely(env, {
+      key: `ticket:${ticket.id}:approved:${t}`,
+      kind: 'request.approved',
+      ticketId: ticket.id,
+      projectId: effectiveProject,
+      actorKind: 'owner',
+      actorId: c.get('user').id,
+      summary: `Request #${ticket.id} approved: ${String(ticket.title_en || ticket.title || '').replace(/\s+/g, ' ').slice(0, 200)}`,
+      payload: { status: 'approved' },
+    });
+  }
 
   // A system task's "client" is Ali himself; he does not need mail about it.
   if (transitioned && status && ticket.kind === 'client') c.executionCtx.waitUntil(notifyClientOfStatus(env, ticket, status, bill));

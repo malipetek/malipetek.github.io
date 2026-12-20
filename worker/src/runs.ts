@@ -16,6 +16,7 @@ import { withFiles, type FileMeta } from './files.ts';
 import { ensureProjectTenant } from './grants.ts';
 import { appendJournal } from './changePolicy.ts';
 import { recordMeterEvent } from './meter.ts';
+import { enqueueAgentEventSafely } from './agentEvents.ts';
 
 /** Bounds on what a run may report. A bad report must not be able to bill nonsense. */
 export const MAX_SUMMARY = 8000;
@@ -540,6 +541,17 @@ export async function finishRun(
         costMicroUsd,
       });
     }
+    await enqueueAgentEventSafely(env, {
+      key: `ticket:${ticketId}:run:${runId}:${report.ok ? 'ready' : 'failed'}`,
+      kind: report.ok ? 'request.preview_ready' : 'request.run_failed',
+      ticketId,
+      projectId,
+      actorKind: 'automation',
+      summary: report.ok
+        ? `Run #${runId} finished for request #${ticketId} — ready for review: ${String(ticket.title).replace(/\s+/g, ' ').slice(0, 160)}`
+        : `Run #${runId} failed for request #${ticketId}: ${String(ticket.title).replace(/\s+/g, ' ').slice(0, 160)}`,
+      payload: { runId, ok: report.ok, executor: report.executor, model: report.model },
+    });
   } catch {
     /* non-fatal bookkeeping */
   }
