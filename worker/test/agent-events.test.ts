@@ -358,10 +358,14 @@ test('a session closes only the events it was briefed with, once, and records th
   assert.deepEqual(narrow.closed.map((event) => event.id), [ids[0]]);
   assert.deepEqual(narrow.skipped, [ids[2]]);
 
+  // An empty id list closes nothing; the whole session's events need `all`.
+  const nothing = await closeBriefedAgentEvents(env, { sessionId: 'session-21', outcome: 'done', ids: [] });
+  assert.deepEqual(nothing.closed, []);
   const rest = await closeBriefedAgentEvents(env, {
     sessionId: 'session-21',
     outcome: 'dismissed',
     ids: [],
+    all: true,
     note: 'Already handled by the client themselves.',
   });
   assert.deepEqual(rest.closed.map((event) => event.id), [ids[1]]);
@@ -436,6 +440,18 @@ test('only an orphaned briefed event can be dismissed by an operator, once', asy
   assert.equal(row.status, 'dismissed');
   assert.ok(String(row.payload_json).includes('dismissedBy'));
   assert.equal((await request(ADMIN, 'POST', `/admin/agent-events/${orphan}/dismiss`)).status, 409, 'a closed event cannot be dismissed twice');
+});
+
+test('the outcome route refuses an empty id list unless the caller says all', async () => {
+  const { env, sessionToken, request } = fixture();
+  await sessionToken(ADMIN, 'ali');
+  await enqueueAgentEvent(env, { key: 'ticket:51:a', kind: 'request.created', ticketId: 51, projectId: 'a', summary: 'x' });
+  const claimed = await claimAgentEvents(env, { claimant: 'poller' });
+  await briefAgentEvents(env, claimed.items.map((item) => item.id), claimed.claimToken!, 'session-51');
+  assert.equal((await request(ADMIN, 'POST', '/admin/agent-events/session/session-51/outcome', { outcome: 'done', ids: [] })).status, 400);
+  const all = await request(ADMIN, 'POST', '/admin/agent-events/session/session-51/outcome', { outcome: 'dismissed', ids: [], all: true });
+  assert.equal(all.status, 200);
+  assert.equal(((await all.json()) as any).closed.length, 1);
 });
 
 test('a rehearsal event is super-admin only, namespaced and never touches a ticket', async () => {

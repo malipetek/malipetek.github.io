@@ -315,8 +315,13 @@ export async function briefAgentEvents(
 export interface AgentEventOutcomeInput {
   sessionId: string;
   outcome: 'done' | 'dismissed';
-  /** Event ids the answer names; empty means every briefed event of that session. */
+  /** Event ids the answer names. Empty closes nothing unless `all` is set. */
   ids: number[];
+  /**
+   * Close every briefed event of the session. Explicit, because an empty id
+   * list from a caller that meant "nothing" must not become "everything".
+   */
+  all?: boolean;
   note?: string | null;
 }
 
@@ -371,9 +376,10 @@ export async function closeBriefedAgentEvents(
   const sid = String(input.sessionId ?? '').trim().slice(0, 160);
   if (!sid || (input.outcome !== 'done' && input.outcome !== 'dismissed')) return { closed: [], skipped: [] };
   const ids = [...new Set((Array.isArray(input.ids) ? input.ids : []).filter((id) => Number.isInteger(id) && id > 0))].slice(0, 50);
+  const scoped = ids.length > 0 || input.all !== true;
+  if (scoped && ids.length === 0) return { closed: [], skipped: [] };
   const t = now();
   const note = typeof input.note === 'string' ? input.note.trim().slice(0, 500) : '';
-  const scoped = ids.length > 0;
   const rows = await env.DB.prepare(
     `UPDATE agent_events
         SET status = ?, closed_at = ?, lease_expires_at = NULL, updated_at = ?
