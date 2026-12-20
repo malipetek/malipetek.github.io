@@ -321,6 +321,42 @@ export interface AgentEventOutcomeInput {
 }
 
 /**
+ * Re-point a briefed group at the conversation that really ran it.
+ *
+ * The Host starts a session through a draft reference, so the id it records at
+ * brief time is not the conversation id the Harness mints. The Host later finds
+ * the session by its unique title and rebinds the group. Only events still
+ * waiting to be rebound are touched (`briefed`, bound to `fromSessionId`), so a
+ * rebind can never steal another session's events or revive a closed one.
+ */
+export async function rebindAgentEventSession(
+  env: Env,
+  input: { fromSessionId: string; toSessionId: string; ids?: number[] },
+): Promise<{ rebound: AgentEvent[]; skipped: number[] }> {
+  const from = String(input.fromSessionId ?? '').trim().slice(0, 160);
+  const to = String(input.toSessionId ?? '').trim().slice(0, 160);
+  if (!from || !to || from === to) return { rebound: [], skipped: [] };
+  const ids = [...new Set((Array.isArray(input.ids) ? input.ids : []).filter((id) => Number.isInteger(id) && id > 0))].slice(0, 50);
+  const t = now();
+  const scoped = ids.length > 0;
+  const rows = await env.DB.prepare(
+    `UPDATE agent_events
+        SET session_id = ?, updated_at = ?
+      WHERE status = 'briefed' AND session_id = ? ${scoped ? 'AND id IN (' + ids.map(() => '?').join(',') + ')' : ''}
+      RETURNING id`,
+  )
+    .bind(to, t, from, ...(scoped ? ids : []))
+    .all<{ id: number }>();
+  const reboundIds = (rows.results ?? []).map((row) => Number(row.id));
+  const skipped = scoped ? ids.filter((id) => !reboundIds.includes(id)) : [];
+  if (reboundIds.length === 0) return { rebound: [], skipped };
+  const events = await env.DB.prepare(`${EVENT_SELECT} WHERE e.id IN (${reboundIds.map(() => '?').join(',')})`)
+    .bind(...reboundIds)
+    .all<Row>();
+  return { rebound: (events.results ?? []).map(toAgentEvent), skipped };
+}
+
+/**
  * Close the events a shadow session reported on.
  *
  * Only events this session was briefed with can close, and only once: the

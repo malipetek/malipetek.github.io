@@ -16,6 +16,7 @@ import {
   briefAgentEvent,
   briefedAgentEvents,
   closeBriefedAgentEvents,
+  rebindAgentEventSession,
   briefAgentEvents,
   claimAgentEvents,
   closeAgentEvent,
@@ -372,6 +373,44 @@ test('a session closes only the events it was briefed with, once, and records th
   const note = sql.prepare(`SELECT payload_json FROM agent_events WHERE id = ?`).get(ids[1]) as any;
   assert.equal(JSON.parse(String(note.payload_json)).outcomeNote, 'Already handled by the client themselves.');
   assert.equal((await briefedAgentEvents(env, 'session-22')).length, 1, 'the other session is untouched');
+});
+
+test('a briefed group can be rebound to the real session id, once, without stealing', async () => {
+  const { env, sql, sessionToken, request } = fixture();
+  await sessionToken(ADMIN, 'ali');
+  await sessionToken(CLIENT, 'client');
+  await enqueueAgentEvent(env, { key: 'ticket:31:a', kind: 'request.created', ticketId: 31, projectId: 'a', summary: 'New request #31' });
+  await enqueueAgentEvent(env, { key: 'ticket:31:b', kind: 'request.client_reply', ticketId: 31, projectId: 'a', summary: 'Reply on #31' });
+  await enqueueAgentEvent(env, { key: 'ticket:32:a', kind: 'request.created', ticketId: 32, projectId: 'a', summary: 'New request #32' });
+  const claimed = await claimAgentEvents(env, { claimant: 'poller', limit: 10 });
+  const ids = claimed.items.map((item) => item.id);
+  await briefAgentEvents(env, ids.slice(0, 2), claimed.claimToken!, 'draft-1');
+  await briefAgentEvent(env, ids[2], claimed.claimToken!, 'draft-2');
+
+  // Only the events still waiting on the draft id move; another session's do not.
+  const narrow = await rebindAgentEventSession(env, { fromSessionId: 'draft-1', toSessionId: 'session-real-1', ids: [ids[0], ids[2]] });
+  assert.deepEqual(narrow.rebound.map((event) => event.id), [ids[0]]);
+  assert.deepEqual(narrow.skipped, [ids[2]]);
+  const rest = await rebindAgentEventSession(env, { fromSessionId: 'draft-1', toSessionId: 'session-real-1', ids: [] });
+  assert.deepEqual(rest.rebound.map((event) => event.id), [ids[1]]);
+  assert.deepEqual((await briefedAgentEvents(env, 'session-real-1')).map((event) => event.id), ids.slice(0, 2));
+  assert.deepEqual((await briefedAgentEvents(env, 'draft-1')), []);
+
+  // Once closed, a rebind cannot revive it.
+  await closeBriefedAgentEvents(env, { sessionId: 'session-real-1', outcome: 'done', ids: [ids[0]] });
+  const afterClose = await rebindAgentEventSession(env, { fromSessionId: 'draft-1', toSessionId: 'session-real-2', ids: [ids[0]] });
+  assert.deepEqual(afterClose.rebound, []);
+  const row = sql.prepare('SELECT status, session_id FROM agent_events WHERE id = ?').get(ids[0]) as any;
+  assert.equal(row.status, 'done');
+  assert.equal(row.session_id, 'session-real-1');
+
+  // The route validates its input and is super-admin only.
+  assert.equal((await request(CLIENT, 'POST', '/admin/agent-events/session/draft-2/rebind', { sessionId: 'x' })).status, 403);
+  assert.equal((await request(ADMIN, 'POST', '/admin/agent-events/session/draft-2/rebind', {})).status, 400);
+  assert.equal((await request(ADMIN, 'POST', '/admin/agent-events/session/draft-2/rebind', { sessionId: 'y', ids: ['x'] })).status, 400);
+  const ok = await request(ADMIN, 'POST', '/admin/agent-events/session/draft-2/rebind', { sessionId: 'session-real-3', ids: [ids[2]] });
+  assert.equal(ok.status, 200);
+  assert.equal(((await ok.json()) as any).rebound.length, 1);
 });
 
 test('a rehearsal event is super-admin only, namespaced and never touches a ticket', async () => {
