@@ -4075,15 +4075,17 @@ portal.post('/admin/agent-events/session/:sessionId/rebind', async (c) => {
 portal.post('/admin/agent-events/session/:sessionId/outcome', async (c) => {
   if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
   const sessionId = c.req.param('sessionId');
-  const body = await readJson<{ outcome?: unknown; ids?: unknown; note?: unknown }>(c);
+  const body = await readJson<{ outcome?: unknown; ids?: unknown; all?: unknown; note?: unknown }>(c);
   const outcome = body?.outcome === 'dismissed' ? 'dismissed' : body?.outcome === 'done' ? 'done' : null;
   if (!outcome) return reply(c, { error: 'bad_outcome' }, 400);
   const ids = Array.isArray(body?.ids) ? body.ids.map((id) => Number(id)) : [];
   if (ids.length > 50 || ids.some((id) => !Number.isInteger(id) || id <= 0)) {
     return reply(c, { error: 'bad_ids' }, 400);
   }
+  const all = body?.all === true;
+  if (ids.length === 0 && !all) return reply(c, { error: 'no_ids' }, 400);
   const note = typeof body?.note === 'string' ? body.note : null;
-  const result = await closeBriefedAgentEvents(c.env, { sessionId, outcome, ids, note });
+  const result = await closeBriefedAgentEvents(c.env, { sessionId, outcome, ids, all, note });
   return reply(c, { ok: true, closed: result.closed, skipped: result.skipped });
 });
 
