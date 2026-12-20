@@ -4107,7 +4107,9 @@ portal.post('/admin/agent-events/:id/dismiss', async (c) => {
   if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
   const id = Number(c.req.param('id'));
   const operator = String(c.get('user')?.email ?? c.get('user')?.id ?? 'operator');
-  const item = await dismissOrphanedAgentEvent(c.env, id, operator);
+  // A real conversation id is `session-<uuid>`; anything else on a briefed event
+  // is the draft reference the Host started with and never rebound.
+  const item = await dismissOrphanedAgentEvent(c.env, id, operator, (sessionId) => !String(sessionId ?? '').startsWith('session-'));
   if (!item) return reply(c, { error: 'not_orphaned' }, 409);
   return reply(c, { ok: true, item });
 });

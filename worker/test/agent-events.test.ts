@@ -425,6 +425,12 @@ test('only an orphaned briefed event can be dismissed by an operator, once', asy
   // between the claim and the brief leaves no session id at all).
   await briefAgentEvent(env, withSession, claimed.claimToken!, 'session-real');
   sql.prepare("UPDATE agent_events SET status = 'briefed', briefed_at = 1 WHERE id = ?").run(orphan);
+  // A draft id (what the Host starts with) is also an orphan: it never answers.
+  await enqueueAgentEvent(env, { key: 'ticket:43:a', kind: 'request.created', ticketId: 43, projectId: 'a', summary: 'Draft only' });
+  const drafted = (await claimAgentEvents(env, { claimant: 'poller', limit: 10 })).items.map((item) => item.id);
+  const draftId = drafted[drafted.length - 1];
+  sql.prepare("UPDATE agent_events SET status = 'briefed', briefed_at = 1, session_id = 'live-draft-123' WHERE id = ?").run(draftId);
+  assert.equal((await request(ADMIN, 'POST', `/admin/agent-events/${draftId}/dismiss`)).status, 200, 'a draft session id is an orphan');
 
   assert.equal((await request(CLIENT, 'POST', `/admin/agent-events/${orphan}/dismiss`)).status, 403);
   assert.equal((await request(ADMIN, 'POST', `/admin/agent-events/${withSession}/dismiss`)).status, 409, 'an event with a session is closed by that session');
