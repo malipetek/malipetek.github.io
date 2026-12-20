@@ -13,6 +13,7 @@ import { sha256 } from '../src/shared.ts';
 import {
   agentEventCounts,
   briefAgentEvent,
+  briefAgentEvents,
   claimAgentEvents,
   closeAgentEvent,
   enqueueAgentEvent,
@@ -224,6 +225,69 @@ test('briefing records the session and stops the event from being claimed again 
   assert.equal(counts.briefed, 1);
   assert.equal(counts.done, 0);
   assert.equal(await closeAgentEvent(env, briefed!.id, claimed.claimToken!, 'done'), null);
+});
+
+test('a group brief is all-or-none and marks every event with one session', async () => {
+  const { env, sql } = fixture();
+  await enqueueAgentEvent(env, { key: 'ticket:8:a', kind: 'request.created', ticketId: 8, projectId: 'a', summary: 'New request #8' });
+  await enqueueAgentEvent(env, { key: 'ticket:8:b', kind: 'request.client_reply', ticketId: 8, projectId: 'a', summary: 'Client added a detail' });
+  const claimed = await claimAgentEvents(env, { claimant: 'poller-a' });
+  const ids = claimed.items.map((item) => item.id);
+  assert.equal(ids.length, 2);
+
+  // One wrong id must not leave half the group briefed.
+  const partial = await briefAgentEvents(env, [...ids, 999999], claimed.claimToken!, 'session-8');
+  assert.equal(partial.ok, false);
+  assert.equal((await agentEventCounts(env)).claimed, 2);
+
+  const briefed = await briefAgentEvents(env, ids, claimed.claimToken!, 'session-8');
+  assert.equal(briefed.ok, true);
+  assert.deepEqual(briefed.items.map((item) => item.session_id), ['session-8', 'session-8']);
+  assert.equal((await agentEventCounts(env)).briefed, 2);
+
+  // A second session cannot re-brief the same group with the old token.
+  const again = await briefAgentEvents(env, ids, claimed.claimToken!, 'session-other');
+  assert.equal(again.ok, false);
+  assert.equal((sql.prepare('SELECT count(*) AS n FROM agent_events WHERE session_id = ?').get('session-other') as any).n, 0);
+});
+
+test('a batch brief refuses a group that is already partly briefed', async () => {
+  const { env } = fixture();
+  await enqueueAgentEvent(env, { key: 'ticket:10:a', kind: 'request.created', ticketId: 10, projectId: 'a', summary: 'New request #10' });
+  await enqueueAgentEvent(env, { key: 'ticket:10:b', kind: 'request.client_reply', ticketId: 10, projectId: 'a', summary: 'Reply on #10' });
+  const claimed = await claimAgentEvents(env, { claimant: 'poller-a' });
+  const ids = claimed.items.map((item) => item.id);
+  const one = await briefAgentEvent(env, ids[0], claimed.claimToken!, 'session-10');
+  assert.equal(one?.status, 'briefed');
+  const refused = await briefAgentEvents(env, ids, claimed.claimToken!, 'session-10');
+  assert.equal(refused.ok, false);
+  assert.equal((await agentEventCounts(env)).briefed, 1);
+  assert.equal((await agentEventCounts(env)).claimed, 1);
+});
+
+test('the batch brief admin route validates its group and returns 409 after a lost claim', async () => {
+  const { env, sessionToken, request } = fixture();
+  await sessionToken(ADMIN, 'ali');
+  await enqueueAgentEvent(env, { key: 'ticket:9:a', kind: 'request.created', ticketId: 9, projectId: 'a', summary: 'New request #9' });
+  await enqueueAgentEvent(env, { key: 'ticket:9:b', kind: 'request.client_reply', ticketId: 9, projectId: 'a', summary: 'Reply on #9' });
+  const claimed = await claimAgentEvents(env, { claimant: 'poller-a' });
+  const ids = claimed.items.map((item) => item.id);
+
+  const bad = await request(ADMIN, 'POST', '/admin/agent-events/brief', { claimToken: claimed.claimToken, sessionId: 'session-9', ids: [] });
+  assert.equal(bad.status, 400);
+  const duplicate = await request(ADMIN, 'POST', '/admin/agent-events/brief', { claimToken: claimed.claimToken, sessionId: 'session-9', ids: [ids[0], ids[0]] });
+  assert.equal(duplicate.status, 400);
+  const invalid = await request(ADMIN, 'POST', '/admin/agent-events/brief', { claimToken: claimed.claimToken, sessionId: 'session-9', ids: [ids[0], 'x'] });
+  assert.equal(invalid.status, 400);
+  const lost = await request(ADMIN, 'POST', '/admin/agent-events/brief', { claimToken: 'wrong', sessionId: 'session-9', ids });
+  assert.equal(lost.status, 409);
+
+  const ok = await request(ADMIN, 'POST', '/admin/agent-events/brief', { claimToken: claimed.claimToken, sessionId: 'session-9', ids });
+  assert.equal(ok.status, 200);
+  const body = (await ok.json()) as any;
+  assert.equal(body.ok, true);
+  assert.equal(body.items.length, 2);
+  assert.ok(body.items.every((item: any) => item.status === 'briefed' && item.session_id === 'session-9'));
 });
 
 test('a new portal request and its client reply enqueue attention events', async () => {
