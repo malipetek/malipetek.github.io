@@ -67,7 +67,7 @@ import { healthMail, healthView, markHealthAlerted, runHealthChecks, type Health
 import { applyFix, AUTO_FIX_EVERY_SECONDS, NODE_COMMAND_TEXT, NODE_COMMANDS, queueNodeCommand, type FixDeps, type NodeCommand } from './maintenance.ts';
 import { latestReview, reviewLine, reviewRun } from './review.ts';
 import { maybeAutoApprove } from './approve.ts';
-import { agentEventCounts, agentEventScorecard, briefAgentEvent, briefAgentEvents, claimAgentEvents, closeAgentEvent, enqueueAgentEventSafely, listAgentEvents, releaseAgentEvent } from './agentEvents.ts';
+import { agentEventCounts, agentEventScorecard, briefAgentEvent, briefAgentEvents, briefedAgentEvents, claimAgentEvents, closeAgentEvent, closeBriefedAgentEvents, enqueueAgentEventSafely, listAgentEvents, releaseAgentEvent } from './agentEvents.ts';
 import { completeFirstPreview, limitCentsFor } from './firstPreview.ts';
 import { apiBase, cloudflareAccess } from './cfaccess.ts';
 import { changeEmailHtml, changeShotsForEmail, latestShotsByProject, screenshotResponse, screenshotsFor, verifyShotToken } from './screenshots.ts';
@@ -4012,6 +4012,38 @@ portal.post('/admin/agent-events/brief', async (c) => {
   const result = await briefAgentEvents(c.env, ids, token, sessionId);
   if (!result.ok) return reply(c, { error: 'not_claimed' }, 409);
   return reply(c, { ok: true, items: result.items });
+});
+
+/**
+ * What a shadow session was briefed with. The Host reads the answer from that
+ * session's own log, then closes exactly the events it named.
+ */
+portal.get('/admin/agent-events/session/:sessionId', async (c) => {
+  if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
+  const sessionId = c.req.param('sessionId');
+  if (typeof sessionId !== 'string' || sessionId.length === 0 || sessionId.length > 160) {
+    return reply(c, { error: 'bad_session' }, 400);
+  }
+  return reply(c, { items: await briefedAgentEvents(c.env, sessionId) });
+});
+
+/**
+ * Close the events a finished shadow session reported on. The session id is the
+ * proof of delivery; ids narrow the close to what the answer named.
+ */
+portal.post('/admin/agent-events/session/:sessionId/outcome', async (c) => {
+  if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
+  const sessionId = c.req.param('sessionId');
+  const body = await readJson<{ outcome?: unknown; ids?: unknown; note?: unknown }>(c);
+  const outcome = body?.outcome === 'dismissed' ? 'dismissed' : body?.outcome === 'done' ? 'done' : null;
+  if (!outcome) return reply(c, { error: 'bad_outcome' }, 400);
+  const ids = Array.isArray(body?.ids) ? body.ids.map((id) => Number(id)) : [];
+  if (ids.length > 50 || ids.some((id) => !Number.isInteger(id) || id <= 0)) {
+    return reply(c, { error: 'bad_ids' }, 400);
+  }
+  const note = typeof body?.note === 'string' ? body.note : null;
+  const result = await closeBriefedAgentEvents(c.env, { sessionId, outcome, ids, note });
+  return reply(c, { ok: true, closed: result.closed, skipped: result.skipped });
 });
 
 portal.post('/admin/agent-events/:id/close', async (c) => {

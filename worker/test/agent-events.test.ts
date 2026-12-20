@@ -14,6 +14,8 @@ import {
   agentEventCounts,
   agentEventScorecard,
   briefAgentEvent,
+  briefedAgentEvents,
+  closeBriefedAgentEvents,
   briefAgentEvents,
   claimAgentEvents,
   closeAgentEvent,
@@ -336,6 +338,61 @@ test('the scorecard counts outcomes, redeliveries and waiting time in a window',
   const body = (await route.json()) as any;
   assert.equal(body.windowDays, 1);
   assert.equal(body.totals.created, 4);
+});
+
+test('a session closes only the events it was briefed with, once, and records the note', async () => {
+  const { env, sql } = fixture();
+  await enqueueAgentEvent(env, { key: 'ticket:21:a', kind: 'request.created', ticketId: 21, projectId: 'a', summary: 'New request #21' });
+  await enqueueAgentEvent(env, { key: 'ticket:21:b', kind: 'request.client_reply', ticketId: 21, projectId: 'a', summary: 'Reply on #21' });
+  await enqueueAgentEvent(env, { key: 'ticket:22:a', kind: 'request.created', ticketId: 22, projectId: 'a', summary: 'New request #22' });
+  const claimed = await claimAgentEvents(env, { claimant: 'poller-a', limit: 10 });
+  const ids = claimed.items.map((item) => item.id);
+  await briefAgentEvents(env, ids.slice(0, 2), claimed.claimToken!, 'session-21');
+  await briefAgentEvent(env, ids[2], claimed.claimToken!, 'session-22');
+
+  assert.deepEqual((await briefedAgentEvents(env, 'session-21')).map((event) => event.id), ids.slice(0, 2));
+
+  // Naming another session's event does not close it.
+  const narrow = await closeBriefedAgentEvents(env, { sessionId: 'session-21', outcome: 'done', ids: [ids[0], ids[2]] });
+  assert.deepEqual(narrow.closed.map((event) => event.id), [ids[0]]);
+  assert.deepEqual(narrow.skipped, [ids[2]]);
+
+  const rest = await closeBriefedAgentEvents(env, {
+    sessionId: 'session-21',
+    outcome: 'dismissed',
+    ids: [],
+    note: 'Already handled by the client themselves.',
+  });
+  assert.deepEqual(rest.closed.map((event) => event.id), [ids[1]]);
+  assert.equal(rest.closed[0].status, 'dismissed');
+  assert.equal((await briefedAgentEvents(env, 'session-21')).length, 0);
+
+  const again = await closeBriefedAgentEvents(env, { sessionId: 'session-21', outcome: 'done', ids: [] });
+  assert.equal(again.closed.length, 0, 'a closed event cannot close twice');
+  const note = sql.prepare(`SELECT payload_json FROM agent_events WHERE id = ?`).get(ids[1]) as any;
+  assert.equal(JSON.parse(String(note.payload_json)).outcomeNote, 'Already handled by the client themselves.');
+  assert.equal((await briefedAgentEvents(env, 'session-22')).length, 1, 'the other session is untouched');
+});
+
+test('the session outcome routes are super-admin only and validate their input', async () => {
+  const { env, sessionToken, request } = fixture();
+  await sessionToken(ADMIN, 'ali');
+  await sessionToken(CLIENT, 'client');
+  await enqueueAgentEvent(env, { key: 'ticket:23:a', kind: 'request.created', ticketId: 23, projectId: 'a', summary: 'New request #23' });
+  const claimed = await claimAgentEvents(env, { claimant: 'poller-a' });
+  await briefAgentEvents(env, claimed.items.map((item) => item.id), claimed.claimToken!, 'session-23');
+
+  assert.equal((await request(CLIENT, 'GET', '/admin/agent-events/session/session-23')).status, 403);
+  assert.equal((await request(CLIENT, 'POST', '/admin/agent-events/session/session-23/outcome', { outcome: 'done' })).status, 403);
+  const listed = await request(ADMIN, 'GET', '/admin/agent-events/session/session-23');
+  assert.equal(listed.status, 200);
+  assert.equal(((await listed.json()) as any).items.length, 1);
+
+  assert.equal((await request(ADMIN, 'POST', '/admin/agent-events/session/session-23/outcome', { outcome: 'maybe' })).status, 400);
+  assert.equal((await request(ADMIN, 'POST', '/admin/agent-events/session/session-23/outcome', { outcome: 'done', ids: ['x'] })).status, 400);
+  const ok = await request(ADMIN, 'POST', '/admin/agent-events/session/session-23/outcome', { outcome: 'done', ids: claimed.items.map((item) => item.id) });
+  assert.equal(ok.status, 200);
+  assert.equal(((await ok.json()) as any).closed.length, 1);
 });
 
 test('a new portal request and its client reply enqueue attention events', async () => {
