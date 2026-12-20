@@ -356,3 +356,94 @@ export async function agentEventCounts(env: Env): Promise<AgentEventCounts> {
   counts.paused = (await getSettings(env)).agentEventsPaused;
   return counts;
 }
+
+export interface AgentEventScorecard {
+  windowDays: number;
+  totals: {
+    created: number;
+    pending: number;
+    claimed: number;
+    briefed: number;
+    done: number;
+    dismissed: number;
+    /** Briefed events older than a day that still have no outcome. */
+    awaitingEvidence: number;
+  };
+  /** Claim attempts that needed a retry (a lease expired or a wake failed). */
+  redelivered: number;
+  /** Distinct sessions that received a brief. */
+  sessions: number;
+  /** done / (done + dismissed) in the window, in percent; null until there is an outcome. */
+  resolutionRate: number | null;
+  /** Mean minutes from event creation to `done` in the window; null with no closed event. */
+  averageMinutesToDone: number | null;
+  oldestPendingMinutes: number | null;
+  lastDoneAt: number | null;
+  paused: boolean;
+}
+
+/**
+ * The control room's scorecard: how much of the portal's attention stream was
+ * actually closed, how often a wake had to be redelivered, and how long events
+ * wait. Windowed on `created_at` so an old backlog does not skew a recent period.
+ */
+export async function agentEventScorecard(env: Env, options: { days?: number } = {}): Promise<AgentEventScorecard> {
+  const days = Math.max(1, Math.min(90, Math.floor(Number(options.days ?? 7) || 7)));
+  const t = now();
+  const since = t - days * 86_400;
+  const row = await env.DB.prepare(
+    `SELECT
+       count(*) AS created,
+       sum(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
+       sum(CASE WHEN status = 'claimed' THEN 1 ELSE 0 END) AS claimed,
+       sum(CASE WHEN status = 'briefed' THEN 1 ELSE 0 END) AS briefed,
+       sum(CASE WHEN status = 'done' THEN 1 ELSE 0 END) AS done,
+       sum(CASE WHEN status = 'dismissed' THEN 1 ELSE 0 END) AS dismissed,
+       sum(CASE WHEN status = 'briefed' AND briefed_at IS NOT NULL AND briefed_at < ? THEN 1 ELSE 0 END) AS awaiting_evidence,
+       sum(CASE WHEN attempts > 1 THEN 1 ELSE 0 END) AS redelivered,
+       count(DISTINCT session_id) AS sessions,
+       min(CASE WHEN status IN ('pending', 'claimed') THEN created_at END) AS oldest_open,
+       max(closed_at) AS last_closed
+     FROM agent_events
+    WHERE created_at >= ?`,
+  )
+    .bind(t - 86_400, since)
+    .first<Record<string, number | null>>();
+
+  const timing = await env.DB.prepare(
+    `SELECT
+       count(*) AS closed,
+       avg((closed_at - created_at) / 60.0) AS avg_minutes,
+       sum(CASE WHEN closed_at - created_at <= 30 * 60 THEN 1 ELSE 0 END) AS within_30m,
+       sum(CASE WHEN closed_at - created_at <= 120 * 60 THEN 1 ELSE 0 END) AS within_2h
+     FROM agent_events
+    WHERE status = 'done' AND closed_at IS NOT NULL AND created_at >= ?`,
+  )
+    .bind(since)
+    .first<{ closed: number | null; avg_minutes: number | null; within_30m: number | null; within_2h: number | null }>();
+
+  const n = (value: unknown) => Number(value ?? 0) || 0;
+  const done = n(row?.done);
+  const dismissed = n(row?.dismissed);
+  const outcomes = done + dismissed;
+  const oldest = row?.oldest_open == null ? null : Math.max(0, t - Number(row.oldest_open));
+  return {
+    windowDays: days,
+    totals: {
+      created: n(row?.created),
+      pending: n(row?.pending),
+      claimed: n(row?.claimed),
+      briefed: n(row?.briefed),
+      done,
+      dismissed,
+      awaitingEvidence: n(row?.awaiting_evidence),
+    },
+    redelivered: n(row?.redelivered),
+    sessions: n(row?.sessions),
+    resolutionRate: outcomes > 0 ? Math.round((done / outcomes) * 1000) / 10 : null,
+    averageMinutesToDone: timing?.avg_minutes == null ? null : Math.round(Number(timing.avg_minutes) * 10) / 10,
+    oldestPendingMinutes: oldest == null ? null : Math.round(oldest / 60),
+    lastDoneAt: row?.last_closed == null ? null : Number(row.last_closed),
+    paused: (await getSettings(env)).agentEventsPaused,
+  };
+}

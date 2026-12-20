@@ -67,7 +67,7 @@ import { healthMail, healthView, markHealthAlerted, runHealthChecks, type Health
 import { applyFix, AUTO_FIX_EVERY_SECONDS, NODE_COMMAND_TEXT, NODE_COMMANDS, queueNodeCommand, type FixDeps, type NodeCommand } from './maintenance.ts';
 import { latestReview, reviewLine, reviewRun } from './review.ts';
 import { maybeAutoApprove } from './approve.ts';
-import { agentEventCounts, briefAgentEvent, briefAgentEvents, claimAgentEvents, closeAgentEvent, enqueueAgentEventSafely, listAgentEvents, releaseAgentEvent } from './agentEvents.ts';
+import { agentEventCounts, agentEventScorecard, briefAgentEvent, briefAgentEvents, claimAgentEvents, closeAgentEvent, enqueueAgentEventSafely, listAgentEvents, releaseAgentEvent } from './agentEvents.ts';
 import { completeFirstPreview, limitCentsFor } from './firstPreview.ts';
 import { apiBase, cloudflareAccess } from './cfaccess.ts';
 import { changeEmailHtml, changeShotsForEmail, latestShotsByProject, screenshotResponse, screenshotsFor, verifyShotToken } from './screenshots.ts';
@@ -3955,6 +3955,12 @@ portal.get('/admin/agent-events', async (c) => {
 portal.get('/admin/agent-events/summary', async (c) => {
   if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
   return reply(c, await agentEventCounts(c.env));
+});
+
+/** The control room's scorecard for the portal attention lane (windowed, super-admin only). */
+portal.get('/admin/agent-events/scorecard', async (c) => {
+  if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
+  return reply(c, await agentEventScorecard(c.env, { days: Number(c.req.query('days') ?? 7) }));
 });
 
 /**

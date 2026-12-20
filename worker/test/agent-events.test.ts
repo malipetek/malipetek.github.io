@@ -12,6 +12,7 @@ import { portal } from '../src/portal.ts';
 import { sha256 } from '../src/shared.ts';
 import {
   agentEventCounts,
+  agentEventScorecard,
   briefAgentEvent,
   briefAgentEvents,
   claimAgentEvents,
@@ -288,6 +289,53 @@ test('the batch brief admin route validates its group and returns 409 after a lo
   assert.equal(body.ok, true);
   assert.equal(body.items.length, 2);
   assert.ok(body.items.every((item: any) => item.status === 'briefed' && item.session_id === 'session-9'));
+});
+
+test('the scorecard counts outcomes, redeliveries and waiting time in a window', async () => {
+  const { env, sql, sessionToken, request } = fixture();
+  await sessionToken(ADMIN, 'ali');
+  await sessionToken(CLIENT, 'client');
+  const t = Math.floor(Date.now() / 1000);
+  // One event done within 10 minutes, one dismissed, one briefed a day ago
+  // with no outcome, one pending for two hours, one claimed twice.
+  sql.exec(`
+    INSERT INTO agent_events(event_key,kind,ticket_id,actor_kind,summary,payload_json,status,attempts,created_at,updated_at,closed_at)
+      VALUES
+        ('a','request.created',1,'client','a','{}','done',1,${t - 3600},${t - 3000},${t - 3000}),
+        ('b','request.client_reply',1,'client','b','{}','dismissed',1,${t - 3600},${t - 1200},${t - 1200}),
+        ('c','request.created',2,'client','c','{}','briefed',1,${t - 172800},${t - 172000},NULL),
+        ('d','request.created',3,'client','d','{}','pending',1,${t - 7200},${t - 7200},NULL),
+        ('e','request.created',4,'client','e','{}','claimed',3,${t - 600},${t - 60},NULL);
+    UPDATE agent_events SET briefed_at = ${t - 172000}, session_id = 'session-c' WHERE event_key = 'c';
+  `);
+  const score = await agentEventScorecard(env, { days: 7 });
+  assert.equal(score.totals.created, 5);
+  assert.equal(score.totals.done, 1);
+  assert.equal(score.totals.dismissed, 1);
+  assert.equal(score.totals.briefed, 1);
+  assert.equal(score.totals.pending, 1);
+  assert.equal(score.totals.claimed, 1);
+  assert.equal(score.totals.awaitingEvidence, 1);
+  assert.equal(score.redelivered, 1);
+  assert.equal(score.sessions, 1);
+  assert.equal(score.resolutionRate, 50);
+  assert.equal(score.averageMinutesToDone, 10);
+  assert.equal(score.oldestPendingMinutes, 120);
+  assert.equal(score.paused, false);
+  assert.equal(score.windowDays, 7);
+
+  // A one-day window drops the two-day-old briefed event.
+  const day = await agentEventScorecard(env, { days: 1 });
+  assert.equal(day.totals.created, 4);
+  assert.equal(day.totals.awaitingEvidence, 0);
+
+  const denied = await request(CLIENT, 'GET', '/admin/agent-events/scorecard');
+  assert.equal(denied.status, 403);
+  const route = await request(ADMIN, 'GET', '/admin/agent-events/scorecard?days=1');
+  assert.equal(route.status, 200);
+  const body = (await route.json()) as any;
+  assert.equal(body.windowDays, 1);
+  assert.equal(body.totals.created, 4);
 });
 
 test('a new portal request and its client reply enqueue attention events', async () => {
