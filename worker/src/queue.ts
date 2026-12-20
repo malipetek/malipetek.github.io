@@ -33,6 +33,7 @@ import { portalLinks } from './links.ts';
 import { ensureProjectTenant } from './grants.ts';
 import { activeContextForScope, recordContextUsage } from './context.ts';
 import { evaluateBudget, getBreakerState } from './meter.ts';
+import { enqueueAgentEventSafely } from './agentEvents.ts';
 
 /**
  * What a ticket has cost so far, in cents, as SQL over `t` — the same rounding
@@ -105,6 +106,8 @@ export const SETTING_DEFAULTS = {
    * wins over this one.
    */
   first_preview_limit_usd: 2,
+  /** Stop PTech Admin claiming portal attention events. The queue keeps them for later. */
+  agentEventsPaused: false,
 };
 export type Settings = typeof SETTING_DEFAULTS;
 
@@ -122,6 +125,7 @@ const SETTING_RULES: { [K in keyof Settings]: (v: unknown) => Settings[K] | unde
   clientPublish: (v) => (typeof v === 'boolean' ? v : undefined),
   first_preview_limit_usd: (v) =>
     typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1000 ? Math.round(v * 100) / 100 : undefined,
+  agentEventsPaused: (v) => (typeof v === 'boolean' ? v : undefined),
 };
 
 export async function getSettings(env: Env): Promise<Settings> {
@@ -1219,7 +1223,18 @@ export async function takeNewStalls(env: Env) {
     .bind(now(), ...ids)
     .all<{ id: number }>();
   const fresh = new Set((results ?? []).map((r) => r.id));
-  return stalled.filter((item) => fresh.has(item.id));
+  const newly = stalled.filter((item) => fresh.has(item.id));
+  for (const item of newly) {
+    await enqueueAgentEventSafely(env, {
+      key: `ticket:${item.id}:stalled:${now()}`,
+      kind: 'request.stalled',
+      ticketId: item.id,
+      actorKind: 'automation',
+      summary: `Request #${item.id} is stalled in the queue: ${String(item.title).replace(/\s+/g, ' ').slice(0, 160)}`,
+      payload: { waitingSeconds: item.waitingSeconds, reason: item.reason },
+    });
+  }
+  return newly;
 }
 
 /**
