@@ -67,7 +67,7 @@ import { healthMail, healthView, markHealthAlerted, runHealthChecks, type Health
 import { applyFix, AUTO_FIX_EVERY_SECONDS, NODE_COMMAND_TEXT, NODE_COMMANDS, queueNodeCommand, type FixDeps, type NodeCommand } from './maintenance.ts';
 import { latestReview, reviewLine, reviewRun } from './review.ts';
 import { maybeAutoApprove } from './approve.ts';
-import { agentEventCounts, agentEventScorecard, briefAgentEvent, briefAgentEvents, briefedAgentEvents, claimAgentEvents, closeAgentEvent, closeBriefedAgentEvents, enqueueAgentEventSafely, listAgentEvents, rebindAgentEventSession, releaseAgentEvent } from './agentEvents.ts';
+import { agentEventCounts, agentEventScorecard, briefAgentEvent, briefAgentEvents, briefedAgentEvents, claimAgentEvents, closeAgentEvent, closeBriefedAgentEvents, dismissOrphanedAgentEvent, enqueueAgentEventSafely, listAgentEvents, rebindAgentEventSession, releaseAgentEvent } from './agentEvents.ts';
 import { completeFirstPreview, limitCentsFor } from './firstPreview.ts';
 import { apiBase, cloudflareAccess } from './cfaccess.ts';
 import { changeEmailHtml, changeShotsForEmail, latestShotsByProject, screenshotResponse, screenshotsFor, verifyShotToken } from './screenshots.ts';
@@ -4096,6 +4096,19 @@ portal.post('/admin/agent-events/:id/close', async (c) => {
   const outcome = body?.outcome === 'dismissed' ? 'dismissed' : 'done';
   const item = await closeAgentEvent(c.env, id, token, outcome);
   if (!item) return reply(c, { error: 'not_claimed' }, 409);
+  return reply(c, { ok: true, item });
+});
+
+/**
+ * Retire a briefed event that has no conversation: an operator closes what no
+ * session can ever report on. Only `briefed` events with no session id qualify.
+ */
+portal.post('/admin/agent-events/:id/dismiss', async (c) => {
+  if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
+  const id = Number(c.req.param('id'));
+  const operator = String(c.get('user')?.email ?? c.get('user')?.id ?? 'operator');
+  const item = await dismissOrphanedAgentEvent(c.env, id, operator);
+  if (!item) return reply(c, { error: 'not_orphaned' }, 409);
   return reply(c, { ok: true, item });
 });
 

@@ -398,6 +398,35 @@ export async function closeBriefedAgentEvents(
   return { closed: (events.results ?? []).map(toAgentEvent), skipped };
 }
 
+/**
+ * An operator closes a briefed event whose conversation no longer exists.
+ *
+ * A crash between the claim and the brief can leave an event `briefed` with no
+ * session, and nothing will ever read it back. Only the operator can retire it,
+ * only while it is `briefed` and has no session id, and the close is recorded
+ * with who did it so the scorecard can tell it from an agent's own outcome.
+ */
+export async function dismissOrphanedAgentEvent(
+  env: Env,
+  id: number,
+  operator: string,
+): Promise<AgentEvent | null> {
+  if (!Number.isInteger(id) || id <= 0) return null;
+  const t = now();
+  const row = await env.DB.prepare(
+    `UPDATE agent_events
+        SET status = 'dismissed', closed_at = ?, updated_at = ?,
+            payload_json = json_set(COALESCE(payload_json, '{}'), '$.dismissedBy', ?)
+      WHERE id = ? AND status = 'briefed' AND (session_id IS NULL OR session_id = '')
+      RETURNING id`,
+  )
+    .bind(t, t, String(operator ?? '').slice(0, 120) || 'operator', id)
+    .first<{ id: number }>();
+  if (!row) return null;
+  const event = await env.DB.prepare(`${EVENT_SELECT} WHERE e.id = ?`).bind(id).first<Row>();
+  return event ? toAgentEvent(event) : null;
+}
+
 /** The briefed events of one session, for the Host to read an answer against. */
 export async function briefedAgentEvents(env: Env, sessionId: string): Promise<AgentEvent[]> {
   const sid = String(sessionId ?? '').trim().slice(0, 160);

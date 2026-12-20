@@ -413,6 +413,31 @@ test('a briefed group can be rebound to the real session id, once, without steal
   assert.equal(((await ok.json()) as any).rebound.length, 1);
 });
 
+test('only an orphaned briefed event can be dismissed by an operator, once', async () => {
+  const { env, sql, sessionToken, request } = fixture();
+  await sessionToken(ADMIN, 'ali');
+  await sessionToken(CLIENT, 'client');
+  await enqueueAgentEvent(env, { key: 'ticket:41:a', kind: 'request.created', ticketId: 41, projectId: 'a', summary: 'Orphan' });
+  await enqueueAgentEvent(env, { key: 'ticket:42:a', kind: 'request.created', ticketId: 42, projectId: 'a', summary: 'Has a session' });
+  const claimed = await claimAgentEvents(env, { claimant: 'poller', limit: 10 });
+  const [orphan, withSession] = claimed.items.map((item) => item.id);
+  // One event reaches 'briefed' with a session, the other with none (a crash
+  // between the claim and the brief leaves no session id at all).
+  await briefAgentEvent(env, withSession, claimed.claimToken!, 'session-real');
+  sql.prepare("UPDATE agent_events SET status = 'briefed', briefed_at = 1 WHERE id = ?").run(orphan);
+
+  assert.equal((await request(CLIENT, 'POST', `/admin/agent-events/${orphan}/dismiss`)).status, 403);
+  assert.equal((await request(ADMIN, 'POST', `/admin/agent-events/${withSession}/dismiss`)).status, 409, 'an event with a session is closed by that session');
+  const ok = await request(ADMIN, 'POST', `/admin/agent-events/${orphan}/dismiss`);
+  assert.equal(ok.status, 200);
+  const item = ((await ok.json()) as any).item;
+  assert.equal(item.status, 'dismissed');
+  const row = sql.prepare('SELECT status, payload_json FROM agent_events WHERE id = ?').get(orphan) as any;
+  assert.equal(row.status, 'dismissed');
+  assert.ok(String(row.payload_json).includes('dismissedBy'));
+  assert.equal((await request(ADMIN, 'POST', `/admin/agent-events/${orphan}/dismiss`)).status, 409, 'a closed event cannot be dismissed twice');
+});
+
 test('a rehearsal event is super-admin only, namespaced and never touches a ticket', async () => {
   const { env, sessionToken, request, sql } = fixture();
   await sessionToken(ADMIN, 'ali');
