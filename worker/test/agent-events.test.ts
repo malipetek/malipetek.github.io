@@ -374,6 +374,27 @@ test('a session closes only the events it was briefed with, once, and records th
   assert.equal((await briefedAgentEvents(env, 'session-22')).length, 1, 'the other session is untouched');
 });
 
+test('a rehearsal event is super-admin only, namespaced and never touches a ticket', async () => {
+  const { env, sessionToken, request, sql } = fixture();
+  await sessionToken(ADMIN, 'ali');
+  await sessionToken(CLIENT, 'client');
+  assert.equal((await request(CLIENT, 'POST', '/admin/agent-events/rehearsal', {})).status, 403);
+  const first = await request(ADMIN, 'POST', '/admin/agent-events/rehearsal', { note: 'run 1' });
+  assert.equal(first.status, 200);
+  assert.equal(((await first.json()) as any).ok, true);
+  const second = await request(ADMIN, 'POST', '/admin/agent-events/rehearsal', {});
+  assert.equal(((await second.json()) as any).ok, true);
+  const rows = sql.prepare(`SELECT event_key, ticket_id, project_id, summary FROM agent_events ORDER BY id`).all() as any[];
+  assert.equal(rows.length, 2);
+  for (const row of rows) {
+    assert.match(String(row.event_key), /^rehearsal:\d+:[0-9a-f-]{36}$/);
+    assert.equal(Number(row.ticket_id), 0);
+    assert.equal(row.project_id, 'rehearsal');
+    assert.match(String(row.summary), /^REHEARSAL — closed-loop check/);
+  }
+  assert.match(String(rows[0].summary), /run 1/);
+});
+
 test('the session outcome routes are super-admin only and validate their input', async () => {
   const { env, sessionToken, request } = fixture();
   await sessionToken(ADMIN, 'ali');
