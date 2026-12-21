@@ -157,11 +157,13 @@ export async function maybeFirstPreview(env: Env, ticketId: number): Promise<num
     .run();
 
   // A first preview is an approval: the request starts paid work without a
-  // person deciding, so the attention lane must see it.
+  // person deciding, so the attention lane must see it. One ticket can only be
+  // approved once (the update above requires `new`), so the key is stable: a
+  // retried intake cannot enqueue a second approval for the same request.
   const ticketTitle = (await env.DB.prepare('SELECT title FROM tickets WHERE id = ?').bind(ticketId)
     .first<{ title: string }>())?.title ?? '';
   await enqueueAgentEventSafely(env, {
-    key: `ticket:${ticketId}:approved:first_preview:${t}`,
+    key: `ticket:${ticketId}:approved:first_preview`,
     kind: 'request.approved',
     ticketId,
     projectId: ticket.project_id ?? null,
