@@ -17,6 +17,7 @@
  * Only tickets of one project, none running, none already closed.
  */
 import { now, type Env } from './shared.ts';
+import { enqueueAgentEventSafely } from './agentEvents.ts';
 import { storeFiles, type Upload } from './files.ts';
 
 export const MERGE_LIMIT = 20;
@@ -114,6 +115,16 @@ export async function mergeTickets(env: Env, targetId: number, sourceIds: number
       env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, 'system', 'Status changed to “Approved”.', 0, ?)`)
         .bind(targetId, t),
     ]);
+    // The merge approved the target: paid work starts, so say so.
+    await enqueueAgentEventSafely(env, {
+      key: `ticket:${targetId}:approved:merge:${t}`,
+      kind: 'request.approved',
+      ticketId: targetId,
+      projectId: target.project_id ?? null,
+      actorKind: 'automation',
+      summary: `Request #${targetId} approved by merge (${merged.length} request${merged.length === 1 ? '' : 's'} folded in)`,
+      payload: { merge: true, merged },
+    });
     approved = true;
   } else if (merged.length && opts.run) approved = true;
   return { ok: true, target: targetId, merged, skipped, approved };

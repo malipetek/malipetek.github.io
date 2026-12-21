@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
-import { applyFix, finishNodeCommand, nodeCommandFix, queueNodeCommand, runFailureCause, takeNodeCommands } from '../src/maintenance.ts';
+import { applyFix, finishNodeCommand, nodeCommandFix, queueNodeCommand, retryTickets, runFailureCause, takeNodeCommands } from '../src/maintenance.ts';
 import { healthMail, nodeUpkeep } from '../src/health.ts';
 
 function fixture() {
@@ -86,4 +86,20 @@ test('a node reports who is signed out and the disk left; the alert mail says ho
   const row = { name: 'node:g500', label: 'Node g500', status: 'fail' as const, detail: 'signed out, not offered: claude', latencyMs: 1, checkedAt: 1, failingSince: 1, alertedAt: null, resolvedAt: null, fixedAt: null, fixNote: null,
     fix: { kind: 'manual' as const, label: 'Sign Claude in on g500', command: 'claude /login', node: 'g500' } };
   assert.match(healthMail({ fresh: [row], recovered: [], failing: 1 }, 'https://x')!.text, /To do: Sign Claude in on g500 \(`claude \/login`\)\./);
+});
+
+test('a maintenance re-approval lands in the attention lane as an approval', async () => {
+  const { sql, env } = fixture();
+  sql.exec(`INSERT INTO users (id, email, created_at) VALUES ('u1', 'u1@example.invalid', 1)`);
+  sql.exec(`INSERT INTO tenants (id, slug, name, owner_user_id, created_at, updated_at) VALUES ('t1','t1','T','u1',1,1)`);
+  sql.exec(`INSERT INTO projects (id, tenant_id, name, slug, kind, created_at) VALUES ('p1','t1','P','p','client',1)`);
+  sql.exec(`INSERT INTO tickets (id, project_id, user_id, kind, status, title, created_at, updated_at) VALUES (901, 'p1', 'u1', 'client', 'review', 'Fix the menu', 1, 1)`);
+  const n = await retryTickets(env, [901], 'the run timed out');
+  assert.equal(n, '1 ticket back in the queue');
+  const row = sql.prepare('SELECT event_key, kind, ticket_id, actor_kind, summary FROM agent_events').get() as any;
+  assert.equal(row.kind, 'request.approved');
+  assert.equal(Number(row.ticket_id), 901);
+  assert.equal(row.actor_kind, 'automation');
+  assert.match(String(row.event_key), /^ticket:901:approved:maintenance:\d+$/);
+  assert.match(String(row.summary), /re-approved by maintenance: the run timed out/);
 });
