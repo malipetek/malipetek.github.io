@@ -474,6 +474,27 @@ test('an outcome records who decided it: the session or an operator', async () =
   assert.equal(JSON.parse(String(operatorRow.payload_json)).decidedBy, 'operator');
 });
 
+test('the scorecard reports who decided each outcome, apart from the pooled rate', async () => {
+  const { env, sessionToken, request } = fixture();
+  await sessionToken(ADMIN, 'ali');
+  for (const id of [71, 72, 73]) {
+    await enqueueAgentEvent(env, { key: `ticket:${id}:a`, kind: 'request.created', ticketId: id, projectId: 'a', summary: `#${id}` });
+  }
+  const claimed = await claimAgentEvents(env, { claimant: 'poller', limit: 10 });
+  const ids = claimed.items.map((item) => item.id);
+  for (const [index, id] of ids.entries()) await briefAgentEvent(env, id, claimed.claimToken!, `session-${index}`);
+  // One accepted by a person, one dismissed by a person, one closed by the session.
+  await request(ADMIN, 'POST', `/admin/agent-events/session/session-0/outcome`, { outcome: 'done', ids: [ids[0]], decidedBy: 'operator' });
+  await request(ADMIN, 'POST', `/admin/agent-events/session/session-1/outcome`, { outcome: 'dismissed', ids: [ids[1]], decidedBy: 'operator' });
+  await request(ADMIN, 'POST', `/admin/agent-events/session/session-2/outcome`, { outcome: 'done', ids: [ids[2]] });
+
+  const card = await agentEventScorecard(env, { days: 7 });
+  assert.deepEqual(card.decidedBy, { operator: 2, agent: 1 });
+  assert.equal(card.operatorAccepted, 1);
+  assert.equal(card.totals.done, 2);
+  assert.equal(card.totals.dismissed, 1);
+});
+
 test('a rehearsal event is super-admin only, namespaced and never touches a ticket', async () => {
   const { env, sessionToken, request, sql } = fixture();
   await sessionToken(ADMIN, 'ali');

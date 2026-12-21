@@ -521,6 +521,15 @@ export interface AgentEventScorecard {
   resolutionRate: number | null;
   /** Mean minutes from event creation to `done` in the window; null with no closed event. */
   averageMinutesToDone: number | null;
+  /**
+   * Who decided the outcomes in the window: a person (`operator`, through
+   * `/admin triage`) or the shadow session's own line (`agent`). The
+   * earned-autonomy bar counts a person's verdicts, so the two are reported
+   * apart rather than pooled.
+   */
+  decidedBy: { operator: number; agent: number };
+  /** Events that ended as `done` because a person accepted them. */
+  operatorAccepted: number;
   oldestPendingMinutes: number | null;
   lastDoneAt: number | null;
   paused: boolean;
@@ -566,6 +575,17 @@ export async function agentEventScorecard(env: Env, options: { days?: number } =
     .bind(since)
     .first<{ closed: number | null; avg_minutes: number | null; within_30m: number | null; within_2h: number | null }>();
 
+  const provenance = await env.DB.prepare(
+    `SELECT
+       sum(CASE WHEN json_extract(payload_json, '$.decidedBy') = 'operator' THEN 1 ELSE 0 END) AS operator,
+       sum(CASE WHEN json_extract(payload_json, '$.decidedBy') = 'agent' THEN 1 ELSE 0 END) AS agent,
+       sum(CASE WHEN status = 'done' AND json_extract(payload_json, '$.decidedBy') = 'operator' THEN 1 ELSE 0 END) AS operator_accepted
+     FROM agent_events
+    WHERE status IN ('done', 'dismissed') AND closed_at IS NOT NULL AND created_at >= ?`,
+  )
+    .bind(since)
+    .first<Record<string, number | null>>();
+
   const n = (value: unknown) => Number(value ?? 0) || 0;
   const done = n(row?.done);
   const dismissed = n(row?.dismissed);
@@ -586,6 +606,8 @@ export async function agentEventScorecard(env: Env, options: { days?: number } =
     sessions: n(row?.sessions),
     resolutionRate: outcomes > 0 ? Math.round((done / outcomes) * 1000) / 10 : null,
     averageMinutesToDone: timing?.avg_minutes == null ? null : Math.round(Number(timing.avg_minutes) * 10) / 10,
+    decidedBy: { operator: n(provenance?.operator), agent: n(provenance?.agent) },
+    operatorAccepted: n(provenance?.operator_accepted),
     oldestPendingMinutes: oldest == null ? null : Math.round(oldest / 60),
     lastDoneAt: row?.last_closed == null ? null : Number(row.last_closed),
     paused: (await getSettings(env)).agentEventsPaused,
