@@ -117,7 +117,10 @@ export async function mergeTickets(env: Env, targetId: number, sourceIds: number
     ]);
     // The merge approved the target: paid work starts, so say so.
     await enqueueAgentEventSafely(env, {
-      key: `ticket:${targetId}:approved:merge:${t}`,
+      // A merged target leaves `approved` only by moving on, and coming back
+      // requires another merge; the key names the merge round so a replayed
+      // request cannot double-emit while a later merge still reports itself.
+      key: `ticket:${targetId}:approved:merge:${merged.join(',')}`,
       kind: 'request.approved',
       ticketId: targetId,
       projectId: target.project_id ?? null,
