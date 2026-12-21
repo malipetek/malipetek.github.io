@@ -118,10 +118,18 @@ export async function retryTickets(env: Env, ids: number[], reason: string): Pro
   for (const id of ids.slice(0, 20)) {
     const ticket = await env.DB.prepare("SELECT status FROM tickets WHERE id = ? AND status = 'review'").bind(id).first();
     if (!ticket) continue;
+    // The update is its own statement so its result is known: a ticket that
+    // moved on between the read and the write must not report a retry it never
+    // made, and must not put an approval on the attention lane.
+    const moved = await env.DB.prepare(
+      "UPDATE tickets SET status = 'approved', proposed = 0, updated_at = ? WHERE id = ? AND status = 'review' RETURNING id",
+    )
+      .bind(t, id)
+      .first<{ id: number }>();
+    if (!moved) continue;
     await env.DB.batch([
       env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, 'ali', ?, 1, ?)`)
         .bind(id, `Retried by maintenance: ${reason}`, t),
-      env.DB.prepare("UPDATE tickets SET status = 'approved', proposed = 0, updated_at = ? WHERE id = ? AND status = 'review'").bind(t, id),
       env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, 'system', 'Status changed to “Approved”.', 0, ?)`)
         .bind(id, t),
     ]);

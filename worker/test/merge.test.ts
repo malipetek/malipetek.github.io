@@ -97,3 +97,27 @@ test('pictures get a signed in-place URL that only opens that file', async () =>
   assert.equal(await fileResponse(f.env, 1, 'cccccccccccccccccccccccc', true, {}, true), null);
   assert.ok((await fileViewUrl(f.env, 'https://x', 1, 'bbbbbbbbbbbbbbbbbbbbbbbb')).startsWith('https://x/api/file/1/'));
 });
+
+test('approving a merge puts one approval on the attention lane, keyed by the merge', async () => {
+  const f = fixture();
+  f.ticket(11, 'p', 'review', 'Target request');
+  f.ticket(12, 'p', 'new', 'Folded request');
+  const result = await mergeTickets(f.env, 11, [12], { run: true });
+  assert.equal(result.approved, true);
+  const rows = f.sql.prepare('SELECT event_key, kind, ticket_id, actor_kind FROM agent_events').all() as any[];
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].kind, 'request.approved');
+  assert.equal(Number(rows[0].ticket_id), 11);
+  assert.equal(rows[0].actor_kind, 'automation');
+  assert.equal(String(rows[0].event_key), 'ticket:11:approved:merge:12');
+});
+
+test('a merge that folds in nothing does not report an approval', async () => {
+  const f = fixture();
+  f.ticket(21, 'p', 'review', 'Target request');
+  const result = await mergeTickets(f.env, 21, [], { run: true });
+  // Nothing folded in: no status change, so nothing to report on the lane.
+  assert.notEqual(result.approved, true);
+  assert.equal((f.sql.prepare('SELECT count(*) AS n FROM agent_events').get() as any).n, 0);
+  assert.equal((f.sql.prepare('SELECT status FROM tickets WHERE id = 21').get() as any).status, 'review');
+});
