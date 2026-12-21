@@ -15,6 +15,7 @@
  * it; what needs portal.ts (filing feedback) is passed in.
  */
 import { now, type Env } from './shared.ts';
+import { enqueueAgentEventSafely } from './agentEvents.ts';
 
 export const NODE_COMMANDS = ['update', 'clean', 'recheck'] as const;
 export type NodeCommand = (typeof NODE_COMMANDS)[number];
@@ -111,7 +112,7 @@ export interface FixDeps {
 }
 
 /** Re-approve failed tickets, with a note saying why, so the loop breaker sees new input. */
-async function retryTickets(env: Env, ids: number[], reason: string): Promise<string> {
+export async function retryTickets(env: Env, ids: number[], reason: string): Promise<string> {
   const t = now();
   let n = 0;
   for (const id of ids.slice(0, 20)) {
@@ -124,6 +125,15 @@ async function retryTickets(env: Env, ids: number[], reason: string): Promise<st
       env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, 'system', 'Status changed to “Approved”.', 0, ?)`)
         .bind(id, t),
     ]);
+    // Re-approving restarts paid work: the attention lane sees it too.
+    await enqueueAgentEventSafely(env, {
+      key: `ticket:${id}:approved:maintenance:${t}`,
+      kind: 'request.approved',
+      ticketId: id,
+      actorKind: 'automation',
+      summary: `Request #${id} re-approved by maintenance: ${String(reason).replace(/\s+/g, ' ').slice(0, 160)}`,
+      payload: { maintenance: true, reason },
+    });
     n++;
   }
   return n ? `${n} ticket${n === 1 ? '' : 's'} back in the queue` : 'nothing to retry any more';

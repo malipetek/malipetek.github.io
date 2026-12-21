@@ -21,6 +21,7 @@
  * carried by malipetek. It never publishes; the preview is where it ends.
  */
 import { now, type Env } from './shared.ts';
+import { enqueueAgentEventSafely } from './agentEvents.ts';
 import { getSettings } from './queue.ts';
 import { money } from '../../src/lib/pricing.js';
 import { portalLinks } from './links.ts';
@@ -154,6 +155,20 @@ export async function maybeFirstPreview(env: Env, ticketId: number): Promise<num
   )
     .bind(ticketId, STARTED_LINE(decision), t)
     .run();
+
+  // A first preview is an approval: the request starts paid work without a
+  // person deciding, so the attention lane must see it.
+  const ticketTitle = (await env.DB.prepare('SELECT title FROM tickets WHERE id = ?').bind(ticketId)
+    .first<{ title: string }>())?.title ?? '';
+  await enqueueAgentEventSafely(env, {
+    key: `ticket:${ticketId}:approved:first_preview:${t}`,
+    kind: 'request.approved',
+    ticketId,
+    projectId: ticket.project_id ?? null,
+    actorKind: 'automation',
+    summary: `Request #${ticketId} approved for a first preview: ${String(ticketTitle ?? '').replace(/\s+/g, ' ').slice(0, 200)}`,
+    payload: { firstPreview: true },
+  });
   return decision;
 }
 
