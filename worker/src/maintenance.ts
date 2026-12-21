@@ -127,6 +127,9 @@ export async function retryTickets(env: Env, ids: number[], reason: string): Pro
     ]);
     // Re-approving restarts paid work: the attention lane sees it too.
     await enqueueAgentEventSafely(env, {
+      // `review` -> `approved` happens once per retry round; the key carries the
+      // round's timestamp so two retries of the same request stay distinct
+      // while a replayed call does not duplicate the event.
       key: `ticket:${id}:approved:maintenance:${t}`,
       kind: 'request.approved',
       ticketId: id,
