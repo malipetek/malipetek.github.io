@@ -1072,10 +1072,10 @@ export async function callClientTool(env: Env, ctx: Ctx, token: string | null, n
       });
       return {
         request_id: out?.id,
-        status: out?.autoApproved ? 'Approved (Autopilot)' : 'Waiting for a developer',
+        status: out?.autoApproved ? 'Approved, queued' : 'Waiting for a developer',
         note: out?.autoApproved
-          ? 'Autopilot with a budget: it starts without waiting for a developer, inside the client-set cap. Follow it with portal_request.'
-          : 'Nothing starts until a developer has read it. Follow it with portal_request.',
+          ? 'It starts without waiting: the gate is at publishing, not at the request. Follow it with portal_request.'
+          : 'It is waiting for a developer to read it. Follow it with portal_request.',
       };
     }
     case 'portal_reply':

@@ -548,12 +548,16 @@ test('a new portal request and its client reply enqueue attention events', async
   });
   assert.equal(created.status, 201);
   const ticketId = Number(((await created.json()) as any).id);
-  const createdEvent = sql.prepare(`SELECT kind, actor_kind, actor_id, ticket_id, project_id, summary FROM agent_events WHERE ticket_id = ?`).get(ticketId) as any;
+  const createdEvent = sql.prepare(`SELECT kind, actor_kind, actor_id, ticket_id, project_id, summary FROM agent_events WHERE ticket_id = ? AND kind = 'request.created'`).get(ticketId) as any;
   assert.equal(createdEvent?.kind, 'request.created');
   assert.equal(createdEvent?.actor_kind, 'client');
   assert.equal(createdEvent?.actor_id, 'client');
   assert.equal(createdEvent?.project_id, 'a');
   assert.match(String(createdEvent?.summary), /^New request #\d+: Fix the mobile menu/);
+  // The request starts by itself now: auto-approval is the default.
+  const autoEvent = sql.prepare(`SELECT kind, actor_kind FROM agent_events WHERE ticket_id = ? AND kind = 'request.approved'`).get(ticketId) as any;
+  assert.equal(autoEvent?.kind, 'request.approved');
+  assert.equal(autoEvent?.actor_kind, 'automation');
 
   const replied = await request(CLIENT, 'POST', `/portal/tickets/${ticketId}/messages`, { body: 'Any update?' });
   assert.equal(replied.status, 201);
