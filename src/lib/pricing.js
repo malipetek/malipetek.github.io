@@ -22,7 +22,7 @@ export const ATTENTION = [
   {
     key: 'auto',
     name: 'Autopilot',
-    what: 'The agent does the work. I approve the request and check that it runs. I do not read every line.',
+    what: 'The agent does the work. I check that it runs. I do not read every line.',
     for: 'Text and style changes, small fixes, anything easy to undo',
     typicalSeconds: 60,
   },
