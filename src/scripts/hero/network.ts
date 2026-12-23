@@ -85,6 +85,7 @@ interface SwarmDot {
   phase: number;
   appear: number;
   lonely: boolean; // never takes a link
+  yo: number;      // height off the disk plane, in eye radii
 }
 
 type M3 = [number, number, number, number, number, number, number, number, number];
@@ -346,21 +347,26 @@ export class HeroNetwork {
     for (const e of edges) wireEnd = Math.max(wireEnd, e.t0 + e.dur);
     this.switchAt = wireEnd + 5;
 
-    // the swarm: dots spinning around the portrait — the old bot-storm field
+    // the swarm: the old bot-storm field — a tilted disk wind of three
+    // spiral arms around the portrait, dense near the eye, thinning out.
     const nDots = narrow ? 600 : 1400;
+    const dotInc = 1.06;
+    const dotRoll = 0.4;
+    const outer = 5.75;
     const dots: SwarmDot[] = [];
     for (let i = 0; i < nDots; i++) {
-      const r = 1.3 + Math.pow(rnd(), 1.25) * 6.6;
+      const r = 1.15 + Math.pow(rnd(), 1.2) * (outer - 1.15);
       dots.push({
         r,
-        a: rnd() * TAU,
-        w: clamp(2.75 / (r + 0.55), 0.28, 2.0) * 0.62,
-        inc: 0.05 + 1.35 * rnd(),
-        roll: rnd() * TAU,
+        a: (i % 3) * (TAU / 3) + 2.8 * Math.log(r + 0.6) + (rnd() - 0.5) * 0.45,
+        w: 0.34 + 0.5 * (1 - r / outer) + rnd() * 0.06,
+        inc: dotInc,
+        roll: dotRoll,
+        yo: (rnd() - 0.5) * (0.2 + 0.4 * (r / outer)),
         size: 0.8 + rnd() * 1.7,
         accent: rnd() < 0.12,
         phase: rnd() * TAU,
-        appear: this.switchAt + rnd() * 1.9,
+        appear: this.switchAt + 0.25 + ((r - 1.15) / (outer - 1.15)) * 1.1 + rnd() * 0.6,
         lonely: rnd() < 0.2,
       });
     }
@@ -735,13 +741,6 @@ export class HeroNetwork {
     const er = this.eyeR;
     const D = 14;
 
-    // the intro figure recedes into the distance and fades
-    const figA = 1 - smooth(clamp((st - 1.1) / 1.5, 0, 1));
-    if (figA > 0.01) {
-      const rot = mulM3(rotX3(0.35 * k), mulM3(rotY3(0.28 * k), rotZ3(0.12 * k)));
-      this.drawFigure(ctx, 0, -0.8 * k, -9 * k, rot, 1 - 0.5 * k, figA, labelA, zoom, t, 1.7, k);
-    }
-
     // the dots spinning around the portrait
     const n = this.swarmDots.length;
     const dx = new Float32Array(n);
@@ -755,7 +754,7 @@ export class HeroNetwork {
       const py = Math.sin(th) * rr;
       const cr = Math.cos(d.roll), sr = Math.sin(d.roll);
       const qx = px * cr - py * sr;
-      const qy = px * sr + py * cr;
+      const qy = px * sr + py * cr + d.yo + 0.06 * Math.sin(t * 0.5 + d.phase) * (d.r / 5.75);
       const wy = qy * Math.cos(d.inc);
       const wz = qy * Math.sin(d.inc);
       const s = Math.min(2.4, zoom * D / Math.max(1.2, D - wz));
@@ -793,6 +792,47 @@ export class HeroNetwork {
       ctx.arc(dx[i], dy[i], Math.max(0.4, d.size * dsz[i]), 0, TAU);
       ctx.fill();
     }
+
+    // the intro figure goes back into depth — and stays there, never fading,
+    // still drifting and tumbling with the swarm around the portrait. It is
+    // drawn over the web so it stays the centre of the plate.
+    const rot = mulM3(
+      rotX3(0.35 * k + 0.22 * k * Math.sin(t * 0.27)),
+      mulM3(
+        rotY3(0.28 * k + 0.18 * k * Math.sin(t * 0.21 + 1)),
+        rotZ3(0.12 * k + 0.14 * k * Math.sin(t * 0.17)),
+      ),
+    );
+    this.drawFigure(
+      ctx,
+      0.18 * k * Math.sin(t * 0.16),
+      -0.8 * k + 0.16 * k * Math.sin(t * 0.41),
+      -4 * k,
+      rot,
+      1 - 0.05 * k,
+      1,
+      labelA,
+      zoom,
+      t,
+      1.7,
+      0,
+    );
+
+    // pulses already on the wire when the figure let go finish their trip
+    for (const e of this.edges) {
+      if (e.pulseT < 0) continue;
+      const u0 = (t - e.pulseT) / e.pulseDur;
+      if (u0 < 0 || u0 > 1) continue;
+      const u = e.dir > 0 ? u0 : 1 - u0;
+      const v = 1 - u;
+      const x = v * v * e.ax + 2 * v * u * e.cx + u * u * e.bx;
+      const y = v * v * e.ay + 2 * v * u * e.cy + u * u * e.by;
+      ctx.globalAlpha = 0.95;
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.arc(x, y, 2.3, 0, TAU);
+      ctx.fill();
+    }
   }
 
   /**
@@ -823,8 +863,8 @@ export class HeroNetwork {
 
     for (let i = 0; i < n; i++) {
       const nd = this.nodes[i];
-      const lx = (nd.x - eye.x) / er;
-      const ly = (nd.y - eye.y) / er;
+      const lx = (nd.x - eye.x + Math.sin(t * 0.21 + nd.phase) * 2.2) / er;
+      const ly = (nd.y - eye.y + Math.cos(t * 0.17 + nd.phase * 1.3) * 2.2) / er;
       const wp = h(i, 4) * TAU;
       const wf = 0.35 + h(i, 5) * 0.5;
       const jx = (h(i, 1) - 0.5) * 0.55 + Math.sin(t * wf + wp) * 0.28;
@@ -881,9 +921,10 @@ export class HeroNetwork {
       }
       const midS = Math.min(2.4, zoom * D / Math.max(1.2, D - CZ));
       const dep = clamp(midS / zoom, 0.5, 1.2);
+      const inkD = clamp(dep * 1.25, 0.75, 1.2);
       ctx.strokeStyle = e.accent ? accent : ink;
-      ctx.globalAlpha = (e.accent ? 0.5 : 0.42) * alpha * dep;
-      ctx.lineWidth = Math.max(0.45, (e.accent ? 1.1 : 1) * scale * zoom * dep);
+      ctx.globalAlpha = (e.accent ? 0.5 : 0.42) * alpha * inkD;
+      ctx.lineWidth = Math.max(0.55, (e.accent ? 1.1 : 1) * scale * zoom * inkD);
       ctx.stroke();
     }
 
@@ -911,6 +952,17 @@ export class HeroNetwork {
         ctx.moveTo(sx[i] - r, sy[i]); ctx.lineTo(sx[i] + r, sy[i]);
         ctx.moveTo(sx[i] - r * 0.72, sy[i] - r * 0.72); ctx.lineTo(sx[i] + r * 0.72, sy[i] + r * 0.72);
         ctx.moveTo(sx[i] - r * 0.72, sy[i] + r * 0.72); ctx.lineTo(sx[i] + r * 0.72, sy[i] - r * 0.72);
+        ctx.stroke();
+      }
+
+      const age = t - nd.pulse;
+      if (age >= 0 && age < 1.1) {
+        const q = age / 1.1;
+        ctx.globalAlpha = (1 - q) * 0.45 * alpha;
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.arc(sx[i], sy[i], 7 + 16 * q, 0, TAU);
         ctx.stroke();
       }
 
