@@ -9,6 +9,12 @@
    travels the wires: an ink pulse runs edge to edge and lights the
    node it reaches, so the diagram never sits still.
 
+   And the easter egg: once the last wire is drawn the diagram holds
+   for five seconds — then the figure itself lifts off its place and
+   joins a swarm of figures like it: the same node-edge network,
+   smaller, each turning on its own inclined orbit in depth while the
+   plate pulls back.
+
    Drawn on a 2D canvas — no meshes, no shader, no images. The
    medallion is plain HTML (first paint and the centre), the vellum is
    its own canvas. Pauses offscreen and on hidden tabs, disposes on
@@ -16,11 +22,13 @@
    finished still.
 —————————————————————————————————————————————— */
 
+
 import { PAPERS, drawPaper, type PaperPal } from './paper';
 
 const TAU = Math.PI * 2;
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 const easeOut = (t: number) => 1 - Math.pow(1 - t, 3);
+const smooth = (t: number) => t * t * (3 - 2 * t);
 
 const LABELS_WIDE = ['email', 'sheets', 'shop', 'crm', 'calendar', 'invoices', 'drive', 'chat'];
 const LABELS_NARROW = ['email', 'sheets', 'shop', 'crm', 'invoices'];
@@ -65,6 +73,47 @@ interface HEdge {
   dir: number;
 }
 
+/** One of the network figures waiting in the paper for the swarm. */
+interface SwarmFigure {
+  r: number;       // orbit radius, in eye radii
+  a: number;       // angle in the orbit plane
+  w: number;       // angular speed
+  inc: number;     // orbit inclination (rad)
+  roll: number;    // where that inclined orbit is turned to
+  scale: number;   // figure size, relative to the full diagram
+  rx: number; ry: number; rz: number;  // the figure's own 3D orientation
+  spin: number;    // its own rotation speed
+  seed: number;
+  phase: number;
+  appear: number;
+}
+
+type M3 = [number, number, number, number, number, number, number, number, number];
+const rotX3 = (a: number): M3 => {
+  const c = Math.cos(a), s = Math.sin(a);
+  return [1, 0, 0, 0, c, -s, 0, s, c];
+};
+const rotY3 = (a: number): M3 => {
+  const c = Math.cos(a), s = Math.sin(a);
+  return [c, 0, s, 0, 1, 0, -s, 0, c];
+};
+const rotZ3 = (a: number): M3 => {
+  const c = Math.cos(a), s = Math.sin(a);
+  return [c, -s, 0, s, c, 0, 0, 0, 1];
+};
+const mulM3 = (a: M3, b: M3): M3 => {
+  const o = [0, 0, 0, 0, 0, 0, 0, 0, 0] as M3;
+  for (let r = 0; r < 3; r++)
+    for (let c = 0; c < 3; c++)
+      o[r * 3 + c] = a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c];
+  return o;
+};
+const applyM3 = (m: M3, x: number, y: number, z: number): [number, number, number] => [
+  m[0] * x + m[1] * y + m[2] * z,
+  m[3] * x + m[4] * y + m[5] * z,
+  m[6] * x + m[7] * y + m[8] * z,
+];
+
 export class HeroNetwork {
   private el: HTMLElement;
   private groundC: HTMLCanvasElement;
@@ -90,6 +139,8 @@ export class HeroNetwork {
 
   private nodes: HNode[] = [];
   private edges: HEdge[] = [];
+  private switchAt = Infinity;
+  private swarmFigures: SwarmFigure[] = [];
 
   private ptrNdc = { x: -2, y: -2 };
   private ptrIn = false;
@@ -287,6 +338,34 @@ export class HeroNetwork {
 
     this.nodes = nodes;
     this.edges = edges;
+
+    // the hold after the last wire, then the easter egg
+    let wireEnd = 0;
+    for (const e of edges) wireEnd = Math.max(wireEnd, e.t0 + e.dur);
+    this.switchAt = wireEnd + 5;
+
+    // the network figures waiting in the paper, on their own inclined orbits
+    const nFig = narrow ? 12 : 26;
+    const figs: SwarmFigure[] = [];
+    for (let i = 0; i < nFig; i++) {
+      const r = 1.5 + Math.pow(rnd(), 1.05) * 5.2;
+      figs.push({
+        r,
+        a: rnd() * TAU,
+        w: (rnd() < 0.3 ? -1 : 1) * clamp(2.75 / (r + 0.55), 0.28, 2.0) * 0.62,
+        inc: 0.1 + 1.3 * rnd(),
+        roll: rnd() * TAU,
+        scale: 0.07 + rnd() * 0.11,
+        rx: (rnd() - 0.5) * 1.5,
+        ry: (rnd() - 0.5) * 1.5,
+        rz: (rnd() - 0.5) * 0.9,
+        spin: (rnd() - 0.5) * 0.35,
+        seed: rnd() * 100,
+        phase: rnd() * TAU,
+        appear: this.switchAt + rnd() * 1.8,
+      });
+    }
+    this.swarmFigures = figs;
   }
 
   /* ————— wiring ————— */
@@ -415,10 +494,11 @@ export class HeroNetwork {
   /** Work travels the finished wires: one pulse at a time per edge. */
   private step() {
     const t = this.simT;
+    const stopped = t >= this.switchAt;
     for (const e of this.edges) {
       if (t < e.t0 + e.dur) continue;
       if (e.pulseT < 0) {
-        if (t >= e.next) {
+        if (!stopped && t >= e.next) {
           e.pulseT = t;
           e.pulseDur = clamp(e.len / 160, 0.8, 2.4);
           e.dir = Math.random() < 0.5 ? 1 : -1;
@@ -447,6 +527,34 @@ export class HeroNetwork {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
 
+    const st = t - this.switchAt;
+    if (st < 0) this.drawDiagram(ctx, t);
+    else this.drawSwarm(ctx, t, st);
+
+    ctx.globalAlpha = 1;
+
+    /* the copy block is a quiet zone: erase what falls behind it, softly */
+    const c = this.copyBox;
+    if (c.w > 0) {
+      const cx = c.x + c.w / 2;
+      const cy = c.y + c.h / 2;
+      const rad = Math.max(c.w, c.h) * 0.72;
+      const g = ctx.createRadialGradient(cx, cy, rad * 0.28, cx, cy, rad);
+      g.addColorStop(0, 'rgba(0,0,0,0.97)');
+      g.addColorStop(0.6, 'rgba(0,0,0,0.82)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.fillStyle = g;
+      ctx.fillRect(c.x - c.w * 0.2, c.y - c.h * 0.3, c.w * 1.4, c.h * 1.6);
+      ctx.globalCompositeOperation = 'source-over';
+    }
+
+    if (!this.live) this.live = true;
+  }
+
+  /* ————— the diagram, while it is being wired ————— */
+
+  private drawDiagram(ctx: CanvasRenderingContext2D, t: number) {
     const ink = this.pal.ink;
     const accent = this.pal.accent;
 
@@ -548,26 +656,197 @@ export class HeroNetwork {
         ctx.fillText(nd.label, x, y - 13);
       }
     }
+  }
 
-    ctx.globalAlpha = 1;
+  /* ————— the easter egg: the network lets go and joins its own swarm ————— */
 
-    /* the copy block is a quiet zone: erase what falls behind it, softly */
-    const c = this.copyBox;
-    if (c.w > 0) {
-      const cx = c.x + c.w / 2;
-      const cy = c.y + c.h / 2;
-      const rad = Math.max(c.w, c.h) * 0.72;
-      const g = ctx.createRadialGradient(cx, cy, rad * 0.28, cx, cy, rad);
-      g.addColorStop(0, 'rgba(0,0,0,0.97)');
-      g.addColorStop(0.6, 'rgba(0,0,0,0.82)');
-      g.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.globalCompositeOperation = 'destination-out';
-      ctx.fillStyle = g;
-      ctx.fillRect(c.x - c.w * 0.2, c.y - c.h * 0.3, c.w * 1.4, c.h * 1.6);
-      ctx.globalCompositeOperation = 'source-over';
+  private drawSwarm(ctx: CanvasRenderingContext2D, t: number, st: number) {
+    const k = smooth(clamp(st / 2.2, 0, 1));
+    const zoom = 1 - 0.44 * smooth(clamp(st / 2.6, 0, 1));
+    const spin = st < 1.8 ? (st * st) / (2 * 1.8) : st - 0.9;
+    const labelA = 1 - smooth(clamp(st / 0.8, 0, 1));
+
+    type Placed = {
+      ox: number; oy: number; oz: number;
+      rot: M3; scale: number; alpha: number; labels: number;
+      seed: number; amp: number;
+    };
+    const placed: Placed[] = [];
+
+    // the exact figure lifts off the centre into an orbit of its own
+    {
+      const R0 = 2.4;
+      const a0 = 1.15;
+      const w0 = clamp(2.75 / (R0 + 0.55), 0.28, 2.0) * 0.62;
+      const th = a0 + w0 * spin;
+      const rr = R0 * k * (1 + 0.05 * Math.sin(t * 0.5) * k);
+      const px = Math.cos(th) * rr;
+      const py = Math.sin(th) * rr;
+      const inc = 0.5 * k;
+      const roll = 0.8 * k;
+      const cr = Math.cos(roll), sr = Math.sin(roll);
+      const qx = px * cr - py * sr;
+      const qy = px * sr + py * cr;
+      placed.push({
+        ox: qx,
+        oy: qy * Math.cos(inc) + 0.18 * Math.sin(t * 0.42) * k,
+        oz: qy * Math.sin(inc),
+        rot: mulM3(
+          rotX3(0.55 * k + 0.18 * k * Math.sin(t * 0.31)),
+          mulM3(
+            rotY3(0.35 * k + 0.15 * k * Math.sin(t * 0.27)),
+            rotZ3(0.2 * k * Math.sin(t * 0.23)),
+          ),
+        ),
+        scale: 1 + (0.11 - 1) * k,
+        alpha: 1,
+        labels: labelA,
+        seed: 1.7,
+        amp: k,
+      });
     }
 
-    if (!this.live) this.live = true;
+    // the swarm of figures like it, surfacing on their own inclined orbits
+    for (const d of this.swarmFigures) {
+      if (t < d.appear) continue;
+      const f = Math.min(1, (t - d.appear) / 0.8);
+      const th = d.a + d.w * spin;
+      const rr = d.r * (1 + 0.06 * Math.sin(t * 0.55 + d.phase));
+      const px = Math.cos(th) * rr;
+      const py = Math.sin(th) * rr;
+      const cr = Math.cos(d.roll), sr = Math.sin(d.roll);
+      const qx = px * cr - py * sr;
+      const qy = px * sr + py * cr;
+      placed.push({
+        ox: qx,
+        oy: qy * Math.cos(d.inc) + 0.22 * Math.sin(t * 0.45 + d.phase),
+        oz: qy * Math.sin(d.inc),
+        rot: mulM3(
+          rotX3(d.rx + d.spin * st + 0.15 * Math.sin(t * 0.33 + d.phase)),
+          mulM3(
+            rotY3(d.ry + 0.13 * Math.sin(t * 0.29 + d.phase * 1.3)),
+            rotZ3(d.rz),
+          ),
+        ),
+        scale: d.scale,
+        alpha: f,
+        labels: 0,
+        seed: d.seed,
+        amp: 1,
+      });
+    }
+
+    placed.sort((p, q) => p.oz - q.oz);
+
+    for (const p of placed) {
+      this.drawFigure(ctx, p.ox, p.oy, p.oz, p.rot, p.scale, p.alpha, p.labels, zoom, t, p.seed, p.amp);
+    }
+  }
+
+  /** Draw one copy of the node-edge figure, transformed into 3D and projected. */
+  private drawFigure(
+    ctx: CanvasRenderingContext2D,
+    ox: number, oy: number, oz: number,
+    rot: M3, scale: number, alpha: number, labelA: number, zoom: number,
+    t: number, seed: number, amp: number,
+  ) {
+    const eye = this.eyeCss;
+    const er = this.eyeR;
+    const D = 14;
+    const ink = this.pal.ink;
+    const accent = this.pal.accent;
+    const n = this.nodes.length;
+    const sx: number[] = [];
+    const sy: number[] = [];
+    const ss: number[] = [];
+
+    const h = (i: number, c: number) => {
+      const x = Math.sin((seed * 13.7 + i * 7.3 + c * 3.1) * 12.9898) * 43758.5453;
+      return x - Math.floor(x);
+    };
+
+    for (let i = 0; i < n; i++) {
+      const nd = this.nodes[i];
+      const lx = (nd.x - eye.x) / er;
+      const ly = (nd.y - eye.y) / er;
+      // each node floats at its own depth and stretches its wires
+      const wp = h(i, 4) * TAU;
+      const wf = 0.35 + h(i, 5) * 0.5;
+      const jx = (h(i, 1) - 0.5) * 0.9 + Math.sin(t * wf + wp) * 0.45;
+      const jy = (h(i, 2) - 0.5) * 0.9 + Math.cos(t * wf * 0.9 + wp * 1.3) * 0.35;
+      const jz = (h(i, 3) - 0.5) * 1.6 + Math.sin(t * wf * 0.8 + wp * 0.7) * 0.6;
+      const p = applyM3(rot, lx + jx * amp, ly + jy * amp, jz * amp);
+      const X = ox + p[0] * scale;
+      const Y = oy + p[1] * scale;
+      const Z = oz + p[2] * scale;
+      const s = Math.min(2.4, zoom * D / Math.max(1.2, D - Z));
+      sx.push(eye.x + X * s * er);
+      sy.push(eye.y + Y * s * er);
+      ss.push(s * scale);
+    }
+
+    // the hub: local (0,0) — the middle of the figure
+    const s0 = Math.min(2.4, zoom * D / Math.max(1.2, D - oz));
+    const hx = eye.x + ox * s0 * er;
+    const hy = eye.y + oy * s0 * er;
+
+    /* the edges */
+    for (let ei = 0; ei < this.edges.length; ei++) {
+      const e = this.edges[ei];
+      if (h(ei, 9) < 0.1 * amp) continue; // a few links missing: no two figures alike
+      const ax = e.aNode < 0 ? hx : sx[e.aNode];
+      const ay = e.aNode < 0 ? hy : sy[e.aNode];
+      const bx = e.bNode < 0 ? hx : sx[e.bNode];
+      const by = e.bNode < 0 ? hy : sy[e.bNode];
+      const clx = (e.cx - eye.x) / er;
+      const cly = (e.cy - eye.y) / er;
+      const cp = applyM3(rot, clx, cly, 0);
+      const CX = ox + cp[0] * scale;
+      const CY = oy + cp[1] * scale;
+      const CZ = oz + cp[2] * scale;
+      const cs = Math.min(2.4, zoom * D / Math.max(1.2, D - CZ));
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.quadraticCurveTo(eye.x + CX * cs * er, eye.y + CY * cs * er, bx, by);
+      ctx.strokeStyle = e.accent ? accent : ink;
+      ctx.globalAlpha = (e.accent ? 0.5 : 0.42) * alpha;
+      ctx.lineWidth = Math.max(0.55, (e.accent ? 1.1 : 1) * scale * zoom);
+      ctx.stroke();
+    }
+
+    /* the nodes */
+    for (let i = 0; i < n; i++) {
+      const nd = this.nodes[i];
+      ctx.globalAlpha = 0.9 * alpha;
+      ctx.strokeStyle = ink;
+      ctx.fillStyle = ink;
+      ctx.lineWidth = Math.max(0.5, 1.2 * ss[i]);
+
+      if (nd.kind === 'service') {
+        const r = Math.max(1.25, 5 * ss[i]);
+        ctx.beginPath();
+        ctx.arc(sx[i], sy[i], r, 0, TAU);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(sx[i], sy[i], Math.max(0.45, 1.5 * ss[i]), 0, TAU);
+        ctx.fill();
+      } else {
+        const r = Math.max(1.9, 6.2 * ss[i]);
+        ctx.beginPath();
+        ctx.moveTo(sx[i], sy[i] - r); ctx.lineTo(sx[i], sy[i] + r);
+        ctx.moveTo(sx[i] - r, sy[i]); ctx.lineTo(sx[i] + r, sy[i]);
+        ctx.moveTo(sx[i] - r * 0.72, sy[i] - r * 0.72); ctx.lineTo(sx[i] + r * 0.72, sy[i] + r * 0.72);
+        ctx.moveTo(sx[i] - r * 0.72, sy[i] + r * 0.72); ctx.lineTo(sx[i] + r * 0.72, sy[i] - r * 0.72);
+        ctx.stroke();
+      }
+
+      if (labelA > 0.01 && nd.label) {
+        ctx.globalAlpha = 0.8 * labelA * alpha;
+        ctx.fillStyle = ink;
+        ctx.font = 'italic 500 16px "EB Garamond", Georgia, serif';
+        ctx.fillText(nd.label, sx[i], sy[i] - 13);
+      }
+    }
   }
 
   /** The sheet recedes as the page scrolls past it, as the old plate
@@ -603,7 +882,8 @@ export class HeroNetwork {
 
   private still() {
     if (!this.ctx) return;
-    this.simT = 30;
+    // the finished diagram, before the easter egg starts
+    this.simT = this.switchAt - 1;
     this.yawE = 0;
     this.pitchE = 0;
     this.draw();
@@ -633,6 +913,8 @@ export class HeroNetwork {
     return {
       nodes: this.nodes.length,
       edges: this.edges.length,
+      switchAt: +this.switchAt.toFixed(1),
+      swarmFigures: this.swarmFigures.length,
       fps: +this.fps.toFixed(1),
       frameMs: +this.frameMs.toFixed(2),
       live: this.live,
