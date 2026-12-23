@@ -140,7 +140,7 @@ export class HeroNetwork {
   private edges: HEdge[] = [];
   private switchAt = Infinity;
   private swarmDots: SwarmDot[] = [];
-  private swarmLinks: { a: number; b: number; start: number; end: number }[] = [];
+  private swarmLinks: { a: number; b: number; start: number; end: number; peak: number }[] = [];
   private dotX: Float32Array | null = null;
   private dotY: Float32Array | null = null;
 
@@ -512,39 +512,63 @@ export class HeroNetwork {
     if (t >= this.switchAt) this.stepLinks(t);
   }
 
-  /** Local links: neighbours connect, fade in, live a while, fade out. */
+  /** Local links: neighbours connect, fade in, live a while, fade out —
+      and a share of them never reach full strength, staying ghost threads
+      that weave the dots into a web. */
   private stepLinks(t: number) {
     const links = this.swarmLinks;
     for (let i = links.length - 1; i >= 0; i--) {
       if (t >= links[i].end) links.splice(i, 1);
     }
     const n = this.swarmDots.length;
-    const target = this.narrow ? 30 : 110;
-    let add = Math.min(4, target - links.length);
+    const target = this.narrow ? 150 : 560;
+    let add = Math.min(10, target - links.length);
     while (add-- > 0 && n > 1) {
       const a = (Math.random() * n) | 0;
       if (this.swarmDots[a].lonely) continue;
       const b = this.linkPartner(a);
       if (b < 0) continue;
-      const start = t + Math.random() * 0.05;
-      links.push({ a, b, start, end: start + 0.9 + Math.random() * 1.8 });
+      const start = t + Math.random() * 0.08;
+      const ghost = Math.random() < 0.4;
+      links.push({
+        a,
+        b,
+        start,
+        end: start + (ghost ? 1.6 + Math.random() * 2.4 : 0.9 + Math.random() * 1.8),
+        peak: ghost ? 0.12 + Math.random() * 0.42 : 1,
+      });
     }
   }
 
-  /** A nearby dot for a — the link is local, not across the whole field. */
+  /** A nearby dot for a — local, with reach that varies, and preferring
+      dots already in the web so links knot together instead of pairing off. */
   private linkPartner(a: number): number {
     const xs = this.dotX, ys = this.dotY;
     if (!xs || !ys) return -1;
     const n = this.swarmDots.length;
     const ax = xs[a], ay = ys[a];
+    const reach = 55 + Math.random() * 65;
+    const r2 = reach * reach;
     const cand: number[] = [];
     for (let i = 0; i < n; i++) {
       if (i === a || this.swarmDots[i].lonely) continue;
       const dx = xs[i] - ax, dy = ys[i] - ay;
-      if (dx * dx + dy * dy < 70 * 70) cand.push(i);
+      if (dx * dx + dy * dy < r2) cand.push(i);
     }
     if (!cand.length) return -1;
-    return cand[(Math.random() * cand.length) | 0];
+    const links = this.swarmLinks;
+    let best = -1, bestScore = -1;
+    for (let k = 0; k < 4; k++) {
+      const c = cand[(Math.random() * cand.length) | 0];
+      let score = 0, dup = false;
+      for (const l of links) {
+        if ((l.a === a && l.b === c) || (l.a === c && l.b === a)) { dup = true; break; }
+        if (l.a === c || l.b === c) score++;
+      }
+      if (dup) continue;
+      if (score > bestScore) { bestScore = score; best = c; }
+    }
+    return best;
   }
 
   /* ————— draw ————— */
@@ -737,14 +761,14 @@ export class HeroNetwork {
     this.dotX = dx;
     this.dotY = dy;
 
-    // local links: they draw on, hold fully opaque, then fade out
+    // local links: they draw on, hold at their own strength, then fade out
     ctx.strokeStyle = ink;
     ctx.lineWidth = 1;
     for (const l of this.swarmLinks) {
       if (t < this.swarmDots[l.a].appear || t < this.swarmDots[l.b].appear) continue;
       const p = smooth(clamp((t - l.start) / 0.35, 0, 1));
       const out = smooth(clamp((l.end - t) / 0.35, 0, 1));
-      const a = Math.min(p, out);
+      const a = Math.min(p, out) * l.peak;
       if (a <= 0.001) continue;
       ctx.globalAlpha = a;
       ctx.beginPath();
