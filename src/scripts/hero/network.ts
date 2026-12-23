@@ -11,9 +11,11 @@
 
    And the easter egg: once the last wire is drawn the diagram holds
    for five seconds — then the figure recedes into the distance and
-   the plate pulls back, revealing a field of ~1400 dots spinning
-   around the portrait in 3D, the old bot-storm density. Links blink
-   between them at random: some dots never connect at all.
+   the plate pulls back, revealing Saturn's rings of dots around the
+   portrait in 3D — a dense flat disk of ~4200 of them in bands with a
+   gap. Local links blink on and off between neighbours, some never
+   reaching full ink. The figure hangs with them a while, then drifts
+   in and melts away node by node into the ring.
 
    Drawn on a 2D canvas — no meshes, no shader, no images. The
    medallion is plain HTML (first paint and the centre), the vellum is
@@ -86,6 +88,7 @@ interface SwarmDot {
   appear: number;
   lonely: boolean; // never takes a link
   yo: number;      // height off the disk plane, in eye radii
+  op: number;      // baseline opacity of its ring band
 }
 
 type M3 = [number, number, number, number, number, number, number, number, number];
@@ -347,27 +350,37 @@ export class HeroNetwork {
     for (const e of edges) wireEnd = Math.max(wireEnd, e.t0 + e.dur);
     this.switchAt = wireEnd + 5;
 
-    // the swarm: the old bot-storm field — a tilted disk wind of three
-    // spiral arms around the portrait, dense near the eye, thinning out.
-    const nDots = narrow ? 600 : 1400;
+    // the swarm: Saturn's rings around the portrait — a flat, dense disk in
+    // four bands with a clear gap between the inner rings and the A ring,
+    // tilted in depth and turning as one.
+    const nDots = narrow ? 1700 : 4200;
     const dotInc = 1.06;
     const dotRoll = 0.4;
-    const outer = 5.75;
+    const bands = [
+      { lo: 1.25, hi: 1.95, share: 0.16, op: 0.55, sz: 0.8 },   // C ring
+      { lo: 1.95, hi: 3.05, share: 0.46, op: 1, sz: 1 },        // B ring
+      { lo: 3.35, hi: 4.55, share: 0.32, op: 0.85, sz: 0.9 },   // A ring
+      { lo: 4.75, hi: 5.05, share: 0.06, op: 0.5, sz: 0.75 },   // F ring
+    ];
     const dots: SwarmDot[] = [];
     for (let i = 0; i < nDots; i++) {
-      const r = 1.15 + Math.pow(rnd(), 1.2) * (outer - 1.15);
+      let pick = rnd(), bi = 0;
+      while (bi < bands.length - 1 && pick > bands[bi].share) { pick -= bands[bi].share; bi++; }
+      const bd = bands[bi];
+      const r = bd.lo + Math.pow(rnd(), 0.85) * (bd.hi - bd.lo);
       dots.push({
         r,
-        a: (i % 3) * (TAU / 3) + 2.8 * Math.log(r + 0.6) + (rnd() - 0.5) * 0.45,
-        w: 0.34 + 0.5 * (1 - r / outer) + rnd() * 0.06,
+        a: rnd() * TAU,
+        w: 0.3 + 0.55 * (1 - (r - 1.25) / 3.8) + rnd() * 0.05,
         inc: dotInc,
         roll: dotRoll,
-        yo: (rnd() - 0.5) * (0.2 + 0.4 * (r / outer)),
-        size: 0.8 + rnd() * 1.7,
-        accent: rnd() < 0.12,
+        yo: (rnd() - 0.5) * (0.12 + 0.16 * (r / 5)),
+        size: (0.8 + rnd() * 1.5) * bd.sz,
+        accent: rnd() < 0.1,
         phase: rnd() * TAU,
-        appear: this.switchAt + 0.25 + ((r - 1.15) / (outer - 1.15)) * 1.1 + rnd() * 0.6,
+        appear: this.switchAt + 0.2 + ((r - 1.25) / 3.8) * 1.2 + rnd() * 0.5,
         lonely: rnd() < 0.2,
+        op: bd.op,
       });
     }
     this.swarmDots = dots;
@@ -527,7 +540,7 @@ export class HeroNetwork {
       if (t >= links[i].end) links.splice(i, 1);
     }
     const n = this.swarmDots.length;
-    const target = this.narrow ? 150 : 560;
+    const target = this.narrow ? 220 : 820;
     let add = Math.min(10, target - links.length);
     while (add-- > 0 && n > 1) {
       const a = (Math.random() * n) | 0;
@@ -754,7 +767,7 @@ export class HeroNetwork {
       const py = Math.sin(th) * rr;
       const cr = Math.cos(d.roll), sr = Math.sin(d.roll);
       const qx = px * cr - py * sr;
-      const qy = px * sr + py * cr + d.yo + 0.06 * Math.sin(t * 0.5 + d.phase) * (d.r / 5.75);
+      const qy = px * sr + py * cr + d.yo + 0.05 * Math.sin(t * 0.5 + d.phase) * (d.r / 5);
       const wy = qy * Math.cos(d.inc);
       const wz = qy * Math.sin(d.inc);
       const s = Math.min(2.4, zoom * D / Math.max(1.2, D - wz));
@@ -786,37 +799,40 @@ export class HeroNetwork {
       const d = this.swarmDots[i];
       if (t < d.appear) continue;
       const f = Math.min(1, (t - d.appear) / 0.8);
-      ctx.globalAlpha = f * (0.55 + 0.35 * Math.sin(t * 0.3 + d.phase) ** 2);
+      ctx.globalAlpha = f * d.op * (0.55 + 0.35 * Math.sin(t * 0.3 + d.phase) ** 2);
       ctx.fillStyle = d.accent ? accent : ink;
       ctx.beginPath();
       ctx.arc(dx[i], dy[i], Math.max(0.4, d.size * dsz[i]), 0, TAU);
       ctx.fill();
     }
 
-    // the intro figure goes back into depth — and stays there, never fading,
-    // still drifting and tumbling with the swarm around the portrait. It is
-    // drawn over the web so it stays the centre of the plate.
-    const rot = mulM3(
-      rotX3(0.35 * k + 0.22 * k * Math.sin(t * 0.27)),
-      mulM3(
-        rotY3(0.28 * k + 0.18 * k * Math.sin(t * 0.21 + 1)),
-        rotZ3(0.12 * k + 0.14 * k * Math.sin(t * 0.17)),
-      ),
-    );
-    this.drawFigure(
-      ctx,
-      0.18 * k * Math.sin(t * 0.16),
-      -0.8 * k + 0.16 * k * Math.sin(t * 0.41),
-      -4 * k,
-      rot,
-      1 - 0.05 * k,
-      1,
-      labelA,
-      zoom,
-      t,
-      1.7,
-      0,
-    );
+    // the intro figure goes back into depth, hangs there a moment, then
+    // drifts into the rings and melts away node by node
+    const melt = smooth(clamp((st - 4.2) / 2.4, 0, 1));
+    if (melt < 1) {
+      const rot = mulM3(
+        rotX3(0.35 * k + 0.22 * k * Math.sin(t * 0.27) + 0.3 * melt),
+        mulM3(
+          rotY3(0.28 * k + 0.18 * k * Math.sin(t * 0.21 + 1)),
+          rotZ3(0.12 * k + 0.14 * k * Math.sin(t * 0.17) + 0.2 * melt),
+        ),
+      );
+      this.drawFigure(
+        ctx,
+        0.18 * k * Math.sin(t * 0.16),
+        -0.8 * k + 0.16 * k * Math.sin(t * 0.41) + 0.5 * melt,
+        -4 * k + 1.4 * melt,
+        rot,
+        (1 - 0.05 * k) * (1 + 0.5 * melt),
+        1,
+        labelA,
+        zoom,
+        t,
+        1.7,
+        0,
+        melt,
+      );
+    }
 
     // pulses already on the wire when the figure let go finish their trip
     for (const e of this.edges) {
@@ -844,7 +860,7 @@ export class HeroNetwork {
     ctx: CanvasRenderingContext2D,
     ox: number, oy: number, oz: number,
     rot: M3, scale: number, alpha: number, labelA: number, zoom: number,
-    t: number, seed: number, amp: number,
+    t: number, seed: number, amp: number, melt = 0,
   ) {
     const eye = this.eyeCss;
     const er = this.eyeR;
@@ -889,6 +905,8 @@ export class HeroNetwork {
     for (let ei = 0; ei < this.edges.length; ei++) {
       const e = this.edges[ei];
       if (h(ei, 9) < 0.08 * amp) continue;
+      const edA = 1 - smooth(clamp((melt - h(ei, 33) * 0.5) / 0.42, 0, 1));
+      if (edA <= 0.001) continue;
 
       const l0x = e.aNode < 0 ? 0 : wx[e.aNode];
       const l0y = e.aNode < 0 ? 0 : wy[e.aNode];
@@ -923,7 +941,7 @@ export class HeroNetwork {
       const dep = clamp(midS / zoom, 0.5, 1.2);
       const inkD = clamp(dep * 1.25, 0.75, 1.2);
       ctx.strokeStyle = e.accent ? accent : ink;
-      ctx.globalAlpha = (e.accent ? 0.5 : 0.42) * alpha * inkD;
+      ctx.globalAlpha = (e.accent ? 0.5 : 0.42) * alpha * inkD * edA;
       ctx.lineWidth = Math.max(0.55, (e.accent ? 1.1 : 1) * scale * zoom * inkD);
       ctx.stroke();
     }
@@ -931,8 +949,10 @@ export class HeroNetwork {
     /* the nodes: dots first, depth-shaded */
     for (let i = 0; i < n; i++) {
       const nd = this.nodes[i];
+      const ndA = 1 - smooth(clamp((melt - h(i, 31) * 0.5) / 0.42, 0, 1));
+      if (ndA <= 0.001) continue;
       const dep = clamp(sn[i] / zoom, 0.5, 1.25);
-      ctx.globalAlpha = 0.9 * alpha * dep;
+      ctx.globalAlpha = 0.9 * alpha * dep * ndA;
       ctx.strokeStyle = ink;
       ctx.fillStyle = ink;
       ctx.lineWidth = Math.max(0.45, 1.2 * ss[i] * dep);
@@ -958,7 +978,7 @@ export class HeroNetwork {
       const age = t - nd.pulse;
       if (age >= 0 && age < 1.1) {
         const q = age / 1.1;
-        ctx.globalAlpha = (1 - q) * 0.45 * alpha;
+        ctx.globalAlpha = (1 - q) * 0.45 * alpha * ndA;
         ctx.strokeStyle = accent;
         ctx.lineWidth = 1.3;
         ctx.beginPath();
@@ -967,7 +987,7 @@ export class HeroNetwork {
       }
 
       if (labelA > 0.01 && nd.label) {
-        ctx.globalAlpha = 0.8 * labelA * alpha;
+        ctx.globalAlpha = 0.8 * labelA * alpha * ndA;
         ctx.fillStyle = ink;
         ctx.font = 'italic 500 16px "EB Garamond", Georgia, serif';
         ctx.fillText(nd.label, sx[i], sy[i] - 13);
