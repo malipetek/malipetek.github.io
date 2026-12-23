@@ -1,0 +1,678 @@
+/* ————————————————————————————————————————————————
+   HERO — THE ORCHESTRATION.
+
+   A vellum sheet (paper.ts) carrying a living wiring diagram. Around
+   the portrait stand the services a small business already runs
+   (email, sheets, shop, crm, …) and a handful of agents. The agents
+   wire them: first the spokes to the portrait, then the mesh, pair by
+   pair, until every service is connected to every other. Work then
+   travels the wires: an ink pulse runs edge to edge and lights the
+   node it reaches, so the diagram never sits still.
+
+   Drawn on a 2D canvas — no meshes, no shader, no images. The
+   medallion is plain HTML (first paint and the centre), the vellum is
+   its own canvas. Pauses offscreen and on hidden tabs, disposes on
+   pagehide, remounts from the bfcache; reduced motion gets one
+   finished still.
+—————————————————————————————————————————————— */
+
+import { PAPERS, drawPaper, type PaperPal } from './paper';
+
+const TAU = Math.PI * 2;
+const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
+const easeOut = (t: number) => 1 - Math.pow(1 - t, 3);
+
+const LABELS_WIDE = ['email', 'sheets', 'shop', 'crm', 'calendar', 'invoices', 'drive', 'chat'];
+const LABELS_NARROW = ['email', 'sheets', 'shop', 'crm', 'invoices'];
+
+/** Small deterministic PRNG, so the diagram lays out the same on every load. */
+function mulberry32(a: number) {
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+interface HNode {
+  x: number;
+  y: number;
+  r: number;
+  kind: 'service' | 'agent';
+  label?: string;
+  /** when it fades in (seconds since mount) */
+  appear: number;
+  phase: number;
+  /** when a pulse last arrived */
+  pulse: number;
+}
+
+interface HEdge {
+  ax: number; ay: number;
+  bx: number; by: number;
+  cx: number; cy: number;
+  t0: number;
+  dur: number;
+  accent: boolean;
+  aNode: number;
+  bNode: number;
+  len: number;
+  next: number;
+  pulseT: number;
+  pulseDur: number;
+  dir: number;
+}
+
+export class HeroNetwork {
+  private el: HTMLElement;
+  private groundC: HTMLCanvasElement;
+  private webC: HTMLCanvasElement;
+  private medalEl: HTMLElement;
+  private copyEl: HTMLElement;
+  private marginaliaEl: HTMLElement;
+
+  private ctx: CanvasRenderingContext2D | null = null;
+  private reduced: boolean;
+  private theme: 'light' | 'dark' =
+    document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+  private pal: PaperPal = PAPERS[this.theme];
+
+  private w = 0; private h = 0; private W = 0; private H = 0;
+  private dpr = 1;
+  private narrow = false;
+  private heroDocTop = 0;
+  private eyeCss = { x: 0, y: 0 };
+  private eyeR = 80;
+  private copyBox = { x: 0, y: 0, w: 0, h: 0 };
+  private avoid: { x: number; y: number; w: number; h: number }[] = [];
+
+  private nodes: HNode[] = [];
+  private edges: HEdge[] = [];
+
+  private ptrNdc = { x: -2, y: -2 };
+  private ptrIn = false;
+  private yawE = 0;
+  private pitchE = 0;
+
+  private simT = 0;
+  private raf = 0;
+  private running = false;
+  private visible = true;
+  private fps = 0; private frames = 0; private fpsT = 0;
+  private frameMs = 0;
+  private lastT = 0;
+  private live = false;
+  private liveEase = 0;
+  private disposed = false;
+  private resizeTimer = 0;
+
+  private io?: IntersectionObserver;
+  private mo?: MutationObserver;
+  private ro?: ResizeObserver;
+
+  constructor(el: HTMLElement) {
+    this.el = el;
+    this.reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const q = <T extends HTMLElement>(s: string) => el.querySelector<T>(s)!;
+    this.groundC = q<HTMLCanvasElement>('.hero-ground');
+    this.webC = q<HTMLCanvasElement>('.hero-web');
+    this.medalEl = q('.hero-medal');
+    this.copyEl = q('.hero-copy');
+    this.marginaliaEl = q('.hero-marginalia');
+
+    // A handhold for verifying the plate from the console.
+    (window as unknown as Record<string, unknown>).__heroNetwork = this;
+
+    this.measure();
+    this.ctx = this.webC.getContext('2d');
+    this.buildPaper();
+    this.layout();
+    this.wire();
+
+    if (this.reduced) {
+      this.still();
+    } else {
+      this.start();
+    }
+  }
+
+  /* ————— sizing ————— */
+
+  private measure() {
+    const rect = this.el.getBoundingClientRect();
+    this.w = rect.width;
+    this.h = rect.height;
+    this.narrow = this.w < 760;
+    this.dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    if (this.w * this.dpr > 2200) this.dpr = 2200 / this.w;
+    this.W = Math.max(2, Math.round(this.w * this.dpr));
+    this.H = Math.max(2, Math.round(this.h * this.dpr));
+    this.heroDocTop = rect.top + window.scrollY;
+    this.groundC.width = this.W;
+    this.groundC.height = this.H;
+    this.webC.width = this.W;
+    this.webC.height = this.H;
+
+    // the portrait sits where the HTML medallion is
+    this.eyeCss.x = this.medalEl.offsetLeft;
+    this.eyeCss.y = this.medalEl.offsetTop;
+    const disc = this.el.querySelector<HTMLElement>('.medal-disc');
+    this.eyeR = Math.max(20, (disc?.offsetWidth ?? 150) / 2);
+
+    // the copy block is a quiet zone; marginalia chips are avoided too
+    const rel = (n: Element) => {
+      const r = n.getBoundingClientRect();
+      return { x: r.left - rect.left, y: r.top - rect.top, w: r.width, h: r.height };
+    };
+    this.copyBox = rel(this.copyEl);
+    this.avoid = [this.copyBox];
+    for (const sel of ['.hm-note', '.hm-tl', '.hm-tr']) {
+      const n = this.el.querySelector(sel);
+      if (n && n.getClientRects().length) this.avoid.push(rel(n));
+    }
+  }
+
+  private buildPaper() {
+    const ctx = this.groundC.getContext('2d');
+    if (ctx) drawPaper(ctx, this.W, this.H, this.pal);
+  }
+
+  /* ————— the diagram: services, agents, and the wires between them ————— */
+
+  private layout() {
+    const { w, h } = this;
+    if (w < 10 || h < 10) return;
+
+    const narrow = this.narrow;
+    const rnd = mulberry32(narrow ? 0x5eed1 : 0x51f15e);
+    const eye = this.eyeCss;
+    const er = this.eyeR;
+    const labels = narrow ? LABELS_NARROW : LABELS_WIDE;
+    const nAgents = narrow ? 3 : 5;
+    const minSvc = narrow ? 64 : 150;
+    const minAg = narrow ? 44 : 100;
+
+    const blocked = (x: number, y: number, pad: number) =>
+      this.avoid.some(
+        (r) => x > r.x - pad && x < r.x + r.w + pad && y > r.y - pad && y < r.y + r.h + pad,
+      );
+
+    const nodes: HNode[] = [];
+    const place = (minDist: number): { x: number; y: number } | null => {
+      for (let k = 0; k < 5000; k++) {
+        const x = w * (0.035 + rnd() * 0.93);
+        const y = h * (0.06 + rnd() * 0.88);
+        if (blocked(x, y, narrow ? 26 : 48)) continue;
+        if (Math.hypot(x - eye.x, y - eye.y) < er * (narrow ? 1.75 : 2.0)) continue;
+        if (nodes.some((n) => Math.hypot(n.x - x, n.y - y) < minDist)) continue;
+        return { x, y };
+      }
+      return null;
+    };
+
+    labels.forEach((label, i) => {
+      const p = place(minSvc);
+      if (p) {
+        nodes.push({
+          x: p.x, y: p.y, r: 5, kind: 'service', label,
+          appear: 0.15 + i * 0.15, phase: rnd() * TAU, pulse: -99,
+        });
+      }
+    });
+
+    for (let i = 0; i < nAgents; i++) {
+      const p = place(minAg);
+      if (p) {
+        nodes.push({
+          x: p.x, y: p.y, r: 6, kind: 'agent',
+          appear: 0.9 + i * 0.24, phase: rnd() * TAU, pulse: -99,
+        });
+      }
+    }
+
+    const edges: HEdge[] = [];
+    const svc: number[] = [];
+    const ag: number[] = [];
+    nodes.forEach((n, i) => (n.kind === 'service' ? svc : ag).push(i));
+
+    const add = (a: number, b: number, t0: number, accent: boolean, bendK: number) => {
+      const A = a < 0 ? eye : nodes[a];
+      const B = b < 0 ? eye : nodes[b];
+      const dx = B.x - A.x;
+      const dy = B.y - A.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const bend = (rnd() * 2 - 1) * clamp(len * 0.16, 10, 55) * bendK;
+      const nx = -dy / len;
+      const ny = dx / len;
+      edges.push({
+        ax: A.x, ay: A.y, bx: B.x, by: B.y,
+        cx: (A.x + B.x) / 2 + nx * bend,
+        cy: (A.y + B.y) / 2 + ny * bend,
+        t0, dur: 0.85, accent, aNode: a, bNode: b, len,
+        next: t0 + 0.85 + 0.7 + rnd() * 2.4,
+        pulseT: -1, pulseDur: 1, dir: 1,
+      });
+    };
+
+    // the portrait first: a spoke from every service to the eye
+    svc.forEach((i, k) => add(i, -1, 0.45 + k * 0.22, false, 0.4));
+
+    // then the mesh: every pair of services, drawn in a shuffled order
+    const pairs: [number, number][] = [];
+    for (let i = 0; i < svc.length; i++)
+      for (let j = i + 1; j < svc.length; j++) pairs.push([svc[i], svc[j]]);
+    for (let i = pairs.length - 1; i > 0; i--) {
+      const j = Math.floor(rnd() * (i + 1));
+      [pairs[i], pairs[j]] = [pairs[j], pairs[i]];
+    }
+    const nPairs = pairs.length || 1;
+    pairs.forEach(([a, b], k) => {
+      add(a, b, 1.25 + (k / nPairs) * 6.6, rnd() < 0.12, 1);
+    });
+
+    // the agents: each wires itself to its three nearest services
+    ag.forEach((ai, k) => {
+      const near = svc
+        .slice()
+        .sort(
+          (p, q) =>
+            Math.hypot(nodes[p].x - nodes[ai].x, nodes[p].y - nodes[ai].y) -
+            Math.hypot(nodes[q].x - nodes[ai].x, nodes[q].y - nodes[ai].y),
+        )
+        .slice(0, 3);
+      near.forEach((s, m) => add(ai, s, 2.0 + k * 0.7 + m * 0.25, m === 0, 0.8));
+    });
+
+    this.nodes = nodes;
+    this.edges = edges;
+  }
+
+  /* ————— wiring ————— */
+
+  private wire() {
+    const el = this.el;
+    el.addEventListener('pointermove', this.onPtr);
+    el.addEventListener('pointerleave', this.onLeave);
+
+    if (!this.reduced) {
+      this.io = new IntersectionObserver(
+        (es) => {
+          this.visible = es[0].isIntersecting;
+          this.sync();
+        },
+        { rootMargin: '120px' },
+      );
+      this.io.observe(el);
+      document.addEventListener('visibilitychange', this.onVis);
+    }
+
+    // candlelight: the pens change with the theme
+    this.mo = new MutationObserver(this.onTheme);
+    this.mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+
+    this.ro = new ResizeObserver(() => {
+      clearTimeout(this.resizeTimer);
+      this.resizeTimer = window.setTimeout(() => {
+        if (this.disposed) return;
+        this.measure();
+        this.buildPaper();
+        this.layout();
+        if (this.reduced) this.still();
+      }, 220);
+    });
+    this.ro.observe(el);
+
+    // the serif italic labels come with the fonts; a still is redrawn then
+    document.fonts?.ready.then(() => {
+      if (this.disposed) return;
+      if (this.reduced) this.still();
+    });
+
+    // plain MPA navigation (no ClientRouter in Base.astro): tear down on pagehide
+    window.addEventListener('pagehide', this.dispose);
+  }
+
+  private onPtr = (e: PointerEvent) => {
+    const top = this.heroDocTop - window.scrollY;
+    this.ptrNdc.x = (e.clientX / this.w) * 2 - 1;
+    this.ptrNdc.y = -(((e.clientY - top) / this.h) * 2 - 1);
+    this.ptrIn = true;
+  };
+
+  private onLeave = () => {
+    this.ptrIn = false;
+  };
+
+  private onVis = () => this.sync();
+
+  private onTheme = () => {
+    const t = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+    if (t === this.theme) return;
+    this.theme = t;
+    this.pal = PAPERS[t];
+    this.buildPaper();
+    if (this.reduced) this.still();
+  };
+
+  /* ————— the loop ————— */
+
+  private sync() {
+    const active = this.visible && !document.hidden && !this.reduced;
+    if (active && !this.running) {
+      this.running = true;
+      this.raf = requestAnimationFrame(this.tick);
+    } else if (!active && this.running) {
+      this.running = false;
+      cancelAnimationFrame(this.raf);
+    }
+  }
+
+  private start() {
+    this.running = true;
+    this.raf = requestAnimationFrame(this.tick);
+  }
+
+  private tick = (now: number) => {
+    if (!this.running || this.disposed) return;
+    const wall = now * 0.001;
+    let dt = wall - this.lastT;
+    this.lastT = wall;
+    if (dt <= 0 || dt > 0.25) dt = 0.016;
+    dt = Math.min(dt, 0.05);
+    const t0 = performance.now();
+
+    this.simT += dt;
+    this.step();
+
+    // eased pointer parallax: a few pixels of drift
+    const k = 1 - Math.exp(-dt * 3.4);
+    const px = this.ptrIn ? clamp(this.ptrNdc.x, -1, 1) : 0;
+    const py = this.ptrIn ? clamp(this.ptrNdc.y, -1, 1) : 0;
+    this.yawE += (px * 0.06 - this.yawE) * k;
+    this.pitchE += (py * 0.045 - this.pitchE) * k;
+
+    this.draw();
+    this.scrollFade();
+    this.frameMs = this.frameMs
+      ? this.frameMs * 0.92 + (performance.now() - t0) * 0.08
+      : performance.now() - t0;
+
+    this.frames++;
+    if (wall - this.fpsT >= 1) {
+      this.fps = this.frames / (wall - this.fpsT);
+      this.frames = 0;
+      this.fpsT = wall;
+    }
+
+    if (this.live) this.liveEase = Math.min(1, this.liveEase + dt * 0.9);
+    this.webC.style.opacity = (this.liveEase * this.fadeK()).toFixed(3);
+
+    this.raf = requestAnimationFrame(this.tick);
+  };
+
+  /** Work travels the finished wires: one pulse at a time per edge. */
+  private step() {
+    const t = this.simT;
+    for (const e of this.edges) {
+      if (t < e.t0 + e.dur) continue;
+      if (e.pulseT < 0) {
+        if (t >= e.next) {
+          e.pulseT = t;
+          e.pulseDur = clamp(e.len / 160, 0.8, 2.4);
+          e.dir = Math.random() < 0.5 ? 1 : -1;
+          e.next = t + 2.6 + Math.random() * 4.5;
+        }
+      } else if (t >= e.pulseT + e.pulseDur) {
+        e.pulseT = -1;
+        const target = e.dir > 0 ? e.bNode : e.aNode;
+        if (target >= 0) this.nodes[target].pulse = t;
+      }
+    }
+  }
+
+  /* ————— draw ————— */
+
+  private draw() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const { w, h, dpr } = this;
+    const t = this.simT;
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+
+    const ink = this.pal.ink;
+    const accent = this.pal.accent;
+
+    /* the wires: each draws itself in, then stays */
+    for (const e of this.edges) {
+      if (t < e.t0) continue;
+      const p = Math.min(1, (t - e.t0) / e.dur);
+      const pe = easeOut(p);
+      const n = Math.max(2, Math.round(28 * pe));
+      ctx.beginPath();
+      for (let i = 0; i <= n; i++) {
+        const u = (pe * i) / n;
+        const v = 1 - u;
+        const x = v * v * e.ax + 2 * v * u * e.cx + u * u * e.bx;
+        const y = v * v * e.ay + 2 * v * u * e.cy + u * u * e.by;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = e.accent ? accent : ink;
+      ctx.globalAlpha = e.accent ? 0.5 : 0.42;
+      ctx.lineWidth = e.accent ? 1.1 : 1;
+      ctx.stroke();
+
+      if (p < 1) {
+        const u = pe, v = 1 - u;
+        const x = v * v * e.ax + 2 * v * u * e.cx + u * u * e.bx;
+        const y = v * v * e.ay + 2 * v * u * e.cy + u * u * e.by;
+        ctx.globalAlpha = 0.8;
+        ctx.fillStyle = ink;
+        ctx.beginPath();
+        ctx.arc(x, y, 2.2, 0, TAU);
+        ctx.fill();
+      }
+    }
+
+    /* the pulses: a dot of red chalk travelling a wire */
+    for (const e of this.edges) {
+      if (e.pulseT < 0) continue;
+      const u0 = (t - e.pulseT) / e.pulseDur;
+      if (u0 < 0 || u0 > 1) continue;
+      const u = e.dir > 0 ? u0 : 1 - u0;
+      const v = 1 - u;
+      const x = v * v * e.ax + 2 * v * u * e.cx + u * u * e.bx;
+      const y = v * v * e.ay + 2 * v * u * e.cy + u * u * e.by;
+      ctx.globalAlpha = 0.95;
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.arc(x, y, 2.3, 0, TAU);
+      ctx.fill();
+    }
+
+    /* the nodes */
+    for (const nd of this.nodes) {
+      if (t < nd.appear) continue;
+      const a = Math.min(1, (t - nd.appear) / 0.5);
+      const dx = Math.sin(t * 0.21 + nd.phase) * 2.2;
+      const dy = Math.cos(t * 0.17 + nd.phase * 1.3) * 2.2;
+      const x = nd.x + dx;
+      const y = nd.y + dy;
+
+      ctx.globalAlpha = 0.9 * a;
+      ctx.strokeStyle = ink;
+      ctx.fillStyle = ink;
+      ctx.lineWidth = 1.2;
+
+      if (nd.kind === 'service') {
+        ctx.beginPath();
+        ctx.arc(x, y, 5, 0, TAU);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(x, y, 1.5, 0, TAU);
+        ctx.fill();
+      } else {
+        // an agent: a little spark of four crossing strokes
+        const r = 6.2;
+        ctx.beginPath();
+        ctx.moveTo(x, y - r); ctx.lineTo(x, y + r);
+        ctx.moveTo(x - r, y); ctx.lineTo(x + r, y);
+        ctx.moveTo(x - r * 0.72, y - r * 0.72); ctx.lineTo(x + r * 0.72, y + r * 0.72);
+        ctx.moveTo(x - r * 0.72, y + r * 0.72); ctx.lineTo(x + r * 0.72, y - r * 0.72);
+        ctx.stroke();
+      }
+
+      // the ring of an arrival
+      const age = t - nd.pulse;
+      if (age >= 0 && age < 1.1) {
+        const q = age / 1.1;
+        ctx.globalAlpha = (1 - q) * 0.45 * a;
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.arc(x, y, 7 + 16 * q, 0, TAU);
+        ctx.stroke();
+      }
+
+      if (nd.label) {
+        ctx.globalAlpha = 0.8 * a;
+        ctx.fillStyle = ink;
+        ctx.font = 'italic 500 16px "EB Garamond", Georgia, serif';
+        ctx.fillText(nd.label, x, y - 13);
+      }
+    }
+
+    ctx.globalAlpha = 1;
+
+    /* the copy block is a quiet zone: erase what falls behind it, softly */
+    const c = this.copyBox;
+    if (c.w > 0) {
+      const cx = c.x + c.w / 2;
+      const cy = c.y + c.h / 2;
+      const rad = Math.max(c.w, c.h) * 0.72;
+      const g = ctx.createRadialGradient(cx, cy, rad * 0.28, cx, cy, rad);
+      g.addColorStop(0, 'rgba(0,0,0,0.97)');
+      g.addColorStop(0.6, 'rgba(0,0,0,0.82)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.fillStyle = g;
+      ctx.fillRect(c.x - c.w * 0.2, c.y - c.h * 0.3, c.w * 1.4, c.h * 1.6);
+      ctx.globalCompositeOperation = 'source-over';
+    }
+
+    if (!this.live) this.live = true;
+  }
+
+  /** The sheet recedes as the page scrolls past it, as the old plate
+      did — each layer at its own lag, never a hard cut. */
+  private scrollFade() {
+    const scroll = Math.min(window.scrollY, this.h);
+    const prog = clamp((scroll - this.h * 0.12) / (this.h * 0.72), 0, 1);
+    const fade = 1 - prog * prog;
+    const px = this.yawE * 26, py = this.pitchE * 18;
+    this.groundC.style.transform =
+      `translate3d(${(px * 0.35).toFixed(1)}px,${(scroll * 0.05 + py * 0.35).toFixed(1)}px,0)`;
+    this.groundC.style.opacity = fade.toFixed(3);
+    this.webC.style.transform =
+      `translate3d(${px.toFixed(1)}px,${(scroll * 0.14 + py).toFixed(1)}px,0)`;
+    this.medalEl.style.transform =
+      `translate(-50%,-50%) translate3d(${px.toFixed(1)}px,${(scroll * 0.14 + py).toFixed(1)}px,0)`;
+    this.medalEl.style.opacity = fade.toFixed(3);
+    this.marginaliaEl.style.transform =
+      `translate3d(${(px * 0.7).toFixed(1)}px,${(scroll * 0.12 + py * 0.7).toFixed(1)}px,0)`;
+    this.marginaliaEl.style.opacity = fade.toFixed(3);
+    this.copyEl.style.transform =
+      `translate3d(${(px * 0.35).toFixed(1)}px,${(scroll * 0.24 + py * 0.35).toFixed(1)}px,0)`;
+    this.copyEl.style.opacity = fade.toFixed(3);
+  }
+
+  private fadeK() {
+    const scroll = Math.min(window.scrollY, this.h);
+    const prog = clamp((scroll - this.h * 0.12) / (this.h * 0.72), 0, 1);
+    return 1 - prog * prog;
+  }
+
+  /* ————— the still plate (reduced motion) ————— */
+
+  private still() {
+    if (!this.ctx) return;
+    this.simT = 30;
+    this.yawE = 0;
+    this.pitchE = 0;
+    this.draw();
+    this.scrollFade();
+    this.liveEase = 1;
+    this.webC.style.opacity = this.fadeK().toFixed(3);
+  }
+
+  /* ————— lifecycle ————— */
+
+  dispose = () => {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.running = false;
+    cancelAnimationFrame(this.raf);
+    this.io?.disconnect();
+    this.mo?.disconnect();
+    this.ro?.disconnect();
+    this.el.removeEventListener('pointermove', this.onPtr);
+    this.el.removeEventListener('pointerleave', this.onLeave);
+    document.removeEventListener('visibilitychange', this.onVis);
+    window.removeEventListener('pagehide', this.dispose);
+  };
+
+  /** Verification handle, from the console or a Playwright probe. */
+  metrics() {
+    return {
+      nodes: this.nodes.length,
+      edges: this.edges.length,
+      fps: +this.fps.toFixed(1),
+      frameMs: +this.frameMs.toFixed(2),
+      live: this.live,
+      reduced: this.reduced,
+    };
+  }
+}
+
+/* ————— mount ————— */
+
+/* Back/forward cache: pagehide disposed the network; a restored page
+   runs no scripts, so remount on pageshow. The 2D canvas keeps its
+   context, so it only needs a fresh object. */
+let restoreBound = false;
+const onRestore = (e: PageTransitionEvent) => {
+  if (!e.persisted) return;
+  const el = document.querySelector<HTMLElement>('[data-hero-network]');
+  if (!el) return;
+  delete el.dataset.heroMounted;
+  mountHeroNetwork();
+};
+
+export function mountHeroNetwork() {
+  if (!restoreBound) {
+    restoreBound = true;
+    window.addEventListener('pageshow', onRestore);
+  }
+  const el = document.querySelector<HTMLElement>('[data-hero-network]');
+  if (!el || el.dataset.heroMounted) return;
+  el.dataset.heroMounted = '1';
+  // hold the boot until the fonts are in, but never longer than a beat:
+  // the vellum and copy are already up.
+  const go = () => new HeroNetwork(el);
+  const fonts = (document as Document & { fonts?: FontFaceSet }).fonts;
+  if (fonts?.ready) {
+    let started = false;
+    const once = () => { if (!started) { started = true; go(); } };
+    fonts.ready.then(once);
+    setTimeout(once, 350);
+  } else {
+    go();
+  }
+}

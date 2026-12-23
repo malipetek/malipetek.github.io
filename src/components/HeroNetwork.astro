@@ -1,25 +1,23 @@
 ---
 /*
- * HERO — THE EYE OF THE STORM.
+ * HERO — THE ORCHESTRATION.
  *
- * The lab issue opens on a vellum sheet (the 2D ground, paper.ts) over
- * which a tempest turns, drawn in raw shaders: a hand-written WebGL2
- * fragment shader paints the vortex (spiral rain bands, engraved
- * hatching, stippled ink), and every code-writing agent rides its
- * band writing real code tokens that trail and dry away. The portrait
- * sits in the calm eye as a round medallion with an engraved
- * instrument frame. Armillary hairlines, the storm's axis and a
- * horizon hold the Leonardo frame around it all.
+ * The lab issue opens on a vellum sheet (the 2D ground, paper.ts) with
+ * a living wiring diagram: the services a small business runs (email,
+ * sheets, shop, crm, …) and a handful of agents. The agents wire them
+ * together — spokes to the portrait first, then the mesh, pair by
+ * pair, until every service is connected to every other — and work
+ * then travels the wires as small ink pulses.
  *
  * First paint needs no JS: vellum, the portrait medallion (HTML) and
- * the copy are server-rendered; the shader storm arrives as a lazy
- * chunk and fades in when ready. Pointer tilts the camera a few
- * degrees and gusts the ink aside. Reduced motion gets one finished
- * still, no loop.
+ * the copy are server-rendered; the diagram arrives as a lazy chunk
+ * and fades in when ready. Pointer drifts the plate a few pixels.
+ * Reduced motion gets one finished still, no loop.
  *
  * The stack below (the river, the cover spread, the tail) is never
  * touched by this: the animation lives and dies inside this block.
  */
+
 
 // WORDING: owner supplies final copy. The three props below are
 // placeholder slots, defaulted to the old masthead's words so the page
@@ -52,11 +50,11 @@ const {
 } = Astro.props;
 ---
 
-<section class="hero-swarm" data-hero-swarm aria-label="A storm of code-writing agents whirls around a round portrait at the calm eye.">
-  {/* Back to front: the vellum sheet, the shader storm over it, the
+<section class="hero-network" data-hero-network aria-label="A living diagram of services and agents wiring together around a round portrait.">
+  {/* Back to front: the vellum sheet, the wiring diagram over it, the
       medallion (plain HTML), the sheet's dissolving edges. */}
   <canvas class="hero-c hero-ground" aria-hidden="true"></canvas>
-  <canvas class="hero-c hero-storm" aria-hidden="true"></canvas>
+  <canvas class="hero-c hero-web" aria-hidden="true"></canvas>
 
   <div class="hero-medal" aria-hidden="true">
     <span class="medal-disc"><img src="/me.webp" alt="" width="150" height="143" /></span>
@@ -73,10 +71,9 @@ const {
       <span>orchestrating agents · services · integrations</span>
     </div>
     <div class="hm hm-tr"><span>plate ii{updated && ` · Updated ${updated}`}</span></div>
-    <div class="hm hm-mirror">written left-handed · read it in a mirror</div>
     <div class="hm hm-note">
-      <span data-hero-fig>fig. ii — tempestas machinarum</span>
-      <span>every agent writes · every service connects</span>
+      <span data-hero-fig>fig. ii — the wiring</span>
+      <span>every agent routes · every service connects</span>
       <span>everything integrates with everything</span>
     </div>
   </div>
@@ -94,12 +91,12 @@ const {
 </section>
 
 <script>
-  // the shader storm arrives as one lazy chunk (the import must sit
+  // the wiring diagram arrives as one lazy chunk (the import must sit
   // inside this tag, not the frontmatter, and stays dynamic so first
-  // paint is vellum + medallion + copy with no WebGL at all).
+  // paint is vellum + medallion + copy with no canvas work at all).
   const boot = () => {
-    import("../scripts/swarm/storm").then(({ mountHeroStorm }) => {
-      mountHeroStorm();
+    import("../scripts/hero/network").then(({ mountHeroNetwork }) => {
+      mountHeroNetwork();
     });
   };
   if (document.readyState === "loading") {
@@ -115,7 +112,7 @@ const {
      must never become a horizontal page scroll. Clipping (not
      hidden: it makes no scroll container) only on pages that carry
      the hero. */
-  html:has(.hero-swarm) {
+  html:has(.hero-network) {
     overflow-x: clip;
   }
 
@@ -140,7 +137,7 @@ const {
 <style>
   /* ————— the sheet ————— */
 
-  .hero-swarm {
+  .hero-network {
     position: relative;
     isolation: isolate;
     overflow: hidden;
@@ -154,7 +151,7 @@ const {
   }
 
   @supports (height: 1svh) {
-    .hero-swarm {
+    .hero-network {
       height: max(420px, min(92svh, 860px));
     }
   }
@@ -172,9 +169,9 @@ const {
     z-index: 1;
   }
 
-  /* The shader tempest: transparent WebGL over the vellum. The engine
+  /* The wiring diagram: transparent canvas over the vellum. The engine
      eases its opacity in itself (reduced motion sets it once). */
-  .hero-storm {
+  .hero-web {
     z-index: 2;
     opacity: 0;
   }
@@ -307,20 +304,7 @@ const {
     right: var(--pad);
   }
 
-  /* The renaissance wink: one line mirrored, as Leonardo wrote. */
-  .hm-mirror {
-    left: var(--pad);
-    top: 34%;
-    max-width: 22ch;
-    white-space: normal;
-    line-height: 1.7;
-    text-transform: none;
-    letter-spacing: 0.08em;
-    transform: scaleX(-1);
-    opacity: 0.85;
-  }
-
-  /* The tempest's own caption, hanging by the eye. */
+  /* The plate's own caption, hanging by the eye. */
   .hm-note {
     right: var(--pad);
     top: 62%;
@@ -329,7 +313,7 @@ const {
     gap: 0.5rem;
     text-align: right;
     font-variant-numeric: tabular-nums;
-    /* a frosted vellum chip, so the readings stay legible over the storm */
+    /* a frosted vellum chip, so the readings stay legible over the diagram */
     padding: 0.7rem 0.85rem;
     border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
     border-radius: var(--r-md, 10px);
@@ -352,7 +336,7 @@ const {
     max-width: 56ch;
   }
 
-  /* A soft vellum scrim behind the copy: the storm reads as ink wash
+  /* A soft vellum scrim behind the copy: the diagram reads as ink wash
      where the words sit, so the type keeps its contrast. */
   .hero-copy::before {
     content: '';
@@ -490,12 +474,12 @@ const {
   }
 
   @media (max-width: 640px) {
-    .hero-swarm {
+    .hero-network {
       height: max(400px, min(78vh, 720px));
     }
 
     @supports (height: 1svh) {
-      .hero-swarm {
+      .hero-network {
         height: max(400px, min(78svh, 720px));
       }
     }
@@ -505,7 +489,6 @@ const {
       top: 26%;
     }
 
-    .hm-mirror,
     .hm-tr {
       display: none;
     }
@@ -521,7 +504,7 @@ const {
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .hero-swarm {
+    .hero-network {
       cursor: default;
     }
 
