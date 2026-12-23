@@ -7,8 +7,8 @@
  * asymmetric spread of plates at varied sizes rather than a list: the newest
  * piece is the cover story, a handful share the features row, and the rest
  * file into the dense tail. The page opens on the hero study
- * (src/components/HeroSwarm.astro): a swarm of drafting agents drawing a
- * renaissance plate in ink, the one animation on the site. Under it, THE
+ * (src/components/HeroNetwork.astro): a living wiring diagram of services
+ * and agents around the portrait, the one animation on the site. Under it, THE
  * RIVER lays the same work on one current (src/components/River.astro):
  * five lanes, 2017 to now, every mark the same item at the same date
  * wearing the same cover. The spread follows it, then the tail and the
@@ -27,7 +27,7 @@ import { getPlugins, PLUGIN_BORN, pluginRelease } from "../lib/plugins";
 import { JOBS } from "../lib/experience.js";
 import { WORKSHOP } from "../data/workshop";
 import Cover from "./Cover.astro";
-import HeroSwarm from "./HeroSwarm.astro";
+import HeroNetwork from "./HeroNetwork.astro";
 import River from "./River.astro";
 import { spanMs, type RiverItem, type RiverJob } from "../lib/river";
 import type { CoverSeed } from "../lib/covers";
@@ -311,7 +311,7 @@ const contents = [
 ---
 
 <div class="front">
-  <HeroSwarm
+  <HeroNetwork
     kicker="PTech · AI for your business"
     title="I stopped writing code. I didn't stop building."
     lede="At PTech, we put the AI subscription you already pay for to work on your business. Free to use."
