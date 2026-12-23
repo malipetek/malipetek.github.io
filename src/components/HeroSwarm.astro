@@ -3,22 +3,19 @@
  * HERO — THE EYE OF THE STORM.
  *
  * The lab issue opens on a vellum sheet (the 2D ground, paper.ts) over
- * which a 3D tempest turns: ~1900 code-writing agent bots — tiny
- * engraved automatons with terminal bodies, stylus arms and screen
- * faces — whirl in a hurricane funnel around the portrait, which
+ * which a tempest turns, drawn in raw shaders: a hand-written WebGL2
+ * fragment shader paints the vortex (spiral rain bands, engraved
+ * hatching, stippled ink), and every code-writing agent rides its
+ * band writing real code tokens that trail and dry away. The portrait
  * sits in the calm eye as a round medallion with an engraved
- * instrument frame. The bots write as they fly: real code tokens
- * trail behind them and dry away, so the storm itself is made of
- * code being written. Armillary hairlines, the storm's axis and a
- * horizon hold the Leonardo frame around it all; every few seconds a
- * sanguine crack of code lightning flashes across the storm.
+ * instrument frame. Armillary hairlines, the storm's axis and a
+ * horizon hold the Leonardo frame around it all.
  *
  * First paint needs no JS: vellum, the portrait medallion (HTML) and
- * the copy are server-rendered; three.js arrives as a lazy chunk and
- * the storm fades in when ready. Pointer tilts the camera a few
- * degrees and gusts bots aside; click, tap, Enter or Space is a
- * surge — the storm races and throws a strike, then settles into
- * the eye. Reduced motion gets one finished still, no loop.
+ * the copy are server-rendered; the shader storm arrives as a lazy
+ * chunk and fades in when ready. Pointer tilts the camera a few
+ * degrees and gusts the ink aside. Reduced motion gets one finished
+ * still, no loop.
  *
  * The stack below (the river, the cover spread, the tail) is never
  * touched by this: the animation lives and dies inside this block.
@@ -55,10 +52,9 @@ const {
 } = Astro.props;
 ---
 
-<section class="hero-swarm" data-hero-swarm tabindex="0" aria-label="A three-dimensional storm of code-writing agent bots whirls around a round portrait at the calm eye. Press Enter, Space, click or tap for a surge.">
-  {/* Back to front: the vellum sheet, the 3D storm over it, the
-      medallion (plain HTML: first paint + WebGL fallback), the
-      lightning flash, the sheet's dissolving edges. */}
+<section class="hero-swarm" data-hero-swarm aria-label="A storm of code-writing agents whirls around a round portrait at the calm eye.">
+  {/* Back to front: the vellum sheet, the shader storm over it, the
+      medallion (plain HTML), the sheet's dissolving edges. */}
   <canvas class="hero-c hero-ground" aria-hidden="true"></canvas>
   <canvas class="hero-c hero-storm" aria-hidden="true"></canvas>
 
@@ -68,25 +64,21 @@ const {
     <span class="medal-label">welcome to acceleration</span>
   </div>
 
-  <div class="hero-flash" aria-hidden="true"></div>
-
   {/* The sheet dissolves into the page at every edge — no hard box. */}
   <div class="hero-fade" aria-hidden="true"></div>
 
-  {/* Quiet technical marginalia. Live values are filled by the engine. */}
+  {/* Quiet marginalia: the plate's legend, not a telemetry readout. */}
   <div class="hero-marginalia" aria-hidden="true">
     <div class="hm hm-tl">
-      <span data-hero-agents>agents: —</span>
-      <span data-hero-phase>storm: waking</span>
+      <span>orchestrating agents · services · integrations</span>
     </div>
     <div class="hm hm-tr"><span>plate ii{updated && ` · Updated ${updated}`}</span></div>
     <div class="hm hm-mirror">written left-handed · read it in a mirror</div>
     <div class="hm hm-note">
       <span data-hero-fig>fig. ii — tempestas machinarum</span>
-      <span data-hero-lines>lines written: 0</span>
-      <span data-hero-metrics>wind ·· m/s · surge 1.00×</span>
+      <span>every agent writes · every service connects</span>
+      <span>everything integrates with everything</span>
     </div>
-    <div class="hm hm-br"><span data-hero-coords>x ·· ·· y ··</span></div>
   </div>
 
   {/* The owner's wording — the one calm, crisp area of the sheet. */}
@@ -102,9 +94,9 @@ const {
 </section>
 
 <script>
-  // three.js and the whole storm arrive as ONE lazy chunk (the import
-  // must sit inside this tag, not the frontmatter, and stays dynamic so
-  // first paint is vellum + medallion + copy with no WebGL at all).
+  // the shader storm arrives as one lazy chunk (the import must sit
+  // inside this tag, not the frontmatter, and stays dynamic so first
+  // paint is vellum + medallion + copy with no WebGL at all).
   const boot = () => {
     import("../scripts/swarm/storm").then(({ mountHeroStorm }) => {
       mountHeroStorm();
@@ -159,19 +151,12 @@ const {
     margin-top: calc(-1 * clamp(2rem, 6vw, 4rem));
     height: max(420px, min(92vh, 860px));
     touch-action: pan-y;
-    cursor: crosshair;
-    outline: none;
   }
 
   @supports (height: 1svh) {
     .hero-swarm {
       height: max(420px, min(92svh, 860px));
     }
-  }
-
-  .hero-swarm:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: -3px;
   }
 
   .hero-c {
@@ -187,15 +172,14 @@ const {
     z-index: 1;
   }
 
-  /* The 3D tempest: transparent WebGL over the vellum. The engine
+  /* The shader tempest: transparent WebGL over the vellum. The engine
      eases its opacity in itself (reduced motion sets it once). */
   .hero-storm {
     z-index: 2;
     opacity: 0;
   }
 
-  /* ————— the medallion (first paint, and the calm eye's stand-in
-     until the 3D one is live; if WebGL never comes, it simply stays) ————— */
+  /* ————— the medallion: the calm eye, always plain HTML ————— */
 
   .hero-medal {
     position: absolute;
@@ -205,9 +189,6 @@ const {
     width: 0;
     height: 0;
     pointer-events: none;
-    transition:
-      opacity 700ms ease,
-      visibility 0s 700ms;
   }
 
   .medal-disc {
@@ -278,22 +259,6 @@ const {
     color: var(--ink-faint);
   }
 
-  /* Once the 3D eye owns the plate, the HTML medallion bows out. */
-  .hero-swarm[data-storm-live] .hero-medal {
-    opacity: 0;
-    visibility: hidden;
-  }
-
-  /* The lightning's one breath of vellum light. */
-  .hero-flash {
-    position: absolute;
-    inset: 0;
-    z-index: 4;
-    pointer-events: none;
-    opacity: 0;
-    mix-blend-mode: normal;
-  }
-
   /* The vellum fades into the page's own ground at every edge, so the
      hero blends into the issue instead of sitting on it as a box. In
      the dark workshop the same gradients carry the dark bone. */
@@ -340,12 +305,6 @@ const {
   .hm-tr {
     top: 16px;
     right: var(--pad);
-  }
-
-  .hm-br {
-    bottom: 14px;
-    right: var(--pad);
-    font-variant-numeric: tabular-nums;
   }
 
   /* The renaissance wink: one line mirrored, as Leonardo wrote. */
