@@ -868,15 +868,14 @@ test('review: the mail line names the verdict and the build', () => {
   assert.equal(reviewLine(null), '');
 });
 
-/* —— autopilot: only a capped, client-chosen request starts itself —— */
+/* —— auto-approval: a client request starts itself; the gate is at publishing —— */
 
-test('autopilot: auto + client + a budget under the cap is approved; everything else waits', () => {
-  const base = { status: 'new', kind: 'client', attention: 'auto', budgetCents: 1500 };
+test('auto-approval: a client request starts by default; a budget over the cap waits', () => {
+  const base = { status: 'new', kind: 'client', attention: 'checked', budgetCents: null };
   assert.equal(autoApproveDecision(base, 2500), true);
+  assert.equal(autoApproveDecision({ ...base, attention: 'auto', budgetCents: 1500 }, 2500), true);
   assert.equal(autoApproveDecision({ ...base, budgetCents: 2500 }, 2500), true);
   assert.equal(autoApproveDecision({ ...base, budgetCents: 2501 }, 2500), false);
-  assert.equal(autoApproveDecision({ ...base, budgetCents: null }, 2500), false);
-  assert.equal(autoApproveDecision({ ...base, attention: 'checked' }, 2500), false);
   assert.equal(autoApproveDecision({ ...base, kind: 'system' }, 2500), false);
   assert.equal(autoApproveDecision({ ...base, status: 'approved' }, 2500), false);
   assert.equal(autoApproveDecision(base, 0), false);

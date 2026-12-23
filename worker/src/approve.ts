@@ -1,16 +1,14 @@
 /*
- * Autopilot approval: a small request the client capped themselves.
+ * Auto-approval: a client request starts by itself; the gate is at publishing.
  *
- * The client already picks "Autopilot" and may set a budget. Until now that
- * only described the job; every request still waited for Ali. With a cap from
- * Settings, a client request that is Autopilot *and* carries a budget no larger
- * than the cap starts by itself, and a node can take it immediately.
+ * When a client asks for something they should see a preview soon, so a node
+ * can take the request straight away. Nothing goes live without the publish
+ * step. The request no longer waits for Ali.
  *
  * Deliberately narrow:
- *   - only `kind = 'client'` requests (not system tasks, not intake),
- *   - only `attention = 'auto'` (the client chose to stay out of the loop),
- *   - only with a budget: an uncapped request stays manual,
- *   - never past the Settings cap (0 turns the whole thing off).
+ *   - only `kind = 'client'` requests (not system tasks, not intake, not proposals),
+ *   - a client-set budget above the Settings cap still waits for a human,
+ *   - the cap (Settings autoApproveCents) 0 turns the whole thing off.
  */
 import { now, type Env } from './shared.ts';
 import { getSettings } from './queue.ts';
@@ -27,9 +25,10 @@ export interface AutoApproveTicket {
 export function autoApproveDecision(ticket: AutoApproveTicket, capCents: number): boolean {
   if (!Number.isInteger(capCents) || capCents <= 0) return false;
   if (ticket.status !== 'new' || ticket.kind !== 'client') return false;
-  if (ticket.attention !== 'auto') return false;
   const budget = ticket.budgetCents;
-  return budget !== null && Number.isInteger(budget) && budget > 0 && budget <= capCents;
+  // No budget (the default) starts. A budget at or under the cap starts; a
+  // budget above it is the client asking for more than we start alone.
+  return budget === null || (Number.isInteger(budget) && budget > 0 && budget <= capCents);
 }
 
 /**
@@ -73,7 +72,7 @@ export async function maybeAutoApprove(env: Env, ticketId: number): Promise<bool
   )
     .bind(
       ticketId,
-      `Auto-approved: Autopilot with a $${((ticket.budget_cents ?? 0) / 100).toFixed(2)} budget, within the $${(autoApproveCents / 100).toFixed(2)} cap. A node can take it now.`,
+      `Auto-approved: the request starts without waiting (auto-approve cap $${(autoApproveCents / 100).toFixed(2)}). A node can take it now.`,
       t,
     )
     .run();

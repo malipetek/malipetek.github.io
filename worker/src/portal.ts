@@ -711,13 +711,15 @@ export async function notifyAliOfClientMessage(env: Env, t: TicketRef, text: str
         .bind(t.id)
         .first<{ status: string; attention: string }>()
     : null;
-  const autoApproved = state?.status === 'approved' && state.attention === 'auto';
+  // Auto-approval is the default now: a request that is already `approved`
+  // when this mail is written started itself.
+  const autoApproved = state?.status === 'approved';
   await mailAli(env, {
     subject: `[#${t.id}] ${isNew ? `New ticket from ${t.client_email}` : `${t.client_email} replied`}: ${aliTitle(t)}`,
     text: ticketMail(
       text,
       `Replying to this email answers ${t.client_email} — they will see it.\n` +
-        `${isNew ? (autoApproved ? 'Autopilot: approved and queued without you' : 'Review and approve') : 'Open'}: ${siteUrl(env)}/portal/admin#ticket=${t.id}`,
+        `${isNew ? (autoApproved ? 'Auto-approved and queued' : 'Review and approve') : 'Open'}: ${siteUrl(env)}/portal/admin#ticket=${t.id}`,
     ),
     replyTo: await replyAddress(env, t.id, 'a'),
   });
