@@ -512,9 +512,9 @@ export class HeroNetwork {
     if (t >= this.switchAt) this.stepLinks(t);
   }
 
-  /** Local links: neighbours connect, fade in, live a while, fade out —
-      and a share of them never reach full strength, staying ghost threads
-      that weave the dots into a web. */
+  /** Local links: close neighbours connect, fade in, live a while, fade
+      out — and none ever reach full ink: every thread peaks between 0.1
+      and 0.6, so the web stays soft and hairlike instead of needle-sharp. */
   private stepLinks(t: number) {
     const links = this.swarmLinks;
     for (let i = links.length - 1; i >= 0; i--) {
@@ -529,43 +529,48 @@ export class HeroNetwork {
       const b = this.linkPartner(a);
       if (b < 0) continue;
       const start = t + Math.random() * 0.08;
-      const ghost = Math.random() < 0.4;
       links.push({
         a,
         b,
         start,
-        end: start + (ghost ? 1.6 + Math.random() * 2.4 : 0.9 + Math.random() * 1.8),
-        peak: ghost ? 0.12 + Math.random() * 0.42 : 1,
+        end: start + 1.2 + Math.random() * 1.9,
+        peak: 0.1 + Math.random() * 0.5,
       });
     }
   }
 
-  /** A nearby dot for a — local, with reach that varies, and preferring
-      dots already in the web so links knot together instead of pairing off. */
+  /** A nearby dot for a — short reach so links stay local, sampling a few
+      candidates and preferring the nearer one, lightly biased toward dots
+      already in the web so links knot together instead of pairing off. */
   private linkPartner(a: number): number {
     const xs = this.dotX, ys = this.dotY;
     if (!xs || !ys) return -1;
     const n = this.swarmDots.length;
     const ax = xs[a], ay = ys[a];
-    const reach = 55 + Math.random() * 65;
+    const reach = 26 + Math.random() * 34;
     const r2 = reach * reach;
     const cand: number[] = [];
+    const candD: number[] = [];
     for (let i = 0; i < n; i++) {
       if (i === a || this.swarmDots[i].lonely) continue;
       const dx = xs[i] - ax, dy = ys[i] - ay;
-      if (dx * dx + dy * dy < r2) cand.push(i);
+      const d2 = dx * dx + dy * dy;
+      if (d2 < r2) { cand.push(i); candD.push(Math.sqrt(d2)); }
     }
     if (!cand.length) return -1;
     const links = this.swarmLinks;
-    let best = -1, bestScore = -1;
+    let best = -1, bestScore = -Infinity;
     for (let k = 0; k < 4; k++) {
-      const c = cand[(Math.random() * cand.length) | 0];
-      let score = 0, dup = false;
+      const ci = (Math.random() * cand.length) | 0;
+      const c = cand[ci];
+      let links_ = 0, dup = false;
       for (const l of links) {
         if ((l.a === a && l.b === c) || (l.a === c && l.b === a)) { dup = true; break; }
-        if (l.a === c || l.b === c) score++;
+        if (l.a === c || l.b === c) links_++;
       }
       if (dup) continue;
+      // closer wins; being already in the web is only a light tiebreaker
+      const score = links_ * 14 - candD[ci];
       if (score > bestScore) { bestScore = score; best = c; }
     }
     return best;
