@@ -28,6 +28,14 @@
 import { PAPERS, drawPaper, type PaperPal } from './paper';
 
 const TAU = Math.PI * 2;
+const RING_INNER = 5;
+const RING_OUTER = 20.2;
+const RING_BANDS = [
+  { lo: 5.0, hi: 7.8, share: 0.16, op: 0.55, sz: 0.8 },   // C ring
+  { lo: 7.8, hi: 12.2, share: 0.46, op: 1, sz: 1 },        // B ring
+  { lo: 13.4, hi: 18.2, share: 0.32, op: 0.85, sz: 0.9 },  // A ring
+  { lo: 19.0, hi: 20.2, share: 0.06, op: 0.5, sz: 0.75 },  // F ring
+];
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 const easeOut = (t: number) => 1 - Math.pow(1 - t, 3);
 const smooth = (t: number) => t * t * (3 - 2 * t);
@@ -353,32 +361,28 @@ export class HeroNetwork {
     // the swarm: Saturn's rings around the portrait — a flat, dense disk in
     // four bands with a clear gap between the inner rings and the A ring,
     // tilted in depth and turning as one.
-    const nDots = narrow ? 1700 : 4200;
+    const nDots = narrow ? 6000 : 24000;
     const dotInc = 1.06;
     const dotRoll = 0.4;
-    const bands = [
-      { lo: 1.25, hi: 1.95, share: 0.16, op: 0.55, sz: 0.8 },   // C ring
-      { lo: 1.95, hi: 3.05, share: 0.46, op: 1, sz: 1 },        // B ring
-      { lo: 3.35, hi: 4.55, share: 0.32, op: 0.85, sz: 0.9 },   // A ring
-      { lo: 4.75, hi: 5.05, share: 0.06, op: 0.5, sz: 0.75 },   // F ring
-    ];
+    const bands = RING_BANDS;
     const dots: SwarmDot[] = [];
     for (let i = 0; i < nDots; i++) {
       let pick = rnd(), bi = 0;
       while (bi < bands.length - 1 && pick > bands[bi].share) { pick -= bands[bi].share; bi++; }
       const bd = bands[bi];
       const r = bd.lo + Math.pow(rnd(), 0.85) * (bd.hi - bd.lo);
+      const rn = clamp((r - RING_INNER) / (RING_OUTER - RING_INNER), 0, 1);
       dots.push({
         r,
         a: rnd() * TAU,
-        w: 0.3 + 0.55 * (1 - (r - 1.25) / 3.8) + rnd() * 0.05,
+        w: 0.3 + 0.55 * (1 - rn) + rnd() * 0.05,
         inc: dotInc,
         roll: dotRoll,
-        yo: (rnd() - 0.5) * (0.12 + 0.16 * (r / 5)),
+        yo: (rnd() - 0.5) * (0.12 + 0.16 * (r / 20)),
         size: (0.8 + rnd() * 1.5) * bd.sz,
         accent: rnd() < 0.1,
         phase: rnd() * TAU,
-        appear: this.switchAt + 0.2 + ((r - 1.25) / 3.8) * 1.2 + rnd() * 0.5,
+        appear: this.switchAt + 0.2 + rn * 1.2 + rnd() * 0.5,
         lonely: rnd() < 0.2,
         op: bd.op,
       });
@@ -752,7 +756,7 @@ export class HeroNetwork {
     const accent = this.pal.accent;
     const eye = this.eyeCss;
     const er = this.eyeR;
-    const D = 14;
+    const D = 56;
 
     // the dots spinning around the portrait
     const n = this.swarmDots.length;
@@ -794,36 +798,72 @@ export class HeroNetwork {
       ctx.stroke();
     }
 
-    // the dots themselves
+    // the dots themselves — bucketed by alpha and colour, so the whole
+    // field is a dozen fills a frame instead of tens of thousands
+    const NB = 12;
+    const buckets: number[][] = [];
+    for (let i = 0; i < NB * 2; i++) buckets.push([]);
     for (let i = 0; i < n; i++) {
       const d = this.swarmDots[i];
       if (t < d.appear) continue;
+      if (dx[i] < -16 || dx[i] > this.w + 16 || dy[i] < -16 || dy[i] > this.h + 16) continue;
       const f = Math.min(1, (t - d.appear) / 0.8);
-      ctx.globalAlpha = f * d.op * (0.55 + 0.35 * Math.sin(t * 0.3 + d.phase) ** 2);
-      ctx.fillStyle = d.accent ? accent : ink;
+      const al = f * d.op * (0.55 + 0.35 * Math.sin(t * 0.3 + d.phase) ** 2);
+      const qi = Math.min(NB - 1, (al * NB) | 0);
+      buckets[qi * 2 + (d.accent ? 1 : 0)].push(i);
+    }
+    for (let b = 0; b < NB * 2; b++) {
+      const list = buckets[b];
+      if (!list.length) continue;
+      const qi = (b / 2) | 0;
+      ctx.globalAlpha = (qi + 0.5) / NB;
+      ctx.fillStyle = b & 1 ? accent : ink;
       ctx.beginPath();
-      ctx.arc(dx[i], dy[i], Math.max(0.4, d.size * dsz[i]), 0, TAU);
+      for (let k = 0; k < list.length; k++) {
+        const i = list[k];
+        const r = Math.max(0.4, this.swarmDots[i].size * dsz[i]);
+        ctx.moveTo(dx[i] + r, dy[i]);
+        ctx.arc(dx[i], dy[i], r, 0, TAU);
+      }
       ctx.fill();
     }
 
     // the intro figure goes back into depth, hangs there a moment, then
-    // drifts into the rings and melts away node by node
+    // its nodes fly into the ring and become dots among the others
     const melt = smooth(clamp((st - 4.2) / 2.4, 0, 1));
     if (melt < 1) {
       const rot = mulM3(
-        rotX3(0.35 * k + 0.22 * k * Math.sin(t * 0.27) + 0.3 * melt),
+        rotX3(0.35 * k + 0.22 * k * Math.sin(t * 0.27)),
         mulM3(
           rotY3(0.28 * k + 0.18 * k * Math.sin(t * 0.21 + 1)),
-          rotZ3(0.12 * k + 0.14 * k * Math.sin(t * 0.17) + 0.2 * melt),
+          rotZ3(0.12 * k + 0.14 * k * Math.sin(t * 0.17)),
         ),
       );
+      let meltTo: Float32Array | null = null;
+      if (melt > 0) {
+        if (!this.meltTo) this.buildMeltTargets();
+        const fn = this.nodes.length + 1;
+        meltTo = new Float32Array(fn * 3);
+        const cR = Math.cos(0.4), sR = Math.sin(0.4);
+        const cI = Math.cos(1.06), sI = Math.sin(1.06);
+        for (let i = 0; i < fn; i++) {
+          const mt = this.meltTo[i];
+          const th = mt.a + mt.w * spin;
+          const px = Math.cos(th) * mt.r, py = Math.sin(th) * mt.r;
+          const qx = px * cR - py * sR;
+          const qy = px * sR + py * cR + mt.yo;
+          meltTo[i * 3] = qx;
+          meltTo[i * 3 + 1] = qy * cI;
+          meltTo[i * 3 + 2] = qy * sI;
+        }
+      }
       this.drawFigure(
         ctx,
         0.18 * k * Math.sin(t * 0.16),
-        -0.8 * k + 0.16 * k * Math.sin(t * 0.41) + 0.5 * melt,
-        -4 * k + 1.4 * melt,
+        -0.8 * k + 0.16 * k * Math.sin(t * 0.41),
+        -16 * k,
         rot,
-        (1 - 0.05 * k) * (1 + 0.5 * melt),
+        1 - 0.05 * k,
         1,
         labelA,
         zoom,
@@ -831,6 +871,7 @@ export class HeroNetwork {
         1.7,
         0,
         melt,
+        meltTo,
       );
     }
 
@@ -851,6 +892,28 @@ export class HeroNetwork {
     }
   }
 
+  /** Where each node (and the hub, index n) lands in the ring — sampled
+      from the same bands and speeds as the swarm dots themselves. */
+  private meltTo: { r: number; a: number; w: number; yo: number }[] | null = null;
+
+  private buildMeltTargets() {
+    const fn = this.nodes.length + 1;
+    const out: { r: number; a: number; w: number; yo: number }[] = [];
+    for (let i = 0; i < fn; i++) {
+      let pick = Math.random(), bi = 0;
+      while (bi < RING_BANDS.length - 1 && pick > RING_BANDS[bi].share) { pick -= RING_BANDS[bi].share; bi++; }
+      const bd = RING_BANDS[bi];
+      const r = bd.lo + Math.pow(Math.random(), 0.85) * (bd.hi - bd.lo);
+      out.push({
+        r,
+        a: Math.random() * TAU,
+        w: 0.3 + 0.55 * (1 - clamp((r - RING_INNER) / (RING_OUTER - RING_INNER), 0, 1)) + Math.random() * 0.05,
+        yo: (Math.random() - 0.5) * (0.12 + 0.16 * (r / 20)),
+      });
+    }
+    this.meltTo = out;
+  }
+
   /**
    * The intro figure, in 3D. Every node has its own depth and drift (so the
    * wires stretch through space); the whole thing is projected with
@@ -861,16 +924,18 @@ export class HeroNetwork {
     ox: number, oy: number, oz: number,
     rot: M3, scale: number, alpha: number, labelA: number, zoom: number,
     t: number, seed: number, amp: number, melt = 0,
+    meltTo: Float32Array | null = null,
   ) {
     const eye = this.eyeCss;
     const er = this.eyeR;
-    const D = 14;
+    const D = 56;
     const ink = this.pal.ink;
     const accent = this.pal.accent;
     const n = this.nodes.length;
 
     const sx: number[] = [], sy: number[] = [], ss: number[] = [], sn: number[] = [];
     const wx: number[] = [], wy: number[] = [], wz: number[] = [];
+    const eh: number[] = [];
 
     const h = (i: number, c: number) => {
       const x = Math.sin((seed * 13.7 + i * 7.3 + c * 3.1) * 12.9898) * 43758.5453;
@@ -891,9 +956,18 @@ export class HeroNetwork {
       const lz2 = jz * amp;
       wx.push(lx2); wy.push(ly2); wz.push(lz2);
       const p = applyM3(rot, lx2, ly2, lz2);
-      const X = ox + p[0] * scale;
-      const Y = oy + p[1] * scale;
-      const Z = oz + p[2] * scale;
+      let X = ox + p[0] * scale;
+      let Y = oy + p[1] * scale;
+      let Z = oz + p[2] * scale;
+      let e = 0;
+      if (meltTo) {
+        // the node leaves its place in the figure and lands on a ring dot
+        e = smooth(clamp((melt - h(i, 41) * 0.25) / 0.75, 0, 1));
+        X += (meltTo[i * 3] - X) * e;
+        Y += (meltTo[i * 3 + 1] - Y) * e;
+        Z += (meltTo[i * 3 + 2] - Z) * e;
+      }
+      eh.push(e);
       const s = Math.min(2.4, zoom * D / Math.max(1.2, D - Z));
       sx.push(eye.x + X * s * er);
       sy.push(eye.y + Y * s * er);
@@ -901,72 +975,101 @@ export class HeroNetwork {
       sn.push(s);
     }
 
-    /* the wires: each bows through depth and is projected point by point */
-    for (let ei = 0; ei < this.edges.length; ei++) {
-      const e = this.edges[ei];
-      if (h(ei, 9) < 0.08 * amp) continue;
-      const edA = 1 - smooth(clamp((melt - h(ei, 33) * 0.5) / 0.42, 0, 1));
-      if (edA <= 0.001) continue;
-
-      const l0x = e.aNode < 0 ? 0 : wx[e.aNode];
-      const l0y = e.aNode < 0 ? 0 : wy[e.aNode];
-      const l0z = e.aNode < 0 ? 0 : wz[e.aNode];
-      const l1x = e.bNode < 0 ? 0 : wx[e.bNode];
-      const l1y = e.bNode < 0 ? 0 : wy[e.bNode];
-      const l1z = e.bNode < 0 ? 0 : wz[e.bNode];
-      const clx = (e.cx - eye.x) / er;
-      const cly = (e.cy - eye.y) / er;
-      const clz = ((h(ei, 12) - 0.5) * 1.5 + Math.sin(t * 0.5 + h(ei, 13) * TAU) * 0.5) * amp;
-
-      const pa = applyM3(rot, l0x, l0y, l0z);
-      const pc = applyM3(rot, clx, cly, clz);
-      const pb = applyM3(rot, l1x, l1y, l1z);
-      const AX = ox + pa[0] * scale, AY = oy + pa[1] * scale, AZ = oz + pa[2] * scale;
-      const CX = ox + pc[0] * scale, CY = oy + pc[1] * scale, CZ = oz + pc[2] * scale;
-      const BX = ox + pb[0] * scale, BY = oy + pb[1] * scale, BZ = oz + pb[2] * scale;
-
-      const N = 6;
-      ctx.beginPath();
-      for (let k = 0; k <= N; k++) {
-        const u = k / N, v = 1 - u;
-        const X = v * v * AX + 2 * v * u * CX + u * u * BX;
-        const Y = v * v * AY + 2 * v * u * CY + u * u * BY;
-        const Z = v * v * AZ + 2 * v * u * CZ + u * u * BZ;
-        const s = Math.min(2.4, zoom * D / Math.max(1.2, D - Z));
-        const px = eye.x + X * s * er;
-        const py = eye.y + Y * s * er;
-        if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    /* the wires: while whole, each bows through depth; as the nodes fly
+       into the ring the wires let go first and simply fade */
+    if (meltTo) {
+      const ea = 1 - smooth(clamp(melt / 0.62, 0, 1));
+      if (ea > 0.001) {
+        const eHub = smooth(clamp((melt - h(n, 41) * 0.25) / 0.75, 0, 1));
+        const hX = ox + (meltTo[n * 3] - ox) * eHub;
+        const hY = oy + (meltTo[n * 3 + 1] - oy) * eHub;
+        const hZ = oz + (meltTo[n * 3 + 2] - oz) * eHub;
+        const hs = Math.min(2.4, zoom * D / Math.max(1.2, D - hZ));
+        const hubX = eye.x + hX * hs * er;
+        const hubY = eye.y + hY * hs * er;
+        ctx.lineWidth = 1;
+        for (let ei = 0; ei < this.edges.length; ei++) {
+          const e = this.edges[ei];
+          if (h(ei, 9) < 0.08 * amp) continue;
+          const ax = e.aNode < 0 ? hubX : sx[e.aNode];
+          const ay = e.aNode < 0 ? hubY : sy[e.aNode];
+          const bx = e.bNode < 0 ? hubX : sx[e.bNode];
+          const by = e.bNode < 0 ? hubY : sy[e.bNode];
+          ctx.strokeStyle = e.accent ? accent : ink;
+          ctx.globalAlpha = (e.accent ? 0.5 : 0.42) * alpha * ea;
+          ctx.beginPath();
+          ctx.moveTo(ax, ay);
+          ctx.lineTo(bx, by);
+          ctx.stroke();
+        }
       }
-      const midS = Math.min(2.4, zoom * D / Math.max(1.2, D - CZ));
-      const dep = clamp(midS / zoom, 0.5, 1.2);
-      const inkD = clamp(dep * 1.25, 0.75, 1.2);
-      ctx.strokeStyle = e.accent ? accent : ink;
-      ctx.globalAlpha = (e.accent ? 0.5 : 0.42) * alpha * inkD * edA;
-      ctx.lineWidth = Math.max(0.55, (e.accent ? 1.1 : 1) * scale * zoom * inkD);
-      ctx.stroke();
+    } else {
+      for (let ei = 0; ei < this.edges.length; ei++) {
+        const e = this.edges[ei];
+        if (h(ei, 9) < 0.08 * amp) continue;
+
+        const l0x = e.aNode < 0 ? 0 : wx[e.aNode];
+        const l0y = e.aNode < 0 ? 0 : wy[e.aNode];
+        const l0z = e.aNode < 0 ? 0 : wz[e.aNode];
+        const l1x = e.bNode < 0 ? 0 : wx[e.bNode];
+        const l1y = e.bNode < 0 ? 0 : wy[e.bNode];
+        const l1z = e.bNode < 0 ? 0 : wz[e.bNode];
+        const clx = (e.cx - eye.x) / er;
+        const cly = (e.cy - eye.y) / er;
+        const clz = ((h(ei, 12) - 0.5) * 1.5 + Math.sin(t * 0.5 + h(ei, 13) * TAU) * 0.5) * amp;
+
+        const pa = applyM3(rot, l0x, l0y, l0z);
+        const pc = applyM3(rot, clx, cly, clz);
+        const pb = applyM3(rot, l1x, l1y, l1z);
+        const AX = ox + pa[0] * scale, AY = oy + pa[1] * scale, AZ = oz + pa[2] * scale;
+        const CX = ox + pc[0] * scale, CY = oy + pc[1] * scale, CZ = oz + pc[2] * scale;
+        const BX = ox + pb[0] * scale, BY = oy + pb[1] * scale, BZ = oz + pb[2] * scale;
+
+        const N = 6;
+        ctx.beginPath();
+        for (let k = 0; k <= N; k++) {
+          const u = k / N, v = 1 - u;
+          const X = v * v * AX + 2 * v * u * CX + u * u * BX;
+          const Y = v * v * AY + 2 * v * u * CY + u * u * BY;
+          const Z = v * v * AZ + 2 * v * u * CZ + u * u * BZ;
+          const s = Math.min(2.4, zoom * D / Math.max(1.2, D - Z));
+          const px = eye.x + X * s * er;
+          const py = eye.y + Y * s * er;
+          if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        const midS = Math.min(2.4, zoom * D / Math.max(1.2, D - CZ));
+        const dep = clamp(midS / zoom, 0.5, 1.2);
+        const inkD = clamp(dep * 1.25, 0.75, 1.2);
+        ctx.strokeStyle = e.accent ? accent : ink;
+        ctx.globalAlpha = (e.accent ? 0.5 : 0.42) * alpha * inkD;
+        ctx.lineWidth = Math.max(0.55, (e.accent ? 1.1 : 1) * scale * zoom * inkD);
+        ctx.stroke();
+      }
     }
 
-    /* the nodes: dots first, depth-shaded */
+    /* the nodes; while melting they shrink toward the size of a ring dot
+       and fade as they arrive at their dot's place in the ring */
     for (let i = 0; i < n; i++) {
       const nd = this.nodes[i];
-      const ndA = 1 - smooth(clamp((melt - h(i, 31) * 0.5) / 0.42, 0, 1));
+      const ndA = meltTo ? 1 - smooth(clamp((melt - 0.78) / 0.22, 0, 1)) : 1;
       if (ndA <= 0.001) continue;
       const dep = clamp(sn[i] / zoom, 0.5, 1.25);
+      const sh = 1 - 0.5 * eh[i];
       ctx.globalAlpha = 0.9 * alpha * dep * ndA;
       ctx.strokeStyle = ink;
       ctx.fillStyle = ink;
       ctx.lineWidth = Math.max(0.45, 1.2 * ss[i] * dep);
 
       if (nd.kind === 'service') {
-        const r = Math.max(1.35, 5 * ss[i]);
+        const r = Math.max(1.35, 5 * ss[i]) * sh;
         ctx.beginPath();
-        ctx.arc(sx[i], sy[i], r, 0, TAU);
+        ctx.arc(sx[i], sy[i], Math.max(0.5, r), 0, TAU);
         ctx.stroke();
         ctx.beginPath();
-        ctx.arc(sx[i], sy[i], Math.max(0.5, 1.5 * ss[i]), 0, TAU);
+        ctx.arc(sx[i], sy[i], Math.max(0.4, 1.5 * ss[i] * sh), 0, TAU);
         ctx.fill();
       } else {
-        const r = Math.max(2.0, 6.2 * ss[i]);
+        const r = Math.max(2.0, 6.2 * ss[i]) * sh;
         ctx.beginPath();
         ctx.moveTo(sx[i], sy[i] - r); ctx.lineTo(sx[i], sy[i] + r);
         ctx.moveTo(sx[i] - r, sy[i]); ctx.lineTo(sx[i] + r, sy[i]);
