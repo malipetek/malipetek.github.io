@@ -108,6 +108,13 @@ export const SETTING_DEFAULTS = {
   first_preview_limit_usd: 2,
   /** Stop PTech Admin claiming portal attention events. The queue keeps them for later. */
   agentEventsPaused: false,
+  /**
+   * Billing is live: the balance floor applies and a deposit link shows.
+   * Off (the default) only tracks charges; nothing is owed.
+   */
+  billingActive: false,
+  /** Stripe Payment Link the client is sent to when their balance is due. Empty hides the button. */
+  depositUrl: '',
 };
 export type Settings = typeof SETTING_DEFAULTS;
 
@@ -126,6 +133,9 @@ const SETTING_RULES: { [K in keyof Settings]: (v: unknown) => Settings[K] | unde
   first_preview_limit_usd: (v) =>
     typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1000 ? Math.round(v * 100) / 100 : undefined,
   agentEventsPaused: (v) => (typeof v === 'boolean' ? v : undefined),
+  billingActive: (v) => (typeof v === 'boolean' ? v : undefined),
+  depositUrl: (v) =>
+    typeof v === 'string' && (v.trim() === '' || /^https:\/\/\S+$/i.test(v.trim())) ? v.trim() : undefined,
 };
 
 export async function getSettings(env: Env): Promise<Settings> {

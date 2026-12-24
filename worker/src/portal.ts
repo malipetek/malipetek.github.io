@@ -67,6 +67,7 @@ import { healthMail, healthView, markHealthAlerted, runHealthChecks, type Health
 import { applyFix, AUTO_FIX_EVERY_SECONDS, NODE_COMMAND_TEXT, NODE_COMMANDS, queueNodeCommand, type FixDeps, type NodeCommand } from './maintenance.ts';
 import { latestReview, reviewLine, reviewRun } from './review.ts';
 import { maybeAutoApprove } from './approve.ts';
+import { BALANCE_FLOOR_CENTS, balanceCents, balanceDue } from './billing.ts';
 import { agentEventCounts, agentEventScorecard, briefAgentEvent, briefAgentEvents, briefedAgentEvents, claimAgentEvents, closeAgentEvent, closeBriefedAgentEvents, dismissOrphanedAgentEvent, enqueueAgentEventSafely, listAgentEvents, rebindAgentEventSession, releaseAgentEvent } from './agentEvents.ts';
 import { completeFirstPreview, limitCentsFor } from './firstPreview.ts';
 import { apiBase, cloudflareAccess } from './cfaccess.ts';
@@ -970,6 +971,31 @@ async function usageByUser(env: Env, userId?: string): Promise<Map<string, Usage
   const out = new Map<string, Usage>();
   for (const row of results ?? []) out.set(row.user_id, addUsage(out.get(row.user_id) ?? NO_USAGE, row));
   return out;
+}
+
+/** Credits per user id (deposits and adjustments); an account with no rows is absent. */
+async function creditsByUser(env: Env, userId?: string): Promise<Map<string, number>> {
+  const { results } = await env.DB.prepare(
+    `SELECT user_id, SUM(cents) AS cents FROM account_credits${userId ? ' WHERE user_id = ?' : ''} GROUP BY user_id`,
+  )
+    .bind(...(userId ? [userId] : []))
+    .all<{ user_id: string; cents: number }>();
+  return new Map((results ?? []).map((row) => [row.user_id, Number(row.cents) || 0]));
+}
+
+/** The client-facing balance: credits minus what the account has cost. */
+function balanceView(usage: Usage, creditsCents: number, settings: { billingActive: boolean; depositUrl: string }) {
+  const chargesCents = usage.billedCents + usage.openCents;
+  const cents = balanceCents(creditsCents, chargesCents);
+  return {
+    cents,
+    creditsCents,
+    chargesCents,
+    floorCents: BALANCE_FLOOR_CENTS,
+    active: settings.billingActive,
+    due: balanceDue(cents, settings.billingActive),
+    depositUrl: settings.depositUrl || null,
+  };
 }
 
 /** Hosted sites grouped by project, main site first. */
@@ -1969,7 +1995,7 @@ portal.post('/auth/device/token', async (c) => {
 portal.get('/portal/me', async (c) => {
   const user = c.get('user');
   const env = c.env;
-  const [projects, slugs, counts, sites, settings, usage, accountRow] = await Promise.all([
+  const [projects, slugs, counts, sites, settings, usage, credits, accountRow] = await Promise.all([
     userProjects(env, user.id),
     onlineSlugs(env),
     env.DB.prepare(
@@ -1983,6 +2009,7 @@ portal.get('/portal/me', async (c) => {
     sitesByProject(env),
     getSettings(env),
     usageByUser(env, user.id),
+    creditsByUser(env, user.id),
     env.DB.prepare('SELECT verified_at, first_preview_at, first_preview_limit_usd, advanced FROM users WHERE id = ?')
       .bind(user.id)
       .first<{ verified_at: number | null; first_preview_at: number | null; first_preview_limit_usd: number | null; advanced: number | null }>(),
@@ -2030,6 +2057,7 @@ portal.get('/portal/me', async (c) => {
     canPublish: reporterOnly ? false : settings.clientPublish,
     canConnectAssistant: canUseAssistant(env, user),
     usage: reporterOnly ? NO_USAGE : (usage.get(user.id) ?? NO_USAGE),
+    balance: reporterOnly ? null : balanceView(usage.get(user.id) ?? NO_USAGE, credits.get(user.id) ?? 0, settings),
     firstPreview: {
       available: firstPreviewLimit > 0 && account?.verified_at != null && account?.first_preview_at == null,
       limitUsd: firstPreviewLimit / 100,
@@ -3151,6 +3179,17 @@ portal.post('/portal/tickets', async (c) => {
   // A reporter files a proposal, never work: no budget, no auto-approval, it
   // waits for an owner or approver to promote it.
   const reporter = !intake && projectId ? (await projectRoleFor(env, user.id, projectId)) === 'reporter' : false;
+
+  // A prepaid balance stops new requests at the floor (when billing is on).
+  if (!reporter) {
+    const billingSettings = await getSettings(env);
+    if (billingSettings.billingActive) {
+      const [billingUsage, billingCredits] = await Promise.all([usageByUser(env, user.id), creditsByUser(env, user.id)]);
+      const current = balanceView(billingUsage.get(user.id) ?? NO_USAGE, billingCredits.get(user.id) ?? 0, billingSettings);
+      if (current.due) return reply(c, { error: 'balance_due', balance: current }, 402);
+    }
+  }
+
   const t = now();
   let serializedPacket: string | null = null;
   if ((reporter || checks.length) && projectId && !intake) {
@@ -4842,6 +4881,64 @@ portal.patch('/admin/settings', async (c) => {
   return reply(c, { settings: await getSettings(c.env) });
 });
 
+/** Add a credit to a client's balance: a deposit received, or an adjustment. */
+portal.post('/admin/clients/:userId/credits', async (c) => {
+  const env = c.env;
+  const body = await readJson<{ cents?: unknown; dollars?: unknown; note?: unknown }>(c);
+  const rawCents =
+    typeof body?.cents === 'number' ? body.cents : typeof body?.dollars === 'number' ? body.dollars * 100 : NaN;
+  const cents = Math.round(rawCents);
+  if (!Number.isFinite(cents) || cents === 0 || Math.abs(cents) > 10_000_000) return reply(c, { error: 'bad_amount' }, 400);
+  const user = await env.DB.prepare('SELECT id FROM users WHERE id = ?')
+    .bind(c.req.param('userId'))
+    .first<{ id: string }>();
+  if (!user) return reply(c, { error: 'not_found' }, 404);
+  await env.DB.prepare(
+    `INSERT INTO account_credits (user_id, cents, kind, note, created_at) VALUES (?, ?, ?, ?, ?)`,
+  )
+    .bind(user.id, cents, cents >= 0 ? 'deposit' : 'adjustment', cleanText(body?.note, 300) || null, now())
+    .run();
+  const [usage, credits, settings] = await Promise.all([
+    usageByUser(env, user.id),
+    creditsByUser(env, user.id),
+    getSettings(env),
+  ]);
+  return reply(
+    c,
+    { ok: true, balance: balanceView(usage.get(user.id) ?? NO_USAGE, credits.get(user.id) ?? 0, settings) },
+    201,
+  );
+});
+
+/**
+ * Start billing clean: add an opening credit equal to what every account has
+ * been charged so far, so each balance begins at zero. Idempotent: only the
+ * gap between charges and credits is credited. `activate: true` also turns
+ * billing on, so the −$5 floor applies from then on.
+ */
+portal.post('/admin/billing/zero', async (c) => {
+  const env = c.env;
+  const body = await readJson<{ activate?: unknown }>(c);
+  const [usage, credits] = await Promise.all([usageByUser(env), creditsByUser(env)]);
+  const t = now();
+  let users = 0;
+  let totalCents = 0;
+  for (const [userId, u] of usage) {
+    const charges = u.billedCents + u.openCents;
+    const gap = charges - (credits.get(userId) ?? 0);
+    if (gap <= 0) continue;
+    await env.DB.prepare(
+      `INSERT INTO account_credits (user_id, cents, kind, note, created_at) VALUES (?, ?, 'adjustment', ?, ?)`,
+    )
+      .bind(userId, gap, 'Opening credit: charges to date zeroed', t)
+      .run();
+    users += 1;
+    totalCents += gap;
+  }
+  if (body?.activate === true) await saveSettings(env, { billingActive: true });
+  return reply(c, { ok: true, users, totalCents, billingActive: (await getSettings(env)).billingActive });
+});
+
 /** Forget a node. It re-registers on its next heartbeat if it is still alive. */
 portal.delete('/admin/nodes/:id', async (c) => {
   await c.env.DB.prepare('DELETE FROM nodes WHERE id = ?').bind(c.req.param('id')).run();
@@ -4962,7 +5059,7 @@ async function sendInvite(
 }
 
 portal.get('/admin/clients', async (c) => {
-  const [{ results }, usage] = await Promise.all([
+  const [{ results }, usage, credits, settings] = await Promise.all([
     c.env.DB.prepare(
       `SELECT u.id, u.email, u.name, u.role, u.handoff, u.locale, u.translation, u.created_at,
               u.verified_at, u.first_preview_at, u.first_preview_limit_usd, u.invited_at, u.invited_by, u.advanced,
@@ -4973,6 +5070,8 @@ portal.get('/admin/clients', async (c) => {
          FROM users u ORDER BY u.created_at DESC`,
     ).all<Record<string, unknown> & { id: string; project_ids: string | null; verified_at: number | null; invited_at: number | null; advanced: number | null }>(),
     usageByUser(c.env),
+    creditsByUser(c.env),
+    getSettings(c.env),
   ]);
   const clients = results.map(({ project_ids, first_preview_limit_usd, invite_expires_at, invited_at, advanced, ...rest }) => ({
     ...rest,
@@ -4987,6 +5086,7 @@ portal.get('/admin/clients', async (c) => {
     pending: invited_at !== null && rest.verified_at === null,
     inviteExpiresAt: typeof invite_expires_at === 'number' ? invite_expires_at : null,
     usage: usage.get(rest.id) ?? NO_USAGE,
+    balance: balanceView(usage.get(rest.id) ?? NO_USAGE, credits.get(rest.id) ?? 0, settings),
   }));
   // Everything owed across all clients, for the top of the Directory.
   const total = [...usage.values()].reduce(
