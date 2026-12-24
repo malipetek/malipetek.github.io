@@ -97,6 +97,9 @@ export interface EmailTriageVerdict {
   mentionsProject: number | null;
   projectSlug: string | null;
   projectConfidence: number | null;
+  /** The model's pick among our email targets: an inbox address, or 'ticket'. */
+  target?: string | null;
+  targetConfidence?: number | null;
   model: string;
 }
 
@@ -242,7 +245,11 @@ function innerModelSelector(modelId: string): string | undefined {
 }
 
 /** Build the Workers AI System One input payload for one catch-all email. */
-export function buildDecisionModelInput(input: CatchAllTriageInput, modelId = DEFAULT_EMAIL_TRIAGE_MODEL) {
+export function buildDecisionModelInput(
+  input: CatchAllTriageInput,
+  modelId = DEFAULT_EMAIL_TRIAGE_MODEL,
+  targets: { ali: string; akif: string } = { ali: 'malipetek@gmail.com', akif: 'mapetek@gmail.com' },
+) {
   const projects =
     input.verified && (input.user || input.isAdminSender)
       ? input.candidateProjects.slice(0, MAX_CANDIDATE_PROJECTS)
@@ -296,6 +303,23 @@ export function buildDecisionModelInput(input: CatchAllTriageInput, modelId = DE
     };
   }
 
+  // The three targets a catch-all email can go to: Ali's inbox, Akif's inbox,
+  // or a portal ticket. The model picks by what the message says — so a
+  // registered client can still send a note that is meant for Ali.
+  questions.target = {
+    type: 'choice',
+    instructions:
+      'Who is this email for? Pick the inbox it should reach, or ticket when it is a work request that should become a portal ticket.',
+    criteria: {
+      [targets.ali]:
+        'Ali — the owner and lead engineer: technical, ops, hosting, billing or security mail; or the message explicitly asks to reach Ali, muhammet or the owner',
+      [targets.akif]:
+        'Akif — general business mail or partnerships; or the message explicitly asks to reach Akif',
+      ticket:
+        'A work request for a portal project from a verified portal client or admin that should be tracked as a portal ticket',
+    },
+  };
+
   const selector = innerModelSelector(modelId);
   return selector ? { model: selector, state, questions } : { state, questions };
 }
@@ -319,7 +343,7 @@ export async function askDecisionModelForEmail(
     return { ok: false, reason: 'missing_ai_binding', error: 'Workers AI binding (AI) not configured' };
   }
   const modelId = (env.EMAIL_TRIAGE_MODEL ?? '').trim() || DEFAULT_EMAIL_TRIAGE_MODEL;
-  const payload = buildDecisionModelInput(input, modelId);
+  const payload = buildDecisionModelInput(input, modelId, { ali: opsForwardEmail(env), akif: catchAllForwardEmail(env) });
   const timeoutMs = opts.timeoutMs ?? TRIAGE_TIMEOUT_MS;
 
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -350,6 +374,11 @@ export async function askDecisionModelForEmail(
       typeof answers?.project_slug?.confidence === 'number' && Number.isFinite(answers.project_slug.confidence)
         ? answers.project_slug.confidence
         : null;
+    const target = typeof answers?.target?.choice === 'string' ? answers.target.choice : null;
+    const targetConfidence =
+      typeof answers?.target?.confidence === 'number' && Number.isFinite(answers.target.confidence)
+        ? answers.target.confidence
+        : null;
 
     return {
       ok: true,
@@ -361,6 +390,8 @@ export async function askDecisionModelForEmail(
         mentionsProject,
         projectSlug,
         projectConfidence,
+        target,
+        targetConfidence,
         model: typeof data?.model === 'string' ? `${modelId}:${data.model}` : modelId,
       },
     };
@@ -408,7 +439,46 @@ export function decideCatchAllRoute(
     };
   }
 
-  // 1. Portal ticket: verified registered client asking for project work.
+  // 1. Outreach / marketing reply or opt-out (non-portal senders or known contacts).
+  //    This changes sequence state, so it keeps its own path.
+  if (
+    verdict.outreachReply >= THRESHOLDS.yes &&
+    verdict.unsolicitedSpam < THRESHOLDS.yes &&
+    (!input.user || input.isMarketingContact)
+  ) {
+    return {
+      channel: 'marketing',
+      reason: 'decision_outreach_reply',
+      mode: 'workers_ai',
+      verdict,
+    };
+  }
+
+  // 2. The model's target pick: Ali's inbox, Akif's inbox, or a ticket.
+  //    Content wins over the sender's portal account — a registered client
+  //    can send a note that is meant for Ali, not a ticket.
+  if ((verdict.targetConfidence ?? 0) >= THRESHOLDS.yes && verdict.unsolicitedSpam < THRESHOLDS.yes) {
+    if (verdict.target === opsForwardEmail(env)) {
+      return {
+        channel: 'forward_ops',
+        target: opsForwardEmail(env),
+        reason: 'decision_target_ali',
+        mode: 'workers_ai',
+        verdict,
+      };
+    }
+    if (verdict.target === catchAllForwardEmail(env)) {
+      return {
+        channel: 'forward_general',
+        target: catchAllForwardEmail(env),
+        reason: 'decision_target_akif',
+        mode: 'workers_ai',
+        verdict,
+      };
+    }
+  }
+
+  // 3. Portal ticket: verified registered client asking for project work.
   const isPortalWork =
     verdict.workRequest >= THRESHOLDS.yes ||
     (local === 'portal' && verdict.workRequest >= THRESHOLDS.portalWorkYes && verdict.unsolicitedSpam < THRESHOLDS.no);
@@ -422,20 +492,6 @@ export function decideCatchAllRoute(
       channel: 'ticket',
       projectId,
       reason: projectId ? 'decision_work_request_matched_project' : 'decision_work_request',
-      mode: 'workers_ai',
-      verdict,
-    };
-  }
-
-  // 2. Outreach / marketing reply or opt-out (non-portal senders or known contacts).
-  if (
-    verdict.outreachReply >= THRESHOLDS.yes &&
-    verdict.unsolicitedSpam < THRESHOLDS.yes &&
-    (!input.user || input.isMarketingContact)
-  ) {
-    return {
-      channel: 'marketing',
-      reason: 'decision_outreach_reply',
       mode: 'workers_ai',
       verdict,
     };
