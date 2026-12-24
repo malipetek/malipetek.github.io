@@ -405,7 +405,7 @@ export class HeroNetwork {
     const dots: SwarmDot[] = [];
     for (let i = 0; i < nDots; i++) {
       const g = pickRinglet(rnd);
-      const r = g.r + (rnd() - 0.5) * 2 * g.w;
+      const r = g.r + (rnd() - 0.5) * 3.2 * g.w;
       const rn = clamp((r - RING_INNER) / (RING_OUTER - RING_INNER), 0, 1);
       // a web node: six in a hundred dots carry threads, and a fifth of
       // those never take one at all
@@ -413,10 +413,10 @@ export class HeroNetwork {
       dots.push({
         r,
         a: rnd() * TAU,
-        w: 0.3 + 0.55 * (1 - rn) + (rnd() - 0.5) * 0.008,
+        w: 0.3 + 0.55 * (1 - rn) + (rnd() - 0.5) * 0.015,
         inc: dotInc,
         roll: dotRoll,
-        yo: (rnd() - 0.5) * (0.05 + 0.06 * (r / 20)),
+        yo: (rnd() - 0.5) * (0.09 + 0.12 * (r / 20)),
         size: (0.85 + rnd() * 1.45) * g.sz * (link ? 1.45 : 1),
         accent: rnd() < (link ? 0.12 : 0.05),
         phase: rnd() * TAU,
@@ -843,12 +843,12 @@ export class HeroNetwork {
     const cI = Math.cos(1.06), sI = Math.sin(1.06);
     for (let i = 0; i < n; i++) {
       const d = this.swarmDots[i];
-      const th = d.a + d.w * spin + 0.012 * Math.sin(t * 0.6 + d.phase);
-      const rr = d.r * (1 + 0.012 * Math.sin(t * 0.5 + d.phase * 1.7));
+      const th = d.a + d.w * spin + 0.02 * Math.sin(t * 0.6 + d.phase);
+      const rr = d.r * (1 + 0.02 * Math.sin(t * 0.5 + d.phase * 1.7));
       const px = Math.cos(th) * rr;
       const py = Math.sin(th) * rr;
       const qx = px * cR - py * sR;
-      const qy = px * sR + py * cR + d.yo + 0.02 * Math.sin(t * 0.5 + d.phase) * (d.r / 5);
+      const qy = px * sR + py * cR + d.yo + 0.03 * Math.sin(t * 0.5 + d.phase) * (d.r / 5);
       const wy = qy * cI;
       const wz = qy * sI;
       const s = Math.min(2.4, zoom * D / Math.max(1.2, D - wz));
@@ -938,11 +938,11 @@ export class HeroNetwork {
       for (let i = 0; i < nn; i++) {
         const mt = this.meltTo![i];
         // exactly where its ring dot will be at the moment it joins
-        const th = mt.a + mt.w * spinT + 0.012 * Math.sin(JOIN_T * 0.6 + mt.phase);
-        const rr = mt.r * (1 + 0.012 * Math.sin(JOIN_T * 0.5 + mt.phase * 1.7));
+        const th = mt.a + mt.w * spinT + 0.02 * Math.sin(JOIN_T * 0.6 + mt.phase);
+        const rr = mt.r * (1 + 0.02 * Math.sin(JOIN_T * 0.5 + mt.phase * 1.7));
         const px = Math.cos(th) * rr, py = Math.sin(th) * rr;
         const qx = px * cR - py * sR;
-        const qy = px * sR + py * cR + mt.yo + 0.02 * Math.sin(JOIN_T * 0.5 + mt.phase) * (mt.r / 5);
+        const qy = px * sR + py * cR + mt.yo + 0.03 * Math.sin(JOIN_T * 0.5 + mt.phase) * (mt.r / 5);
         to[i * 3] = qx;
         to[i * 3 + 1] = qy * cI;
         to[i * 3 + 2] = qy * sI;
@@ -986,7 +986,7 @@ export class HeroNetwork {
     const nn = this.nodes.length;
     const cR = Math.cos(0.4), sR = Math.sin(0.4);
     const cI = Math.cos(1.06), sI = Math.sin(1.06);
-    const r0 = 8.2, th0 = -0.35, k = 0.07;
+    const r0 = 8.2, th0 = Math.PI - 0.1, k = 0.085;
     const cxD = r0 * Math.cos(th0), cyD = r0 * Math.sin(th0);
     const spinT = JOIN_T - 0.9;
     const out: {
@@ -1000,10 +1000,10 @@ export class HeroNetwork {
       const rDes = Math.hypot(px, py) || 0.001;
       const thDes = Math.atan2(py, px);
       const phase = Math.random() * TAU;
-      const r = rDes / (1 + 0.012 * Math.sin(JOIN_T * 0.5 + phase * 1.7));
+      const r = rDes / (1 + 0.02 * Math.sin(JOIN_T * 0.5 + phase * 1.7));
       const rn = clamp((r - RING_INNER) / (RING_OUTER - RING_INNER), 0, 1);
-      const w = 0.3 + 0.55 * (1 - rn) + (Math.random() - 0.5) * 0.008;
-      const a = thDes - w * spinT - 0.012 * Math.sin(JOIN_T * 0.6 + phase);
+      const w = 0.3 + 0.55 * (1 - rn) + (Math.random() - 0.5) * 0.015;
+      const a = thDes - w * spinT - 0.02 * Math.sin(JOIN_T * 0.6 + phase);
       const g = ringAt(rDes);
       out.push({
         r, a, w, yo: 0, phase,
