@@ -190,6 +190,60 @@ async function keepFiles(env: Env, ticketId: number, files: { name: string; data
   return { uploads, skipped };
 }
 
+/**
+ * Forward a catch-all email to a person's inbox through the portal's own
+ * Email Sending binding (portal@ptechsolutions.net), with Reply-To pointing at
+ * the original sender. Gmail spam-filtered the bare `message.forward()` copy
+ * of a Gmail -> custom domain -> Gmail message even though SPF, DKIM and
+ * DMARC all passed; the same content sent from our authenticated domain
+ * landed in the Inbox. Falls back to message.forward() when the mailer is
+ * missing or fails, so mail is never lost.
+ */
+async function forwardToInbox(
+  env: Env,
+  message: ForwardableEmailMessage,
+  target: string,
+  opts: { from: string; to: string; subject: string; body: string; files: { name: string; data: ArrayBuffer }[] },
+): Promise<void> {
+  if (!env.MAILER) {
+    await message.forward(target);
+    return;
+  }
+  const fromAddress = (opts.from || '').trim();
+  const subject = (opts.subject || '').trim() || '(no subject)';
+  const fwdSubject = /^(fwd?|fw)\s*:/i.test(subject) ? subject : `Fwd: ${subject}`;
+  const text = [
+    '---------- Forwarded message ---------',
+    `From: ${fromAddress || 'unknown sender'}`,
+    `To: ${opts.to}`,
+    `Subject: ${subject}`,
+    '',
+    opts.body || '(empty body)',
+    '',
+    '-- ',
+    `Sent to ${opts.to} and forwarded to you by PTech Solutions.`,
+  ].join('\n');
+  try {
+    await env.MAILER.send({
+      from: { email: env.PORTAL_FROM_EMAIL || 'portal@ptechsolutions.net', name: 'PTech Solutions' },
+      to: target,
+      ...(fromAddress ? { replyTo: fromAddress } : {}),
+      subject: fwdSubject.slice(0, 300),
+      text,
+      attachments: opts.files.slice(0, 10).map((f) => ({
+        filename: f.name,
+        content: f.data,
+        type: 'application/octet-stream',
+        disposition: 'attachment' as const,
+      })),
+    });
+    console.log('inbound_forward', JSON.stringify({ to: target, via: 'mail', from: fromAddress, chars: text.length, attachments: opts.files.length }));
+  } catch (error) {
+    console.error('inbound_forward_mail_failed', target, error);
+    await message.forward(target);
+  }
+}
+
 /** Say in the thread what an email brought that was not kept — for Ali only. */
 async function noteSkipped(env: Env, ticketId: number, skipped: string[], t: number) {
   if (!skipped.length) return;
@@ -470,7 +524,13 @@ export async function handleInbound(message: ForwardableEmailMessage, env: Env):
   switch (decision.channel) {
     case 'superagent': {
       if (!isAdminSender) {
-        await message.forward(env.OPS_FORWARD_EMAIL || 'malipetek@gmail.com');
+        await forwardToInbox(env, message, env.OPS_FORWARD_EMAIL || 'malipetek@gmail.com', {
+          from: senderAddress,
+          to,
+          subject,
+          body: fullBody,
+          files,
+        });
         return;
       }
       const t = now();
@@ -511,7 +571,13 @@ export async function handleInbound(message: ForwardableEmailMessage, env: Env):
     case 'ticket': {
       if (!user) {
         // Defense in depth: never create a ticket without a verified portal user.
-        await message.forward(decision.target ?? (env.OPS_FORWARD_EMAIL || 'malipetek@gmail.com'));
+        await forwardToInbox(env, message, decision.target ?? (env.OPS_FORWARD_EMAIL || 'malipetek@gmail.com'), {
+          from: senderAddress,
+          to,
+          subject,
+          body: fullBody,
+          files,
+        });
         return;
       }
       await createInboundTicket(env, user, {
@@ -535,7 +601,13 @@ export async function handleInbound(message: ForwardableEmailMessage, env: Env):
     }
     case 'forward_ops':
     case 'forward_general': {
-      await message.forward(decision.target!);
+      await forwardToInbox(env, message, decision.target!, {
+        from: senderAddress,
+        to,
+        subject,
+        body: fullBody,
+        files,
+      });
       return;
     }
     case 'drop_spam': {
