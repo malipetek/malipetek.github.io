@@ -272,6 +272,12 @@ export function buildDecisionModelInput(
     subject: printable(input.subject, 300),
     body_excerpt: printable(input.body, 2500),
   };
+  // The model cannot know who our inbox targets are: state the names and
+  // aliases so "muhammet" or "Ali" in the body resolves to Ali's inbox.
+  state.people = [
+    `Ali = Muhammet Ali Petek, the owner and lead engineer (muhammet@ptechsolutions.net, ${targets.ali}).`,
+    `Akif = Mehmet Akif Petek, business and partnerships (akif@ptechsolutions.net, ${targets.akif}).`,
+  ].join(' ');
   if (input.attachmentNames.length > 0) {
     state.attachment_names = printable(input.attachmentNames.slice(0, 10).join(', '), 300);
   }
@@ -309,14 +315,14 @@ export function buildDecisionModelInput(
   questions.target = {
     type: 'choice',
     instructions:
-      'Who is this email for? Pick the inbox it should reach, or ticket when it is a work request that should become a portal ticket.',
+      'Who is this email for? Pick the inbox it should reach, or ticket when it is a project work request for the portal.',
     criteria: {
       [targets.ali]:
-        'Ali — the owner and lead engineer: technical, ops, hosting, billing or security mail; or the message explicitly asks to reach Ali, muhammet or the owner',
+        "Ali's inbox — Ali is Muhammet Ali Petek, the owner and lead engineer. Choose this when the email is meant for Ali or Muhammet (by name or by asking for the owner), or is about technical, ops, hosting, billing or security matters.",
       [targets.akif]:
-        'Akif — general business mail or partnerships; or the message explicitly asks to reach Akif',
+        "Akif's inbox — Akif is Mehmet Akif Petek, business and partnerships. Choose this when the email is meant for Akif by name, or is general business or partnership mail.",
       ticket:
-        'A work request for a portal project from a verified portal client or admin that should be tracked as a portal ticket',
+        'Open a portal ticket — the email asks for project work: a website change, a fix, a new feature, or other work that should be done and tracked in the portal.',
     },
   };
 
@@ -454,31 +460,64 @@ export function decideCatchAllRoute(
     };
   }
 
-  // 2. The model's target pick: Ali's inbox, Akif's inbox, or a ticket.
-  //    Content wins over the sender's portal account — a registered client
-  //    can send a note that is meant for Ali, not a ticket.
-  if ((verdict.targetConfidence ?? 0) >= THRESHOLDS.yes && verdict.unsolicitedSpam < THRESHOLDS.yes) {
-    if (verdict.target === opsForwardEmail(env)) {
-      return {
-        channel: 'forward_ops',
-        target: opsForwardEmail(env),
-        reason: 'decision_target_ali',
-        mode: 'workers_ai',
-        verdict,
-      };
-    }
-    if (verdict.target === catchAllForwardEmail(env)) {
-      return {
-        channel: 'forward_general',
-        target: catchAllForwardEmail(env),
-        reason: 'decision_target_akif',
-        mode: 'workers_ai',
-        verdict,
-      };
-    }
+  // 2. Strict spam guard: ONLY drop when unknown sender, not a marketing contact,
+  //    spam >= 0.90, and every actionable signal is <= 0.20. It runs before the
+  //    target pick so a spam blast never reaches someone's inbox.
+  if (
+    !input.user &&
+    !input.isMarketingContact &&
+    verdict.unsolicitedSpam >= THRESHOLDS.spamDrop &&
+    verdict.workRequest <= THRESHOLDS.spamActionMax &&
+    verdict.outreachReply <= THRESHOLDS.spamActionMax &&
+    verdict.technicalOrOps <= THRESHOLDS.spamActionMax
+  ) {
+    return {
+      channel: 'drop_spam',
+      reason: 'decision_high_confidence_spam',
+      mode: 'workers_ai',
+      verdict,
+    };
   }
 
-  // 3. Portal ticket: verified registered client asking for project work.
+  // 3. The model's target pick: Ali's inbox, Akif's inbox, or a ticket.
+  //    Use the choice's top option directly: its `confidence` is a statistic
+  //    on the shape of a three-way distribution (often 0.03–0.25) and is not
+  //    a probability of being right, so it must never gate the pick.
+  //    Content wins over the sender's portal account — a registered client
+  //    can send a note that is meant for Ali, not a ticket.
+  if (verdict.target === opsForwardEmail(env)) {
+    return {
+      channel: 'forward_ops',
+      target: opsForwardEmail(env),
+      reason: 'decision_target_ali',
+      mode: 'workers_ai',
+      verdict,
+    };
+  }
+  if (verdict.target === catchAllForwardEmail(env)) {
+    return {
+      channel: 'forward_general',
+      target: catchAllForwardEmail(env),
+      reason: 'decision_target_akif',
+      mode: 'workers_ai',
+      verdict,
+    };
+  }
+  if (verdict.target === 'ticket' && canCreateTicket && verdict.unsolicitedSpam < THRESHOLDS.yes) {
+    const projectId =
+      matchedProjectId ??
+      (input.candidateProjects.length === 1 && input.user?.role === 'client' ? input.candidateProjects[0].id : null);
+    return {
+      channel: 'ticket',
+      projectId,
+      reason: projectId ? 'decision_target_ticket_matched_project' : 'decision_target_ticket',
+      mode: 'workers_ai',
+      verdict,
+    };
+  }
+
+  // 4. Portal ticket: verified registered client asking for project work.
+  //    (Also catches a ticket pick that cannot be filed yet.)
   const isPortalWork =
     verdict.workRequest >= THRESHOLDS.yes ||
     (local === 'portal' && verdict.workRequest >= THRESHOLDS.portalWorkYes && verdict.unsolicitedSpam < THRESHOLDS.no);
@@ -497,7 +536,7 @@ export function decideCatchAllRoute(
     };
   }
 
-  // 3. Lead engineer / technical & ops inbox (Ali).
+  // 5. Lead engineer / technical & ops inbox (Ali).
   //    Also catches unverified or unknown senders asking for project work so
   //    real leads/clients emailing from an unregistered address are never lost.
   if (verdict.workRequest >= THRESHOLDS.yes && verdict.unsolicitedSpam < THRESHOLDS.yes) {
@@ -515,24 +554,6 @@ export function decideCatchAllRoute(
       channel: 'forward_ops',
       target: opsForwardEmail(env),
       reason: 'decision_technical_or_ops',
-      mode: 'workers_ai',
-      verdict,
-    };
-  }
-
-  // 4. Strict spam guard: ONLY drop when unknown sender, not a marketing contact,
-  //    spam >= 0.90, and every actionable signal is <= 0.20.
-  if (
-    !input.user &&
-    !input.isMarketingContact &&
-    verdict.unsolicitedSpam >= THRESHOLDS.spamDrop &&
-    verdict.workRequest <= THRESHOLDS.spamActionMax &&
-    verdict.outreachReply <= THRESHOLDS.spamActionMax &&
-    verdict.technicalOrOps <= THRESHOLDS.spamActionMax
-  ) {
-    return {
-      channel: 'drop_spam',
-      reason: 'decision_high_confidence_spam',
       mode: 'workers_ai',
       verdict,
     };

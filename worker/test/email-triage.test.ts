@@ -571,3 +571,177 @@ test('admin email saves Message-ID and POST /admin/superagent/inbox/:id/reply se
   assert.equal(updated.reply_body, 'ok');
   assert.equal(updated.status, 'started');
 });
+
+/* ————— target choice: Clef picks Ali's inbox, Akif's inbox, or a ticket ————— */
+
+const targetAnswers = (target: string, confidence: number) => ({
+  target: {
+    type: 'choice',
+    choice: target,
+    probabilities:
+      target === 'malipetek@gmail.com'
+        ? { 'malipetek@gmail.com': 0.6589, 'mapetek@gmail.com': 0.1531, ticket: 0.188 }
+        : { 'malipetek@gmail.com': 0.0511, 'mapetek@gmail.com': 0.9232, ticket: 0.0257 },
+    confidence,
+  },
+});
+
+test('the Clef payload gives the model the people it routes to and a three-way target choice', () => {
+  const input: CatchAllTriageInput = {
+    recipientLocal: 'random',
+    envelopeFrom: 'malipetek2@gmail.com',
+    headerFrom: '"mali petek" <malipetek2@gmail.com>',
+    verified: true,
+    subject: 'message',
+    body: 'muhammet',
+    isForwarded: false,
+    attachmentNames: [],
+    user: { id: 'u-client', email: 'client@acme.com', role: 'client' },
+    isMarketingContact: false,
+    candidateProjects: [],
+  };
+  const payload = buildDecisionModelInput(input, '@cf/cloudflare/clef', { ali: 'malipetek@gmail.com', akif: 'mapetek@gmail.com' });
+  assert.match(String(payload.state.people), /Muhammet Ali Petek/);
+  assert.match(String(payload.state.people), /muhammet@ptechsolutions\.net/);
+  assert.match(String(payload.state.people), /Akif/);
+  assert.equal(payload.questions.target.type, 'choice');
+  assert.deepEqual(Object.keys(payload.questions.target.criteria).sort(), ['malipetek@gmail.com', 'mapetek@gmail.com', 'ticket']);
+  assert.match(String(payload.questions.target.criteria['malipetek@gmail.com']), /Muhammet/);
+  assert.match(String(payload.questions.target.criteria['mapetek@gmail.com']), /Akif/);
+});
+
+test('the target choice is honoured on its top option even when Clef confidence is low (0.25)', () => {
+  const input: CatchAllTriageInput = {
+    recipientLocal: 'random',
+    envelopeFrom: 'malipetek2@gmail.com',
+    headerFrom: '"mali petek" <malipetek2@gmail.com>',
+    verified: true,
+    subject: 'message',
+    body: 'muhammet',
+    isForwarded: false,
+    attachmentNames: [],
+    user: { id: 'u-client', email: 'client@acme.com', role: 'client' },
+    isMarketingContact: false,
+    candidateProjects: [],
+  };
+  const { env } = fixture();
+  const base: EmailTriageVerdict = {
+    workRequest: 0.2494,
+    outreachReply: 0.05,
+    technicalOrOps: 0.08,
+    unsolicitedSpam: 0.2614,
+    mentionsProject: null,
+    projectSlug: null,
+    projectConfidence: null,
+    model: 'clef',
+  };
+
+  // The real shape of the 'muhammet' email: top option Ali, confidence only 0.25.
+  const ali = decideCatchAllRoute(input, { ...base, target: 'malipetek@gmail.com', targetConfidence: 0.2494 }, env);
+  assert.equal(ali.channel, 'forward_ops');
+  assert.equal(ali.target, 'malipetek@gmail.com');
+  assert.equal(ali.reason, 'decision_target_ali');
+
+  const akif = decideCatchAllRoute(input, { ...base, target: 'mapetek@gmail.com', targetConfidence: 0.1428 }, env);
+  assert.equal(akif.channel, 'forward_general');
+  assert.equal(akif.target, 'mapetek@gmail.com');
+  assert.equal(akif.reason, 'decision_target_akif');
+
+  // A verified portal client whose email Clef marks as a ticket becomes one, low confidence or not.
+  const ticket = decideCatchAllRoute(input, { ...base, target: 'ticket', targetConfidence: 0.4493, workRequest: 0.9 }, env);
+  assert.equal(ticket.channel, 'ticket');
+  assert.equal(ticket.reason, 'decision_target_ticket');
+
+  // A ticket pick from an unverified sender cannot file a ticket: the work request goes to Ali.
+  const unverified = { ...input, verified: false, user: null };
+  const fallback = decideCatchAllRoute(
+    unverified,
+    { ...base, target: 'ticket', targetConfidence: 0.5, workRequest: 0.86, unsolicitedSpam: 0.05 },
+    env,
+  );
+  assert.equal(fallback.channel, 'forward_ops');
+  assert.equal(fallback.target, 'malipetek@gmail.com');
+});
+
+test('muhammet in the body reaches Ali through the whole inbound path (real low-confidence choice)', async () => {
+  const { AI } = mockAI({
+    work_request: { noul: 0.2494 },
+    outreach_reply: { noul: 0.05 },
+    technical_or_ops: { noul: 0.08 },
+    unsolicited_spam: { noul: 0.2614 },
+    mentions_project: { noul: 0.05 },
+    project_slug: { choice: 'acme-app', confidence: 0.2 },
+    ...targetAnswers('malipetek@gmail.com', 0.2395),
+  });
+  const { env } = fixture({ AI });
+  const { message, forwarded, rejected } = makeRawEmail({
+    from: 'client@acme.com',
+    to: 'random@ptechsolutions.net',
+    subject: 'message',
+    body: 'muhammet',
+  });
+  await handleInbound(message, env);
+  assert.deepEqual(forwarded, ['malipetek@gmail.com']);
+  assert.equal(rejected.length, 0);
+});
+
+test('a verified client work request is a ticket when Clef picks ticket; Akif keeps general mail', async () => {
+  const { AI } = mockAI({
+    work_request: { noul: 0.98 },
+    outreach_reply: { noul: 0.02 },
+    technical_or_ops: { noul: 0.1 },
+    unsolicited_spam: { noul: 0.06 },
+    mentions_project: { noul: 0.9 },
+    project_slug: { choice: 'acme-app', confidence: 0.9 },
+    target: { type: 'choice', choice: 'ticket', probabilities: { 'malipetek@gmail.com': 0.07, 'mapetek@gmail.com': 0.01, ticket: 0.92 }, confidence: 0.78 },
+  });
+  const { sql, env } = fixture({ AI });
+  const { message, forwarded } = makeRawEmail({
+    from: 'client@acme.com',
+    to: 'random@ptechsolutions.net',
+    subject: 'Website fix',
+    body: 'Please fix the broken header on our website.',
+  });
+  await handleInbound(message, env);
+  assert.equal(forwarded.length, 0);
+  const ticket = sql.prepare('SELECT user_id, project_id, status FROM tickets').get() as any;
+  assert.equal(ticket?.user_id, 'u-client');
+  assert.equal(ticket?.project_id, 'p-app');
+  assert.equal(ticket?.status, 'new');
+
+  const { AI: akifAI } = mockAI({
+    work_request: { noul: 0.03 },
+    outreach_reply: { noul: 0.1 },
+    technical_or_ops: { noul: 0.02 },
+    unsolicited_spam: { noul: 0.1 },
+    ...targetAnswers('mapetek@gmail.com', 0.92),
+  });
+  const { env: akifEnv } = fixture({ AI: akifAI });
+  const partner = makeRawEmail({
+    from: 'partner@agency.example',
+    to: 'random@ptechsolutions.net',
+    subject: 'Partnership coffee next week?',
+    body: 'Hi Akif, would love to meet about collaborating on local clients.',
+  });
+  await handleInbound(partner.message, akifEnv);
+  assert.deepEqual(partner.forwarded, ['mapetek@gmail.com']);
+});
+
+test('the strict spam drop runs before the target pick, so spam never rides the choice into an inbox', async () => {
+  const { AI } = mockAI({
+    work_request: { noul: 0.03 },
+    outreach_reply: { noul: 0.02 },
+    technical_or_ops: { noul: 0.01 },
+    unsolicited_spam: { noul: 0.96 },
+    ...targetAnswers('malipetek@gmail.com', 0.9),
+  });
+  const { env } = fixture({ AI });
+  const { message, forwarded } = makeRawEmail({
+    from: 'promo@seo-blast.biz',
+    to: 'info@ptechsolutions.net',
+    subject: 'Buy 10,000 backlinks today!!!',
+    body: 'Guaranteed #1 Google ranking click here now.',
+  });
+  await handleInbound(message, env);
+  assert.equal(forwarded.length, 0);
+});
