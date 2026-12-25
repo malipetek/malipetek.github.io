@@ -151,6 +151,18 @@ function makeRawEmail({
   return { message, forwarded, rejected };
 }
 
+/**
+ * Where a forwarded catch-all mail went. Forwards now go through the portal
+ * mailer (portal@ptechsolutions.net), so a "Fwd:" mail in sentMails is the
+ * forward; message.forward() stays as the fallback path.
+ */
+const forwardTargets = (sentMails: any[], forwarded: string[] = []) => [
+  ...sentMails
+    .filter((s) => s.binding === 'MAILER' && /^Fwd:/i.test(String(s.m?.subject ?? '')))
+    .map((s) => (typeof s.m.to === 'string' ? s.m.to : s.m.to?.email)),
+  ...forwarded,
+];
+
 test('verified admin email (including forwarded or test) to portal@ lands on superagent_inbox with matched project', async () => {
   const { AI, calls } = mockAI({
     work_request: { noul: 0.94 },
@@ -225,7 +237,7 @@ test('spoofed unverified email claiming admin From NEVER lands in superagent_inb
     technical_or_ops: { noul: 0.8 },
     unsolicited_spam: { noul: 0.05 },
   });
-  const { sql, env } = fixture({ AI });
+  const { sql, env, sentMails } = fixture({ AI });
   const { message, forwarded } = makeRawEmail({
     from: 'malipetek@gmail.com',
     to: 'portal@ptechsolutions.net',
@@ -237,7 +249,7 @@ test('spoofed unverified email claiming admin From NEVER lands in superagent_inb
   await handleInbound(message, env);
   const count = (sql.prepare('SELECT COUNT(*) AS n FROM superagent_inbox').get() as any).n;
   assert.equal(count, 0);
-  assert.deepEqual(forwarded, ['malipetek@gmail.com']);
+  assert.deepEqual(forwardTargets(sentMails, forwarded), ['malipetek@gmail.com']);
 });
 
 test('verified client work request to portal@ still creates a D1 client ticket with matched project', async () => {
@@ -274,7 +286,7 @@ test('unknown external sender asking for work NEVER creates a D1 ticket and forw
     technical_or_ops: { noul: 0.25 },
     unsolicited_spam: { noul: 0.03 },
   });
-  const { sql, env } = fixture({ AI });
+  const { sql, env, sentMails } = fixture({ AI });
   const { message, forwarded, rejected } = makeRawEmail({
     from: 'founder@newcompany.io',
     to: 'portal@ptechsolutions.net',
@@ -286,7 +298,7 @@ test('unknown external sender asking for work NEVER creates a D1 ticket and forw
 
   const count = (sql.prepare('SELECT COUNT(*) AS n FROM tickets').get() as any).n;
   assert.equal(count, 0);
-  assert.deepEqual(forwarded, ['malipetek@gmail.com']);
+  assert.deepEqual(forwardTargets(sentMails, forwarded), ['malipetek@gmail.com']);
   assert.equal(rejected.length, 0);
 });
 
@@ -316,7 +328,7 @@ test('technical/billing email with Auto-Submitted: auto-generated is NOT dropped
     technical_or_ops: { noul: 0.95 },
     unsolicited_spam: { noul: 0.02 },
   });
-  const { env } = fixture({ AI });
+  const { env, sentMails } = fixture({ AI });
   const { message, forwarded, rejected } = makeRawEmail({
     from: 'billing@cloudflare.com',
     to: 'billing@ptechsolutions.net',
@@ -327,7 +339,7 @@ test('technical/billing email with Auto-Submitted: auto-generated is NOT dropped
 
   await handleInbound(message, env);
 
-  assert.deepEqual(forwarded, ['malipetek@gmail.com']);
+  assert.deepEqual(forwardTargets(sentMails, forwarded), ['malipetek@gmail.com']);
   assert.equal(rejected.length, 0);
 });
 
@@ -356,7 +368,7 @@ test('general business email routes to Akif catch-all destination', async () => 
     technical_or_ops: { noul: 0.08 },
     unsolicited_spam: { noul: 0.05 },
   });
-  const { env } = fixture({ AI });
+  const { env, sentMails } = fixture({ AI });
   const { message, forwarded, rejected } = makeRawEmail({
     from: 'partner@agency.example',
     to: 'info@ptechsolutions.net',
@@ -366,7 +378,7 @@ test('general business email routes to Akif catch-all destination', async () => 
 
   await handleInbound(message, env);
 
-  assert.deepEqual(forwarded, ['mapetek@gmail.com']);
+  assert.deepEqual(forwardTargets(sentMails, forwarded), ['mapetek@gmail.com']);
   assert.equal(rejected.length, 0);
 });
 
@@ -394,7 +406,7 @@ test('high-confidence spam from unknown sender is dropped while borderline spam 
     technical_or_ops: { noul: 0.05 },
     unsolicited_spam: { noul: 0.78 },
   });
-  const { env: borderlineEnv } = fixture({ AI: borderlineAI.AI });
+  const { env: borderlineEnv, sentMails: borderlineMails } = fixture({ AI: borderlineAI.AI });
   const borderline = makeRawEmail({
     from: 'hello@newsletter.example',
     to: 'info@ptechsolutions.net',
@@ -402,7 +414,7 @@ test('high-confidence spam from unknown sender is dropped while borderline spam 
     body: 'Here is our monthly update.',
   });
   await handleInbound(borderline.message, borderlineEnv);
-  assert.deepEqual(borderline.forwarded, ['mapetek@gmail.com']);
+  assert.deepEqual(forwardTargets(borderlineMails, borderline.forwarded), ['mapetek@gmail.com']);
 });
 
 test('DMARC aggregate report on catch-all routes deterministically to marketing without calling AI', async () => {
@@ -424,7 +436,7 @@ test('DMARC aggregate report on catch-all routes deterministically to marketing 
 });
 
 test('fail-safe: Workers AI throw or missing AI binding NEVER drops mail and falls back cleanly', async () => {
-  const { env: envNoAI } = fixture({ AI: undefined });
+  const { env: envNoAI, sentMails: noAiMails } = fixture({ AI: undefined });
   const general = makeRawEmail({
     from: 'customer@example.com',
     to: 'anything@ptechsolutions.net',
@@ -432,11 +444,11 @@ test('fail-safe: Workers AI throw or missing AI binding NEVER drops mail and fal
     body: 'Hello, do you build custom web apps?',
   });
   await handleInbound(general.message, envNoAI);
-  assert.deepEqual(general.forwarded, ['mapetek@gmail.com']);
+  assert.deepEqual(forwardTargets(noAiMails, general.forwarded), ['mapetek@gmail.com']);
   assert.equal(general.rejected.length, 0);
 
   const { AI: brokenAI } = mockAI({}, { throwError: 'Workers AI 503 overloaded' });
-  const { sql: sqlBroken, env: envBrokenAI } = fixture({ AI: brokenAI });
+  const { sql: sqlBroken, env: envBrokenAI, sentMails: brokenMails } = fixture({ AI: brokenAI });
   const ops = makeRawEmail({
     from: 'alerts@github.com',
     to: 'ops@ptechsolutions.net',
@@ -444,7 +456,7 @@ test('fail-safe: Workers AI throw or missing AI binding NEVER drops mail and fal
     body: 'Dependabot found a vulnerability.',
   });
   await handleInbound(ops.message, envBrokenAI);
-  assert.deepEqual(ops.forwarded, ['malipetek@gmail.com']);
+  assert.deepEqual(forwardTargets(brokenMails, ops.forwarded), ['malipetek@gmail.com']);
   assert.equal(ops.rejected.length, 0);
 
   // Verified admin email STILL lands on superagent_inbox even when Workers AI errors.
@@ -673,7 +685,7 @@ test('muhammet in the body reaches Ali through the whole inbound path (real low-
     project_slug: { choice: 'acme-app', confidence: 0.2 },
     ...targetAnswers('malipetek@gmail.com', 0.2395),
   });
-  const { env } = fixture({ AI });
+  const { env, sentMails } = fixture({ AI });
   const { message, forwarded, rejected } = makeRawEmail({
     from: 'client@acme.com',
     to: 'random@ptechsolutions.net',
@@ -681,7 +693,7 @@ test('muhammet in the body reaches Ali through the whole inbound path (real low-
     body: 'muhammet',
   });
   await handleInbound(message, env);
-  assert.deepEqual(forwarded, ['malipetek@gmail.com']);
+  assert.deepEqual(forwardTargets(sentMails, forwarded), ['malipetek@gmail.com']);
   assert.equal(rejected.length, 0);
 });
 
@@ -716,7 +728,7 @@ test('a verified client work request is a ticket when Clef picks ticket; Akif ke
     unsolicited_spam: { noul: 0.1 },
     ...targetAnswers('mapetek@gmail.com', 0.92),
   });
-  const { env: akifEnv } = fixture({ AI: akifAI });
+  const { env: akifEnv, sentMails: akifMails } = fixture({ AI: akifAI });
   const partner = makeRawEmail({
     from: 'partner@agency.example',
     to: 'random@ptechsolutions.net',
@@ -724,7 +736,7 @@ test('a verified client work request is a ticket when Clef picks ticket; Akif ke
     body: 'Hi Akif, would love to meet about collaborating on local clients.',
   });
   await handleInbound(partner.message, akifEnv);
-  assert.deepEqual(partner.forwarded, ['mapetek@gmail.com']);
+  assert.deepEqual(forwardTargets(akifMails, partner.forwarded), ['mapetek@gmail.com']);
 });
 
 test('the strict spam drop runs before the target pick, so spam never rides the choice into an inbox', async () => {
@@ -744,4 +756,53 @@ test('the strict spam drop runs before the target pick, so spam never rides the 
   });
   await handleInbound(message, env);
   assert.equal(forwarded.length, 0);
+});
+
+test('a catch-all forward goes out as a Fwd: mail from portal@ with Reply-To the original sender', async () => {
+  const { AI } = mockAI({
+    work_request: { noul: 0.25 },
+    outreach_reply: { noul: 0.05 },
+    technical_or_ops: { noul: 0.08 },
+    unsolicited_spam: { noul: 0.2 },
+    mentions_project: { noul: 0.05 },
+    project_slug: { choice: 'acme-app', confidence: 0.2 },
+    ...targetAnswers('malipetek@gmail.com', 0.24),
+  });
+  const { env, sentMails } = fixture({ AI });
+  const { message, forwarded } = makeRawEmail({
+    from: 'client@acme.com',
+    to: 'random@ptechsolutions.net',
+    subject: 'hello there',
+    body: 'hey muhammet i need to talk to u',
+  });
+  await handleInbound(message, env);
+  // No bare message.forward(): the forward goes out as our own authenticated mail.
+  assert.equal(forwarded.length, 0);
+  const fwd = sentMails.find((s) => s.binding === 'MAILER' && /^Fwd:/i.test(String(s.m?.subject ?? '')));
+  assert.ok(fwd, 'a Fwd: mail was sent through the portal mailer');
+  assert.equal(fwd.m.to, 'malipetek@gmail.com');
+  assert.equal(fwd.m.subject, 'Fwd: hello there');
+  assert.equal(fwd.m.from.email, 'portal@ptechsolutions.net');
+  assert.equal(fwd.m.replyTo, 'client@acme.com');
+  assert.match(fwd.m.text, /hey muhammet i need to talk to u/);
+  assert.match(fwd.m.text, /random@ptechsolutions\.net/);
+});
+
+test('when the mailer is missing the forward falls back to message.forward so mail is never lost', async () => {
+  const { AI } = mockAI({
+    work_request: { noul: 0.25 },
+    outreach_reply: { noul: 0.05 },
+    technical_or_ops: { noul: 0.08 },
+    unsolicited_spam: { noul: 0.2 },
+    ...targetAnswers('malipetek@gmail.com', 0.24),
+  });
+  const { env } = fixture({ AI, MAILER: undefined });
+  const { message, forwarded } = makeRawEmail({
+    from: 'client@acme.com',
+    to: 'random@ptechsolutions.net',
+    subject: 'hello there',
+    body: 'hey muhammet i need to talk to u',
+  });
+  await handleInbound(message, env);
+  assert.deepEqual(forwarded, ['malipetek@gmail.com']);
 });
