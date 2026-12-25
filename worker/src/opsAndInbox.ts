@@ -2,6 +2,7 @@
  * Phase 5 — Unified Approval Inbox (K3), Tenant Data Export & Complete
  * Offboarding (A5), and Cross-Tenant Ops Health View (L2).
  */
+import { maybeAutoApprove } from './approve.ts';
 import { now, type Env } from './shared.ts';
 import { approveAndExecuteQueuedWrite, rejectQueuedWrite } from './connectors.ts';
 import { resumeAutomationRun } from './automations.ts';
@@ -133,6 +134,8 @@ export async function batchDecideInbox(
     tenantId: string;
     actorId: string;
     decision: 'approve' | 'reject';
+    /** An admin's yes releases a request to the fleet; anyone else's follows the usual approval rule. */
+    asAdmin?: boolean;
     items: Array<{ kind: InboxItemKind; id: string }>;
     note?: string;
     fetchImpl?: typeof fetch;
@@ -154,9 +157,10 @@ export async function batchDecideInbox(
           .first<{ id: number }>();
         if (!check) throw new Error('proposed_ticket_not_found');
         if (approve) {
-          await env.DB.prepare(`UPDATE tickets SET proposed = 0, status = 'approved', updated_at = ? WHERE id = ?`)
-            .bind(t, ticketId)
+          await env.DB.prepare(`UPDATE tickets SET proposed = 0, status = ?, updated_at = ? WHERE id = ?`)
+            .bind(input.asAdmin ? 'approved' : 'new', t, ticketId)
             .run();
+          if (!input.asAdmin) await maybeAutoApprove(env, ticketId);
         } else {
           await env.DB.prepare(`UPDATE tickets SET status = 'declined', updated_at = ? WHERE id = ?`)
             .bind(t, ticketId)

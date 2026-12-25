@@ -188,7 +188,7 @@ import {
   extractMeetingProposals,
   handleSlackMessage,
   isReporterOnly,
-  projectRoleFor,
+  isReporterOn, projectRoleFor,
   verifySlackSignature,
   type ProjectRole,
 } from './frontline.ts';
@@ -1009,6 +1009,22 @@ async function sitesByProject(env: Env, user?: User): Promise<Map<string, SiteRo
   return out;
 }
 
+/** The same map for one client: only the projects `userProjects` lists for them. */
+async function sitesOfMember(env: Env, userId: string): Promise<Map<string, SiteRow[]>> {
+  const { results } = await env.DB.prepare(
+    `SELECT s.* FROM sites s WHERE s.project_id IN (
+       SELECT project_id FROM user_projects WHERE user_id = ?
+       UNION SELECT id FROM projects WHERE owner_user_id = ?
+       UNION SELECT project_id FROM project_memberships WHERE user_id = ? AND member_type = 'trusted_developer')
+     ORDER BY s.is_primary DESC, s.created_at ASC`,
+  )
+    .bind(userId, userId, userId)
+    .all<SiteRow>();
+  const out = new Map<string, SiteRow[]>();
+  for (const row of results ?? []) out.set(row.project_id, [...(out.get(row.project_id) ?? []), row]);
+  return out;
+}
+
 async function ticketMessages(env: Env, ticketId: number, includeInternal: boolean) {
   const { results } = await env.DB.prepare(
     `SELECT id, author, body, internal, created_at, lang, feedback, judge_held, judge_note
@@ -1373,6 +1389,12 @@ export const requireAdmin = async (c: Ctx, next: () => Promise<void>) => {
 /** Token management needs the person, in a browser — not an agent holding a token. */
 const requireBrowser = async (c: Ctx, next: () => Promise<void>) => {
   if (c.get('viaAgent')) return reply(c, { error: 'forbidden' }, 403);
+  return next();
+};
+
+/** Changing a project's site, hosting, credentials or setup takes its owner or an approver, never a reporter. */
+const requireDecider = async (c: Ctx, next: () => Promise<void>) => {
+  if (await isReporterOn(c.env, c.get('user'), c.req.param('id') ?? '')) return reply(c, { error: 'forbidden' }, 403);
   return next();
 };
 
@@ -1750,13 +1772,16 @@ portal.patch('/portal/projects/:id/onboarding', requireBrowser, async c => {
   const id = c.req.param('id') ?? '';
   const user = c.get('user');
   const body = (await readJson<{ currentStep?: string | null; dismissed?: boolean; skipStep?: string; unskipStep?: string; skippedSteps?: string[]; resetChat?: boolean }>(c)) ?? {};
+  // Where a person is in the guide is theirs; skipping steps or clearing the chat changes the project.
+  const projectWide = body.skipStep !== undefined || body.unskipStep !== undefined || body.skippedSteps !== undefined || body.resetChat !== undefined;
+  if (projectWide && (await isReporterOn(c.env, user, id))) return reply(c, { error: 'forbidden' }, 403);
   await updateOnboardingState(c.env, id, body, { userId: user.id });
   const viewer = await onboardingViewerFor(c, id);
   const snap = await buildProjectOnboarding(c.env, id, viewer, {}, { userId: user.id });
   c.header('Cache-Control', 'no-store');
   return snap ? reply(c, snap) : reply(c, { error: 'not_found' }, 404);
 });
-portal.post('/portal/projects/:id/onboarding/chat', requireBrowser, async c => {
+portal.post('/portal/projects/:id/onboarding/chat', requireBrowser, requireDecider, async c => {
   const member = await memberSolutions(c);
   if (!member) return reply(c, { error: 'not_found' }, 404);
   const id = c.req.param('id') ?? '';
@@ -1788,7 +1813,7 @@ portal.post('/portal/projects/:id/steer', requireBrowser, async c => {
   c.header('Cache-Control', 'no-store');
   return out.ok ? reply(c, out) : reply(c, { ok: false, error: out.error }, out.status ?? 400);
 });
-portal.put('/portal/projects/:id/solutions', requireBrowser, async c => {
+portal.put('/portal/projects/:id/solutions', requireBrowser, requireDecider, async c => {
   const member = await memberSolutions(c);
   if (!member) return reply(c, { error: 'not_found' }, 404);
   const body = await readJson<{ solutions?: unknown }>(c);
@@ -1800,7 +1825,7 @@ portal.put('/portal/projects/:id/solutions', requireBrowser, async c => {
   await refreshOnboarding(c.env, id);
   return reply(c, { ok: true, solutions });
 });
-portal.post('/portal/projects/:id/integrations/:integration/verify', requireBrowser, async c => {
+portal.post('/portal/projects/:id/integrations/:integration/verify', requireBrowser, requireDecider, async c => {
   const id = c.req.param('id') ?? '', integration = c.req.param('integration') ?? '';
   const project = await memberSolutions(c);
   const entry = integrationCatalog.get(integration);
@@ -1831,7 +1856,7 @@ portal.post('/portal/projects/:id/integrations/:integration/verify', requireBrow
   await refreshOnboarding(c.env, id);
   return reply(c, result);
 });
-portal.post('/portal/projects/:id/pipelines/xcode-cloud/workflow', requireBrowser, async c => {
+portal.post('/portal/projects/:id/pipelines/xcode-cloud/workflow', requireBrowser, requireDecider, async c => {
   const member = await memberSolutions(c);
   if (!member) return reply(c, { ok: false, error: 'not_found' }, 404);
   const body = (await readJson<CreateXcodeCloudWorkflowInput>(c)) ?? {};
@@ -1840,7 +1865,7 @@ portal.post('/portal/projects/:id/pipelines/xcode-cloud/workflow', requireBrowse
   return out.ok ? reply(c, out, 201) : reply(c, { ok: false, error: out.error }, out.status ?? 400);
 });
 portal.get('/portal/projects/:id/integrations', requireBrowser, async c => integrationView(c, await memberSolutions(c)));
-portal.put('/portal/projects/:id/integrations/:integration', requireBrowser,
+portal.put('/portal/projects/:id/integrations/:integration', requireBrowser, requireDecider,
   bodyLimit({ maxSize: 512 * 1024, onError: c => c.json({ error: 'bad_fields' }, 413) }), async c => {
     const id = c.req.param('id'), integration = c.req.param('integration');
     const project = await memberSolutions(c);
@@ -2006,7 +2031,7 @@ portal.get('/portal/me', async (c) => {
     )
       .bind(user.id, user.id)
       .all<{ project_id: string; n: number }>(),
-    sitesByProject(env),
+    sitesOfMember(env, user.id),
     getSettings(env),
     usageByUser(env, user.id),
     creditsByUser(env, user.id),
@@ -2541,7 +2566,7 @@ const siteError = (c: Ctx, error: unknown) => {
  * Add a site under a project. The first is the project's main site; later ones
  * are extra addresses that share the project's code.
  */
-portal.post('/portal/projects/:id/site', async (c) => {
+portal.post('/portal/projects/:id/site', requireDecider, async (c) => {
   const project = await ownProject(c);
   if (!project) return reply(c, { error: 'not_found' }, 404);
   const user = c.get('user');
@@ -2585,7 +2610,7 @@ portal.post('/portal/projects/:id/site', async (c) => {
 });
 
 /** Delete one of the client's own sites. */
-portal.delete('/portal/projects/:id/site', async (c) => {
+portal.delete('/portal/projects/:id/site', requireDecider, async (c) => {
   const project = await ownProject(c);
   if (!project) return reply(c, { error: 'not_found' }, 404);
   const body = await readJson<{ siteId?: unknown }>(c);
@@ -2690,7 +2715,7 @@ portal.get('/portal/projects/:id/digest', async (c) => {
 });
 
 /** Move a site between our hosting and the client's Cloudflare account. */
-portal.post('/portal/projects/:id/site/host', async (c) => {
+portal.post('/portal/projects/:id/site/host', requireDecider, async (c) => {
   const project = await ownProject(c);
   if (!project) return reply(c, { error: 'not_found' }, 404);
   const body = await readJson<{ host?: unknown; connectionId?: unknown; accountId?: unknown; siteId?: unknown }>(c);
@@ -2804,7 +2829,7 @@ async function recordPublish(
  * Publish the preview to production, when Ali lets clients do that (the
  * `clientPublish` setting). Off by default: then only Ali publishes.
  */
-portal.post('/portal/projects/:id/site/publish', async (c) => {
+portal.post('/portal/projects/:id/site/publish', requireDecider, async (c) => {
   const project = await ownProject(c);
   if (!project) return reply(c, { error: 'not_found' }, 404);
   if (!(await getSettings(c.env)).clientPublish) return reply(c, { error: 'forbidden' }, 403);
@@ -2825,7 +2850,7 @@ portal.post('/portal/projects/:id/site/publish', async (c) => {
 });
 
 /** Roll production back to an older deploy, when Ali lets clients do that. */
-portal.post('/portal/projects/:id/site/rollback', async (c) => {
+portal.post('/portal/projects/:id/site/rollback', requireDecider, async (c) => {
   const project = await ownProject(c);
   if (!project) return reply(c, { error: 'not_found' }, 404);
   if (!(await getSettings(c.env)).clientPublish) return reply(c, { error: 'forbidden' }, 403);
@@ -2902,6 +2927,7 @@ const AGENT_WORKABLE = new Set(['approved', 'in_progress', 'review']);
 portal.post('/portal/tickets/:id/change', async (c) => {
   const ticket = await ownTicket(c);
   if (!ticket) return reply(c, { error: 'not_found' }, 404);
+  if (ticket.project_id && (await isReporterOn(c.env, c.get('user'), ticket.project_id))) return reply(c, { error: 'forbidden' }, 403);
   if (!AGENT_WORKABLE.has(ticket.status)) return reply(c, { error: 'not_approved' }, 409);
   if (!c.env.FILES) return reply(c, { error: 'files_unavailable' }, 503);
   const body = await readJson<{ files?: unknown }>(c);
@@ -2926,6 +2952,7 @@ portal.post('/portal/tickets/:id/change', async (c) => {
 portal.post('/portal/tickets/:id/build', async (c) => {
   const ticket = await ownTicket(c);
   if (!ticket) return reply(c, { error: 'not_found' }, 404);
+  if (ticket.project_id && (await isReporterOn(c.env, c.get('user'), ticket.project_id))) return reply(c, { error: 'forbidden' }, 403);
   if (!AGENT_WORKABLE.has(ticket.status)) return reply(c, { error: 'not_approved' }, 409);
   if (!ticket.project_id || !(await getSite(c.env, ticket.project_id))) {
     return reply(c, { error: 'not_hosted' }, 400);
@@ -2969,6 +2996,7 @@ portal.post('/portal/changes', async (c) => {
     ? await env.DB.prepare('SELECT 1 FROM user_projects WHERE user_id = ? AND project_id = ?').bind(user.id, projectId).first()
     : null;
   if (!linked) return reply(c, { error: 'bad_project' }, 400);
+  if (await isReporterOn(env, user, projectId)) return reply(c, { error: 'forbidden' }, 403);
   if (!(await getSite(env, projectId))) return reply(c, { error: 'not_hosted' }, 400);
   if (await isRateLimited(env, user.id, 'ticket', TICKET_LIMIT, TICKET_WINDOW_SECONDS)) {
     return reply(c, { error: 'rate_limited' }, 429);
@@ -3107,17 +3135,16 @@ portal.get('/portal/tickets', async (c) => {
     .bind(user.id, user.id, user.id, user.id)
     .all<Record<string, unknown> & { mine: number; project_id: string | null }>();
   // A reporter never sees a price, a meter or a budget — not even on their
-  // own proposals. Resolve the caller's role on each project once.
-  const projectIds = [...new Set((results ?? []).map((row) => row.project_id).filter((id): id is string => Boolean(id)))];
-  const roles = new Map<string, ProjectRole>();
-  await Promise.all(
-    projectIds.map(async (id) => {
-      const role = await projectRoleFor(c.env, user.id, id);
-      if (role) roles.set(id, role);
-    }),
-  );
+  // own proposals. One query finds the projects they only report on.
+  const { results: reporting } = await c.env.DB.prepare(
+    `SELECT up.project_id FROM user_projects up JOIN projects p ON p.id = up.project_id
+      WHERE up.user_id = ? AND up.project_role = 'reporter' AND p.owner_user_id IS NOT ?`,
+  )
+    .bind(user.id, user.id)
+    .all<{ project_id: string }>();
+  const reports = new Set((reporting ?? []).map((row) => row.project_id));
   const strip = (row: Record<string, unknown> & { project_id: string | null }) =>
-    row.project_id && roles.get(row.project_id) === 'reporter'
+    row.project_id && reports.has(row.project_id)
       ? { ...row, human_seconds: 0, ai_micro_usd: 0, budget_cents: null, price_cents: null }
       : row;
   return reply(c, {

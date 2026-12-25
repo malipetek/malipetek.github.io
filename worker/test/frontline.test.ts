@@ -192,7 +192,8 @@ test('maybeAutoApprove: a proposed ticket is never auto-approved', async () => {
   assert.equal(await maybeAutoApprove(env, proposed), false);
   assert.equal(sql.prepare(`SELECT status FROM tickets WHERE id = ?`).get(proposed)!.status, 'new');
 
-  // the same ticket without proposed=1 does auto-approve (cap default 2500)
+  // the same ticket without proposed=1 does auto-approve once the review hold is off (cap default 2500)
+  sql.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('reviewBeforeStart', 'false', 1)").run();
   const normal = seedTicket(sql, { budgetCents: 500, proposed: 0 });
   assert.equal(await maybeAutoApprove(env, normal), true);
   assert.equal(sql.prepare(`SELECT status FROM tickets WHERE id = ?`).get(normal)!.status, 'approved');

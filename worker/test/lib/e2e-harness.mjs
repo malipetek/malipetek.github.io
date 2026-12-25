@@ -610,13 +610,17 @@ function defaultTranslation(ask, content) {
 
 /* —————————————————————— the Worker —————————————————————— */
 
+/** Wrangler prints every migration; together they pass Node's 1 MB default and the child dies with ENOBUFS. */
+const MAX_OUTPUT = 64 * 1024 * 1024;
+
 /** Run the portal's D1 migrations into a throwaway state folder. */
 export function migrateDatabase(stateDir, { kb = false } = {}) {
-  execFileSync('npx', ['wrangler', 'd1', 'migrations', 'apply', DB_NAME, '--local', '--persist-to', stateDir], { cwd: WORKER_DIR, stdio: 'pipe' });
+  execFileSync('npx', ['wrangler', 'd1', 'migrations', 'apply', DB_NAME, '--local', '--persist-to', stateDir], { cwd: WORKER_DIR, stdio: 'pipe', maxBuffer: MAX_OUTPUT });
   if (kb) {
     execFileSync('npx', ['wrangler', 'd1', 'execute', 'KB_DB', '--local', '--persist-to', stateDir, '--file', join(WORKER_DIR, 'test', 'kb-schema.sql')], {
       cwd: WORKER_DIR,
       stdio: 'pipe',
+      maxBuffer: MAX_OUTPUT,
     });
   }
 }
@@ -629,7 +633,7 @@ export function sqlTools(stateDir) {
     // A second process on the SQLite file can meet the dev server's lock.
     for (let attempt = 0; attempt < 4; attempt += 1) {
       try {
-        const out = execFileSync('npx', [...base, ...(json ? ['--json'] : []), ...args], { cwd: WORKER_DIR, stdio: 'pipe' });
+        const out = execFileSync('npx', [...base, ...(json ? ['--json'] : []), ...args], { cwd: WORKER_DIR, stdio: 'pipe', maxBuffer: MAX_OUTPUT });
         return out;
       } catch (error) {
         last = error;

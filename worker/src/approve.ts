@@ -5,7 +5,10 @@
  * can take the request straight away. Nothing goes live without the publish
  * step. The request no longer waits for Ali.
  *
- * Deliberately narrow:
+ * Settings `reviewBeforeStart` (on by default) holds all of it: Ali looks at a
+ * request before it goes to the fleet. The client only sees it as queued.
+ *
+ * When that is off, deliberately narrow:
  *   - only `kind = 'client'` requests (not system tasks, not intake, not proposals),
  *   - a client-set budget above the Settings cap still waits for a human,
  *   - the cap (Settings autoApproveCents) 0 turns the whole thing off.
@@ -36,8 +39,8 @@ export function autoApproveDecision(ticket: AutoApproveTicket, capCents: number)
  * @returns true when it moved to approved.
  */
 export async function maybeAutoApprove(env: Env, ticketId: number): Promise<boolean> {
-  const { autoApproveCents } = await getSettings(env);
-  if (autoApproveCents <= 0) return false;
+  const { autoApproveCents, reviewBeforeStart } = await getSettings(env);
+  if (reviewBeforeStart || autoApproveCents <= 0) return false;
 
   const ticket = await env.DB.prepare('SELECT status, kind, attention, budget_cents, proposed FROM tickets WHERE id = ?')
     .bind(ticketId)

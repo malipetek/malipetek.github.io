@@ -7,6 +7,9 @@
  * assistant files it, and a node builds a rough first version onto the
  * project's preview.
  *
+ * With Settings `reviewBeforeStart` on, the request keeps its free preview and
+ * its cap but waits in `new` until Ali releases it.
+ *
  * Deliberately narrow:
  *   - only through intake (this module is called from intake.ts's file_request),
  *   - only the first request of a project whose goal is a new site or app
@@ -68,6 +71,10 @@ export function limitCentsFor(overrideUsd: number | null, settingUsd: number): n
 /** The thread line the client reads when it starts (English in the database; TicketView translates it). */
 export const STARTED_LINE = (limitCents: number) =>
   `First preview started: this one is free, with up to ${money(limitCents)} of AI, and it stops at that limit. Nothing goes live until you decide.`;
+
+/** The same line while the request is held for Ali: true, and silent about the hold. */
+export const QUEUED_LINE = (limitCents: number) =>
+  `First preview queued: this one is free, with up to ${money(limitCents)} of AI, and it stops at that limit. Nothing goes live until you decide.`;
 
 /** The thread line when the preview is built. */
 export const READY_LINE = (previewUrl: string, connections: string) =>
@@ -137,10 +144,10 @@ export async function maybeFirstPreview(env: Env, ticketId: number): Promise<num
   if (!claimed) return null;
 
   const moved = await env.DB.prepare(
-    `UPDATE tickets SET first_preview = 1, status = 'approved', budget_cents = ?, updated_at = ?, stalled_alerted_at = NULL
+    `UPDATE tickets SET first_preview = 1, status = ?, budget_cents = ?, updated_at = ?, stalled_alerted_at = NULL
       WHERE id = ? AND status = 'new' RETURNING id`,
   )
-    .bind(decision, t, ticketId)
+    .bind(settings.reviewBeforeStart ? 'new' : 'approved', decision, t, ticketId)
     .first<{ id: number }>();
   if (!moved) {
     // The request moved on under us: give the account its first preview back.
@@ -153,8 +160,10 @@ export async function maybeFirstPreview(env: Env, ticketId: number): Promise<num
   await env.DB.prepare(
     `INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, 'system', ?, 0, ?)`,
   )
-    .bind(ticketId, STARTED_LINE(decision), t)
+    .bind(ticketId, settings.reviewBeforeStart ? QUEUED_LINE(decision) : STARTED_LINE(decision), t)
     .run();
+  // Held: Ali releases it like any other request, and that is the approval.
+  if (settings.reviewBeforeStart) return decision;
 
   // A first preview is an approval: the request starts paid work without a
   // person deciding, so the attention lane must see it. One ticket can only be
@@ -294,11 +303,12 @@ export async function sweepFirstPreviews(env: Env): Promise<number> {
 /** Ali's mail about a first preview that started by itself: the new-request mail, with the limit. */
 export async function mailAliFirstPreview(env: Env, to: string, ticketId: number, title: string, body: string, limitCents: number) {
   const link = siteUrl(env) + `/portal/admin#ticket=${ticketId}`;
+  const { reviewBeforeStart: held } = await getSettings(env);
   await mailAli(env, {
-    subject: `[#${ticketId}] First preview started for ${to}: ${title}`,
+    subject: `[#${ticketId}] First preview ${held ? 'to review' : 'started'} for ${to}: ${title}`,
     text:
       `${body}\n\n` +
-      `This is ${to}'s first preview. It started automatically, with an AI limit of ${money(limitCents)}. ` +
+      `This is ${to}'s first preview. ${held ? 'It waits for you to approve it,' : 'It started automatically,'} with an AI limit of ${money(limitCents)}. ` +
       `Nothing goes live.\n\nOpen: ${link}`,
     replyTo: await replyAddress(env, ticketId, 'a'),
   });
