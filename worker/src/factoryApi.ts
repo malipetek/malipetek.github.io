@@ -1251,6 +1251,7 @@ factoryApi.post('/factory/tenants/:tenantId/inbox/batch', async (c) => {
     tenantId,
     actorId: c.get('factoryUser').id,
     decision: body.decision,
+    asAdmin: c.get('factoryUser').role === 'admin',
     items: body.items,
     note: body.note,
   });

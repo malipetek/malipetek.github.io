@@ -540,6 +540,7 @@ test('the session outcome routes are super-admin only and validate their input',
 test('a new portal request and its client reply enqueue attention events', async () => {
   const { sql, request, sessionToken } = fixture();
   await sessionToken(CLIENT, 'client');
+  sql.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('reviewBeforeStart', 'false', 1)").run();
 
   const created = await request(CLIENT, 'POST', '/portal/tickets', {
     title: 'Fix the mobile menu',
@@ -554,7 +555,7 @@ test('a new portal request and its client reply enqueue attention events', async
   assert.equal(createdEvent?.actor_id, 'client');
   assert.equal(createdEvent?.project_id, 'a');
   assert.match(String(createdEvent?.summary), /^New request #\d+: Fix the mobile menu/);
-  // The request starts by itself now: auto-approval is the default.
+  // With the review hold off, the request starts by itself.
   const autoEvent = sql.prepare(`SELECT kind, actor_kind FROM agent_events WHERE ticket_id = ? AND kind = 'request.approved'`).get(ticketId) as any;
   assert.equal(autoEvent?.kind, 'request.approved');
   assert.equal(autoEvent?.actor_kind, 'automation');

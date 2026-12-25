@@ -64,6 +64,11 @@ export async function projectRoleFor(env: Env, userId: string, projectId: string
   return row.project_role === 'reporter' ? 'reporter' : 'approver';
 }
 
+/** True when the caller is a reporter on this project: they file proposals and follow work, and change nothing else. */
+export async function isReporterOn(env: Env, user: { id: string; role: string }, projectId: string): Promise<boolean> {
+  return user.role !== 'admin' && (await projectRoleFor(env, user.id, projectId)) === 'reporter';
+}
+
 /**
  * True when the user is only ever a reporter: attached to at least one
  * project, owns none, and every attachment says reporter.

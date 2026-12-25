@@ -3,6 +3,7 @@
  * wrong place; these are the one place that decides whether the move is safe
  * and what it does to the thread, the approval and the site's primary flag.
  */
+import { projectRoleFor } from './frontline.ts';
 import { now, type Env } from './shared.ts';
 
 type Result<T> = T | { error: string };
@@ -35,10 +36,10 @@ export async function moveTicket(
   siteId?: string | null,
 ): Promise<Result<{ ok: true; status: string }>> {
   const ticket = await env.DB.prepare(
-    'SELECT id, project_id, site_id, status, kind FROM tickets WHERE id = ? AND user_id = ?',
+    'SELECT id, project_id, site_id, status, kind, proposed FROM tickets WHERE id = ? AND user_id = ?',
   )
     .bind(ticketId, userId)
-    .first<{ id: number; project_id: string | null; site_id: string | null; status: string; kind: string }>();
+    .first<{ id: number; project_id: string | null; site_id: string | null; status: string; kind: string; proposed: number }>();
   if (!ticket) return { error: 'not_found' };
   if (ticket.status === 'in_progress') return { error: 'in_progress' };
 
@@ -49,6 +50,8 @@ export async function moveTicket(
     .bind(projectId, userId)
     .first<{ id: string; name: string }>();
   if (!target) return { error: 'bad_project' };
+  // A reporter's own requests on a project are proposals; real work cannot be moved in past that.
+  if (ticket.proposed !== 1 && (await projectRoleFor(env, userId, projectId)) === 'reporter') return { error: 'bad_project' };
   if (ticket.project_id === projectId && (ticket.site_id ?? null) === (siteId ?? null)) {
     return { ok: true, status: ticket.status };
   }
@@ -98,7 +101,7 @@ export async function moveSite(
   )
     .bind(siteId, userId)
     .first<{ id: string; project_id: string; is_primary: number }>();
-  if (!site) return { error: 'not_found' };
+  if (!site || (await projectRoleFor(env, userId, site.project_id)) === 'reporter') return { error: 'not_found' };
   if (site.project_id === projectId) return { ok: true };
   const target = await env.DB.prepare(
     `SELECT p.id FROM projects p JOIN user_projects up ON up.project_id = p.id
@@ -106,7 +109,7 @@ export async function moveSite(
   )
     .bind(projectId, userId)
     .first<{ id: string }>();
-  if (!target) return { error: 'bad_project' };
+  if (!target || (await projectRoleFor(env, userId, projectId)) === 'reporter') return { error: 'bad_project' };
 
   const oldProject = site.project_id;
   await env.DB.prepare('UPDATE sites SET project_id = ?, is_primary = 0, updated_at = ? WHERE id = ?')

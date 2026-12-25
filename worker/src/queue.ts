@@ -47,6 +47,24 @@ const SPENT_CENTS_SQL = `(CASE WHEN t.first_preview = 1
   THEN (t.ai_micro_usd + 9999) / 10000
   ELSE (t.human_seconds * ? * 100 + 3599) / 3600 + (t.ai_micro_usd + 9999) / 10000 END)`;
 
+/** AI spend on client work since midnight UTC, in micro-dollars. A running run counts once it reports. */
+export async function clientAiSpentToday(env: Env, t = now()): Promise<number> {
+  const row = await env.DB.prepare(
+    `SELECT COALESCE(SUM(r.cost_micro_usd), 0) AS micro
+       FROM ticket_runs r JOIN tickets t ON t.id = r.ticket_id
+      WHERE r.started_at >= ? AND t.kind = 'client'`,
+  )
+    .bind(t - (t % 86_400))
+    .first<{ micro: number }>();
+  return row?.micro ?? 0;
+}
+
+/** What the default cap leaves a client request with no budget, in cents; null when no cap applies. */
+export function requestCapLeft(item: { kind: string; budget_cents: number | null; ai_micro_usd: number }, capUsd: number): number | null {
+  if (item.kind !== 'client' || item.budget_cents !== null || capUsd <= 0) return null;
+  return Math.round(capUsd * 100) - Math.ceil(item.ai_micro_usd / 10_000);
+}
+
 /** The budget left, in cents, or null when the client set none. */
 export function budgetLeft(item: {
   budget_cents: number | null;
@@ -89,6 +107,16 @@ export const SETTING_DEFAULTS = {
    * budget at or below this cap (cents) starts without Ali. 0 turns it off.
    */
   autoApproveCents: 2500,
+  /**
+   * Hold every client request (first previews too) until Ali releases it to
+   * the fleet. The client is never told: their request reads as queued.
+   * Off = `autoApproveCents` decides what starts by itself.
+   */
+  reviewBeforeStart: true,
+  /** The most AI one client request may cost when it has no budget of its own, in dollars. 0 = no cap. */
+  requestAiCapUsd: 5,
+  /** The most AI all client work may cost in one UTC day, in dollars. No client run starts past it. 0 = no cap. */
+  dailyAiCapUsd: 50,
   /** Priority a new system task gets when the form does not say. */
   defaultPriority: 0,
   /** The domain hosted sites live under: `<site>.<domain>`, `<site>--preview.<domain>`. */
@@ -118,12 +146,19 @@ export const SETTING_DEFAULTS = {
 };
 export type Settings = typeof SETTING_DEFAULTS;
 
+/** A dollar cap between 0 and `max`, to the cent. */
+const usdCap = (v: unknown, max: number) =>
+  typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= max ? Math.round(v * 100) / 100 : undefined;
+
 const SETTING_RULES: { [K in keyof Settings]: (v: unknown) => Settings[K] | undefined } = {
   stallMinutes: (v) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 1440 ? v : undefined),
   maxAttempts: (v) => (typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 10 ? v : undefined),
   notifyRunFinished: (v) => (typeof v === 'boolean' ? v : undefined),
   autoApproveCents: (v) =>
     typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 10_000_000 ? v : undefined,
+  reviewBeforeStart: (v) => (typeof v === 'boolean' ? v : undefined),
+  requestAiCapUsd: (v) => usdCap(v, 1000),
+  dailyAiCapUsd: (v) => usdCap(v, 100_000),
   defaultPriority: (v) => (typeof v === 'number' && Number.isInteger(v) && Math.abs(v) <= 100 ? v : undefined),
   sitesDomain: (v) =>
     typeof v === 'string' && /^(?=.{3,100}$)([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(v.trim().toLowerCase())
@@ -748,6 +783,10 @@ export async function claimForNode(
   const scopeBinds = scoped ? [JSON.stringify(allowedProjectIds)] : [];
 
   const t = now();
+  const { requestAiCapUsd, dailyAiCapUsd } = await getSettings(env);
+  const dayCapHit = dailyAiCapUsd > 0 && (await clientAiSpentToday(env, t)) >= dailyAiCapUsd * 1_000_000;
+  const kindClause = dayCapHit ? `AND t.kind <> 'client'` : '';
+  const capMicro = requestAiCapUsd > 0 ? Math.round(requestAiCapUsd * 1_000_000) : Number.MAX_SAFE_INTEGER;
   const beyond = await projectsBeyond(env, node.slugs, node.capabilities);
 
   // Guardrails: a project past its monthly spend cap, or a ticket the loop
@@ -757,6 +796,7 @@ export async function claimForNode(
        FROM tickets t JOIN projects p ON p.id = t.project_id
       WHERE t.status = 'approved'
         AND t.proposed = 0
+        ${kindClause}
         AND p.slug IN (SELECT value FROM json_each(?))
         AND NOT EXISTS (SELECT 1 FROM json_each(t.requires) r
                          WHERE r.value NOT IN (SELECT value FROM json_each(?)))
@@ -832,18 +872,20 @@ export async function claimForNode(
         SELECT t.id FROM tickets t JOIN projects p ON p.id = t.project_id
          WHERE t.status = 'approved'
            AND t.proposed = 0
+           ${kindClause}
            AND p.slug IN (SELECT value FROM json_each(?))
            AND NOT EXISTS (SELECT 1 FROM json_each(t.requires) r
                             WHERE r.value NOT IN (SELECT value FROM json_each(?)))
            AND p.id NOT IN (SELECT value FROM json_each(?))
            AND (t.executor IS NULL OR t.executor IN (SELECT value FROM json_each(?)))
-           AND (t.budget_cents IS NULL OR ${SPENT_CENTS_SQL} < t.budget_cents)
+           AND (CASE WHEN t.budget_cents IS NULL THEN t.kind <> 'client' OR t.ai_micro_usd < ?
+                     ELSE ${SPENT_CENTS_SQL} < t.budget_cents END)
            ${scopeClause}
            ${exclusion}
          ORDER BY t.priority DESC, t.updated_at LIMIT 1)
       RETURNING id, kind, executor, budget_cents, human_seconds, ai_micro_usd, first_preview`,
   )
-    .bind(t, node.slugs, node.capabilities, beyond, node.executors, HOURLY_USD, ...scopeBinds)
+    .bind(t, node.slugs, node.capabilities, beyond, node.executors, capMicro, HOURLY_USD, ...scopeBinds)
     .first<{
       id: number;
       kind: string;
@@ -872,7 +914,9 @@ export async function claimForNode(
       : false;
     return {
       claim: null,
-      reason: capBlocked
+      reason: dayCapHit
+        ? 'daily_ai_cap_reached'
+        : capBlocked
         ? 'monthly_budget_reached'
         : loopHit.length
           ? 'loop_broken'
@@ -967,7 +1011,10 @@ export async function claimForNode(
   const messages = await withFiles(env, picked.id, rows ?? [], true);
   const previousRuns = await priorRuns(env, picked.id, runId);
   if (!ticket) return { claim: null, reason: 'vanished' };
-  const left = budgetLeft(picked);
+  // A fresh request under the default cap keeps the executor's own $5 ceiling;
+  // once some is spent (or the cap is lower) the run is told what is left.
+  const capLeft = requestCapLeft(picked, requestAiCapUsd);
+  const left = budgetLeft(picked) ?? (capLeft !== null && (picked.ai_micro_usd > 0 || capLeft < 500) ? capLeft : null);
   ticket.budget_usd_left = left === null ? null : Math.max(0, left / 100);
   const site = await env.DB.prepare(
     `SELECT s.slug, s.host, s.preview_deploy, s.cloudflare_preview_url
@@ -1067,7 +1114,9 @@ type QueueTicket = {
 export async function queueView(env: Env) {
   await reapExpired(env);
   const t = now();
-  const [nodes, { results }] = await Promise.all([
+  const [settings, spentToday, nodes, { results }] = await Promise.all([
+    getSettings(env),
+    clientAiSpentToday(env, t),
     nodesView(env),
     env.DB.prepare(
       `SELECT t.id, t.title, t.kind, t.source, t.priority, t.requires, t.executor, t.updated_at, t.project_id, p.solutions, p.monthly_budget_cents, p.slug, p.repo, p.repo_error, p.github_installation_id, u.email AS client_email,
@@ -1120,7 +1169,7 @@ export async function queueView(env: Env) {
         reason: 'Loop breaker paused (2 failed runs). It needs senior engineer review or new input before it runs again.',
       };
     }
-    const { eligible, reason } = explainEligibility(env, item, requires, nodes, t);
+    const { eligible, reason } = explainEligibility(env, item, requires, nodes, t, settings, spentToday);
     return {
       id: item.id,
       title: item.title,
@@ -1144,7 +1193,7 @@ export async function queueView(env: Env) {
 type NodeView = Awaited<ReturnType<typeof nodesView>>[number];
 
 /** Which nodes could take an item now, and if none, the most useful reason why. */
-function explainEligibility(env: Env, item: QueueTicket, requires: string[], nodes: NodeView[], t: number) {
+function explainEligibility(env: Env, item: QueueTicket, requires: string[], nodes: NodeView[], t: number, settings: Settings, spentToday: number) {
   if (!item.slug) {
     return {
       eligible: [],
@@ -1162,6 +1211,19 @@ function explainEligibility(env: Env, item: QueueTicket, requires: string[], nod
         item.first_preview === 1
           ? `First preview limit reached (${money(item.budget_cents!)} of AI). It is free to the client; raise the budget to let it run again.`
           : `Budget spent (${money(item.budget_cents! - left)} of ${money(item.budget_cents!)}). Ask the client to raise it, or raise it yourself.`,
+    };
+  }
+  const capLeft = requestCapLeft(item, settings.requestAiCapUsd);
+  if (capLeft !== null && capLeft <= 0) {
+    return {
+      eligible: [],
+      reason: `Default AI cap reached (${money(Math.round(settings.requestAiCapUsd * 100))} per request). Set a budget on the request to let it continue.`,
+    };
+  }
+  if (item.kind === 'client' && settings.dailyAiCapUsd > 0 && spentToday >= settings.dailyAiCapUsd * 1_000_000) {
+    return {
+      eligible: [],
+      reason: `Daily AI cap reached for client work (${money(Math.round(settings.dailyAiCapUsd * 100))}). It resumes at 00:00 UTC, or raise the cap in Settings.`,
     };
   }
   if (nodes.length === 0) return { eligible: [], reason: 'No node has ever connected. Start one: fleet/install.sh.' };

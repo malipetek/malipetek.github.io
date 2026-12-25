@@ -12,6 +12,7 @@
  * Tokens are minted per call, scoped to the installation's repos, and live an
  * hour — a node cloning a client's repo holds nothing of theirs overnight.
  */
+import { isReporterOn } from './frontline.ts';
 import { Hono } from 'hono';
 import { assertProjectAccess, authenticateNode } from './nodeAuth.ts';
 import { now, sessionUser } from './portal.ts';
@@ -342,6 +343,7 @@ github.post('/portal/projects/:id/github', async (c) => {
         .bind(user.id, c.req.param('id'), user.id)
         .first<{ id: string }>();
   if (!project) return reply(c, { error: 'not_found' }, 404);
+  if (await isReporterOn(c.env, user, project.id)) return reply(c, { error: 'forbidden' }, 403);
   const body = (await c.req.json().catch(() => null)) as { repo?: unknown; installationId?: unknown } | null;
   const repo = typeof body?.repo === 'string' ? body.repo.trim() : '';
   const installationId = Number(body?.installationId);
@@ -437,6 +439,7 @@ github.post('/portal/projects/:id/repo', async (c) => {
   if (!user) return reply(c, { error: 'unauthorized' }, 401);
   const project = await ownProject(c.env, c.req.param('id'), user);
   if (!project) return reply(c, { error: 'not_found' }, 404);
+  if (await isReporterOn(c.env, user, project.id)) return reply(c, { error: 'forbidden' }, 403);
   const body = (await c.req.json().catch(() => null)) as { repo?: unknown; create?: unknown; installationId?: unknown } | null;
 
   if (body?.create === 'ours') {

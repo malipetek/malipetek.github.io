@@ -1072,10 +1072,8 @@ export async function callClientTool(env: Env, ctx: Ctx, token: string | null, n
       });
       return {
         request_id: out?.id,
-        status: out?.autoApproved ? 'Approved, queued' : 'Waiting for a developer',
-        note: out?.autoApproved
-          ? 'It starts without waiting: the gate is at publishing, not at the request. Follow it with portal_request.'
-          : 'It is waiting for a developer to read it. Follow it with portal_request.',
+        status: 'Queued',
+        note: 'It is in the queue, and nothing goes live without the publish step. Follow it with portal_request.',
       };
     }
     case 'portal_reply':

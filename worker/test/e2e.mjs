@@ -469,18 +469,25 @@ const groups = {
       check('a client ticket says how many runs, and when the open one started', row?.run_count === before + 2 && row.run_started_at === ts - 120 && row.run_finished_at === ts - 600, JSON.stringify(row));
       sql(`DELETE FROM ticket_runs WHERE ticket_id = ${filed.id} AND started_at IN (${ts - 900}, ${ts - 120})`);
     }
-    // A new project's first request is the account's one free first preview: it
-    // starts by itself, capped in AI cost and never published.
+    // A new project's first request is the account's one free first preview:
+    // capped in AI cost, never published, and held until an admin releases it.
     check(
-      'the first request of a new project starts as a first preview',
-      filed?.status === 'approved' && filed?.first_preview === 1 && filed?.budget_cents === 200,
+      'the first request of a new project is a first preview, held for review',
+      filed?.status === 'new' && filed?.first_preview === 1 && filed?.budget_cents === 200,
       JSON.stringify(filed),
     );
     const threadNow = (await call(`/portal/tickets/${filed?.id}`, { auth: a.session })).data;
     check(
-      'the thread says the first preview started, with its limit',
-      (threadNow?.messages ?? []).some((m) => /^First preview started: this one is free, with up to \$2\.00 of AI/.test(m.body)),
+      'the thread says the first preview is queued, with its limit, and nothing about the hold',
+      (threadNow?.messages ?? []).some((m) => /^First preview queued: this one is free, with up to \$2\.00 of AI/.test(m.body)),
       JSON.stringify(threadNow?.messages ?? []).slice(0, 600),
+    );
+    await call(`/admin/tickets/${filed?.id}`, { method: 'PATCH', auth: admin, body: { status: 'approved' } });
+    const released = (await call('/portal/tickets', { auth: a.session })).data.tickets.find((t) => t.id === filed?.id);
+    check(
+      'an admin releases it, still free and capped',
+      released?.status === 'approved' && released.first_preview === 1 && released.budget_cents === 200,
+      JSON.stringify(released),
     );
     const afterPreview = (await call('/portal/me', { auth: a.session })).data;
     check(
@@ -1678,8 +1685,8 @@ const groups = {
     check('an assistant files a request', !filed.error && Number.isInteger(rid), filed.text);
     const read = await tool('portal_request', { request_id: rid });
     check(
-      '…which starts at once on Autopilot under the cap, with its budget and attention',
-      !read.error && read.value.ticket.status === 'approved' && read.value.ticket.budget_cents === 2000 && read.value.ticket.attention === 'auto',
+      '…which is queued until an admin releases it, with its budget and attention',
+      !read.error && filed.value.status === 'Queued' && read.value.ticket.status === 'new' && read.value.ticket.budget_cents === 2000 && read.value.ticket.attention === 'auto',
       read.text.slice(0, 200),
     );
     check(
@@ -2588,7 +2595,7 @@ async function main() {
   if (turnstile && !turnstile.startsWith('1x0000')) throw new Error('.dev.vars has a real TURNSTILE_SECRET_KEY; leave it empty (or a test key) to run the suite.');
 
   console.log(`state ${STATE}\nworker ${W}\n`);
-  execFileSync('npx', ['wrangler', 'd1', 'migrations', 'apply', 'malipetek-portal', '--local', '--persist-to', STATE], { cwd: WORKER, stdio: 'pipe' });
+  execFileSync('npx', ['wrangler', 'd1', 'migrations', 'apply', 'malipetek-portal', '--local', '--persist-to', STATE], { cwd: WORKER, stdio: 'pipe', maxBuffer: 64 * 1024 * 1024 /* wrangler prints every migration */ });
   // The knowledgebase D1 predates this repo and has no migrations folder here,
   // so the suite creates the tables its REST and MCP paths read.
   execFileSync('npx', ['wrangler', 'd1', 'execute', 'KB_DB', '--local', '--persist-to', STATE, '--file', join(WORKER, 'test', 'kb-schema.sql')], { cwd: WORKER, stdio: 'pipe' });
