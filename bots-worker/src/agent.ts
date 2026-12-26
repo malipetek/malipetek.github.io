@@ -11,16 +11,22 @@
  * gateway secret.
  */
 import { Think } from "@cloudflare/think";
+import type { ChatResponseResult } from "@cloudflare/think";
 import { createAI } from "agents/models/ai-sdk";
 import type { CloudflareLanguageModelId } from "agents/models/ai-sdk";
+import type { UIMessage } from "ai";
 import type { Env } from "./env";
 import type { BotManifest } from "./manifest";
+import { deliverPush, replyPushPayload, shouldSendReplyPush } from "./push";
+
+/** A Think WebSocket connection's state (hibernation-safe attachment). */
+type PresenceState = { ptech?: { visible?: boolean } } & Record<string, unknown>;
 
 export class BotAgent extends Think<Env> {
   private cachedManifest: BotManifest | null = null;
 
   /** Called by the Worker before it forwards a chat request to this object. */
-  async setManifest(manifest: BotManifest): Promise<{ ok: true }> {
+  async setManifest(manifest: BotManifest, context?: { directoryName?: string; conversationId?: string }): Promise<{ ok: true }> {
     this.cachedManifest = manifest;
     this.ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS bot_manifest (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL)",
@@ -29,6 +35,16 @@ export class BotAgent extends Think<Env> {
       "INSERT INTO bot_manifest (id, json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json",
       JSON.stringify(manifest),
     );
+    if (context?.directoryName && context.conversationId) {
+      this.ctx.storage.sql.exec(
+        "CREATE TABLE IF NOT EXISTS bot_context (id INTEGER PRIMARY KEY CHECK (id = 1), dir_name TEXT NOT NULL, conversation_id TEXT NOT NULL)",
+      );
+      this.ctx.storage.sql.exec(
+        "INSERT INTO bot_context (id, dir_name, conversation_id) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET dir_name = excluded.dir_name, conversation_id = excluded.conversation_id",
+        context.directoryName,
+        context.conversationId,
+      );
+    }
     return { ok: true };
   }
 
@@ -72,5 +88,142 @@ export class BotAgent extends Think<Env> {
     await this.ctx.storage.deleteAll();
     this.cachedManifest = null;
     return { ok: true };
+  }
+
+  // ——— B3 presence + reply push ————————————————————————————————————————
+
+  private conversationId(): string {
+    try {
+      const row = this.ctx.storage.sql
+        .exec("SELECT conversation_id FROM bot_context WHERE id = 1")
+        .toArray()[0] as { conversation_id: string } | undefined;
+      if (row) return row.conversation_id;
+    } catch {
+      /* no context table yet */
+    }
+    return this.name.slice(this.name.lastIndexOf(":") + 1);
+  }
+
+  private directoryName(): string | null {
+    try {
+      const row = this.ctx.storage.sql
+        .exec("SELECT dir_name FROM bot_context WHERE id = 1")
+        .toArray()[0] as { dir_name: string } | undefined;
+      if (row) return row.dir_name;
+    } catch {
+      /* no context table yet */
+    }
+    const suffix = `:c:${this.conversationId()}`;
+    return this.name.endsWith(suffix) ? `${this.name.slice(0, -suffix.length)}:dir` : null;
+  }
+
+  private setConnectionVisible(connection: { state: unknown; setState: (state: unknown) => unknown }, visible: boolean): void {
+    const previous = (connection.state ?? {}) as PresenceState;
+    connection.setState({ ...previous, ptech: { visible } });
+  }
+
+  private hasVisibleConnection(): boolean {
+    // Connection.state lives on the Agents SDK's Connection wrapper (its
+    // WebSocket attachment); the SDK marks the accessor @internal but it is
+    // the documented state API (`Connection.state` / `setState`).
+    const sockets = (this as unknown as { _webSockets: { getConnections(): Iterable<{ state?: PresenceState | null }> } })._webSockets.getConnections();
+    for (const connection of sockets) {
+      if (connection.state?.ptech?.visible === true) return true;
+    }
+    return false;
+  }
+
+  // Think installs a wrapper around these; our override is still called by it.
+  async onConnect(connection: Parameters<Think<Env>["onConnect"]>[0], ctx: Parameters<Think<Env>["onConnect"]>[1]): Promise<void> {
+    await super.onConnect(connection, ctx);
+    // A fresh tab is foreground until it tells us otherwise (it does so right after open).
+    this.setConnectionVisible(connection, true);
+  }
+
+  async onMessage(
+    connection: Parameters<Think<Env>["onMessage"]>[0],
+    message: Parameters<Think<Env>["onMessage"]>[1],
+  ): Promise<void> {
+    if (typeof message === "string") {
+      try {
+        const parsed = JSON.parse(message) as { type?: unknown; state?: unknown };
+        if (parsed?.type === "ptech:presence") {
+          this.setConnectionVisible(connection, parsed.state === "visible");
+          return;
+        }
+      } catch {
+        /* not our frame */
+      }
+    }
+    await super.onMessage(connection, message);
+  }
+
+  async onClose(
+    connection: Parameters<Think<Env>["onClose"]>[0],
+    code: Parameters<Think<Env>["onClose"]>[1],
+    reason: Parameters<Think<Env>["onClose"]>[2],
+    wasClean: Parameters<Think<Env>["onClose"]>[3],
+  ): Promise<void> {
+    try {
+      this.setConnectionVisible(connection, false);
+    } catch {
+      /* the connection is going away anyway */
+    }
+    await super.onClose(connection, code, reason, wasClean);
+  }
+
+  /** The text parts of the finalized assistant message (never reasoning/tool args). */
+  private replyText(message: UIMessage): string {
+    return (message.parts ?? [])
+      .filter((part) => part.type === "text")
+      .map((part) => (part as { text?: string }).text ?? "")
+      .join("");
+  }
+
+  /** A turn that is waiting for a tool approval is not a finished reply. */
+  private hasPendingApproval(message: UIMessage): boolean {
+    return (message.parts ?? []).some((part) => {
+      const p = part as { type?: string; state?: string };
+      return (p.type === "dynamic-tool" || (p.type ?? "").startsWith("tool-")) && (p.state ?? "").includes("approval");
+    });
+  }
+
+  /**
+   * §3.4 — called after every turn. Only a normally-completed, non-empty reply
+   * with no visible socket for this conversation produces exactly one push per
+   * subscription. The requestId ledger makes that once-only even if the hook
+   * is delivered again after a recovery.
+   */
+  async onChatResponse(result: ChatResponseResult): Promise<void> {
+    try {
+      const text = result.message ? this.replyText(result.message) : "";
+      if (result.status !== "completed" || !text.trim()) return;
+      if (result.message && this.hasPendingApproval(result.message)) return;
+
+      this.ctx.storage.sql.exec(
+        "CREATE TABLE IF NOT EXISTS push_ledger (request_id TEXT PRIMARY KEY, created_at INTEGER NOT NULL)",
+      );
+      if (this.hasVisibleConnection()) return;
+
+      const claimed = this.ctx.storage.sql.exec(
+        "INSERT OR IGNORE INTO push_ledger (request_id, created_at) VALUES (?, ?)",
+        result.requestId,
+        Date.now(),
+      );
+      if (claimed.rowsWritten === 0) return;
+
+      const directory = this.directoryName();
+      if (!directory) return;
+      const dir = this.env.BotDirectory.getByName(directory);
+      const subscriptions = await dir.listPushSubscriptions();
+      if (subscriptions.length === 0) return;
+
+      const payload = replyPushPayload(this.manifest().name, text, this.conversationId());
+      const outcome = await deliverPush(this.env, subscriptions, payload);
+      for (const endpoint of outcome.gone) await dir.removePushSubscription(endpoint);
+    } catch (error) {
+      // A push failure must never break the chat reply itself.
+      console.error("B3 reply push failed:", error);
+    }
   }
 }

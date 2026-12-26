@@ -859,3 +859,20 @@ svg { display: block; flex: none; }
 .boot-loading, .boot-error { padding: 28px; font-family: var(--ui-font-display); }
 .boot-error h1 { font-size: 22px; margin-bottom: 8px; }
 .sheet[role='dialog'] { max-height: 90dvh; overflow-y: auto; }
+
+/* ————— B3 notifications additions ————— */
+/* §3.3: the panel is a 376 px popover at ≥720 with no scrim, a bottom sheet below. */
+@media (min-width: 720px) {
+  .notif-scrim { display: none; }
+}
+.notif-error {
+  display: flex; align-items: flex-start; gap: 8px; margin: 0;
+  padding: 9px 11px; border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--ui-bad) 30%, transparent);
+  background: color-mix(in srgb, var(--ui-bad) 10%, transparent);
+  font-family: var(--ui-font-display); font-size: 12.5px; line-height: 1.42; color: var(--ui-bad);
+}
+.notif-error svg { width: 16px; height: 16px; flex: none; margin-top: 1px; }
+.switch:disabled { opacity: .55; cursor: not-allowed; }
+.thread-scroll:focus { outline: none; }
+.thread-scroll:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }

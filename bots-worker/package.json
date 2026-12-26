@@ -9,7 +9,9 @@
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --no-warnings --test test/*.test.ts",
     "test:browser": "node test/browser-e2e.mjs",
-    "bots": "node scripts/bots.mjs"
+    "bots": "node scripts/bots.mjs",
+    "test:notifications": "node test/notifications-e2e.mjs",
+    "test:notifications:closed-tab": "node test/notifications-closed-tab.mjs"
   },
   "dependencies": {
     "@ai-sdk/provider": "4.0.43",

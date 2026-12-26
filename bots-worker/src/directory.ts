@@ -109,6 +109,12 @@ export class BotDirectory extends DurableObject<Env> {
     return { removed: before - this.countPushSubscriptions() };
   }
 
+  hasPushSubscription(endpoint: string): boolean {
+    this.ready();
+    const row = this.ctx.storage.sql.exec("SELECT 1 AS found FROM push_subscriptions WHERE endpoint = ?", endpoint).toArray()[0];
+    return !!row;
+  }
+
   countPushSubscriptions(): number {
     this.ready();
     const row = this.ctx.storage.sql.exec("SELECT count(*) AS n FROM push_subscriptions").one() as { n: number };

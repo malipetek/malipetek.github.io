@@ -26,6 +26,8 @@ const PATHS: Record<string, ReactNode> = {
   spinner: <path d="M12 3a9 9 0 1 0 9 9" className="spin" />,
   clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
   wifi: <><path d="M5 12.5a10 10 0 0 1 14 0M8.5 16.5a5 5 0 0 1 7 0" /><path d="M12 20h.01" /></>,
+  bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.7 21a2 2 0 0 1-3.4 0" /></>,
+  bellOff: <><path d="M8.7 3.6A6 6 0 0 1 18 8c0 2.1.3 3.8.8 5M6.2 6.2C6.1 6.8 6 7.4 6 8c0 7-3 9-3 9h13" /><path d="M13.7 21a2 2 0 0 1-3.4 0" /><path d="m3 3 18 18" /></>,
   sliders: <><path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h8M16 18h4" /><circle cx="16" cy="6" r="2" /><circle cx="8" cy="12" r="2" /><circle cx="14" cy="18" r="2" /></>,
 };
 
