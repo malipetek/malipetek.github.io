@@ -14,7 +14,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { d1, r2Exists, r2Put } from "./cf.mjs";
+import { d1, d1Batch, r2Exists, r2Put } from "./cf.mjs";
 import { buildBot, ROOT } from "./build.mjs";
 import { blobKey, deployIdFor, verifyDeployManifest } from "./deploy-integrity.mjs";
 
@@ -37,6 +37,60 @@ async function recordBuildEvent(build, action, detail) {
     "INSERT INTO bot_events (slug, project_id, action, actor, actor_role, via, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     [build.slug, bot.project_id, action, "builder", "system", "builder", JSON.stringify(detail ?? {}), Date.now()],
   );
+}
+
+/**
+ * B5R: the builder's entire success path is ONE D1 REST multi-statement
+ * transaction. D1's HTTP API rejects bound parameters for multi-statement
+ * calls, so d1Batch renders literals; the immediate guard INSERT evaluates
+ * changes() for the preceding UPDATE and its CHECK constraint aborts the
+ * transaction when that UPDATE matched zero rows. Thus no crash boundary can
+ * leave a deploy without a ready attempt or a ready attempt without a pointer.
+ */
+export function buildReadyStatements(build, result, upload, now = Date.now()) {
+  return [
+    {
+      sql: `INSERT INTO bot_deploys (id, slug, files, bytes, created_at, manifest, manifest_sha)
+            VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      params: [result.deployId, build.slug, upload.files, upload.bytes, now, build.manifest, result.manifestSha],
+    },
+    {
+      sql: `UPDATE bot_builds SET status = 'ready', deploy_id = ?, error = NULL, finished_at = ?
+             WHERE id = ? AND status = 'building'`,
+      params: [result.deployId, now, build.id],
+    },
+    { sql: `INSERT INTO _b5_write_guards (ok) SELECT CASE WHEN changes() = 1 THEN 1 ELSE 0 END` },
+    {
+      sql: `UPDATE bots SET preview_deploy = ?, preview_manifest = ?, updated_at = ?
+             WHERE slug = ? AND state = 'ready'`,
+      params: [result.deployId, build.manifest, now, build.slug],
+    },
+    {
+      sql: `INSERT INTO bot_events (slug, project_id, action, actor, actor_role, via, detail, created_at)
+            SELECT ?, (SELECT project_id FROM bots WHERE slug = ?), 'build_ready', 'builder', 'system', 'builder',
+                   json_object('buildId', ?, 'deployId', ?, 'manifestSha', ?, 'pointerMoved',
+                               CASE WHEN changes() = 1 THEN 1 ELSE 0 END), ?
+            WHERE EXISTS (SELECT 1 FROM bots WHERE slug = ?)`,
+      params: [build.slug, build.slug, build.id, result.deployId, result.manifestSha, now, build.slug],
+    },
+    { sql: `DELETE FROM _b5_write_guards` },
+  ];
+}
+
+export function buildFailedStatements(build, message, now = Date.now()) {
+  return [
+    {
+      sql: `UPDATE bot_builds SET status = 'failed', error = ?, finished_at = ?
+             WHERE id = ? AND status = 'building'`,
+      params: [message, now, build.id],
+    },
+    {
+      sql: `INSERT INTO bot_events (slug, project_id, action, actor, actor_role, via, detail, created_at)
+            SELECT ?, (SELECT project_id FROM bots WHERE slug = ?), 'build_failed', 'builder', 'system', 'builder', ?, ?
+            WHERE changes() = 1`,
+      params: [build.slug, build.slug, JSON.stringify({ buildId: build.id, error: message }), now],
+    },
+  ];
 }
 
 /** Fail any claimed build that went 15 minutes without a finish. */
@@ -75,44 +129,29 @@ async function uploadDeploy(slug, result) {
   return { manifestText, manifest, bytes: Object.values(manifest.files).reduce((sum, entry) => sum + entry.size, 0), files: Object.keys(manifest.files).length };
 }
 
-async function processBuild(build) {
+export async function processBuild(build, io = {}) {
+  const query = io.query ?? d1;
+  const batch = io.batch ?? d1Batch;
+  const runBuild = io.buildBot ?? buildBot;
+  const upload = io.uploadDeploy ?? uploadDeploy;
+  const clock = io.now ?? Date.now;
   // Claim only the queued row. Another runner may have won the race.
-  const claimed = await d1(
+  const claimed = await query(
     "UPDATE bot_builds SET status = 'building', started_at = ? WHERE id = ? AND status = 'queued'",
-    [Date.now(), build.id],
+    [clock(), build.id],
   );
   if (!claimed.meta.changes) return false;
   const frozen = JSON.parse(build.manifest);
   try {
-    const result = await buildBot(build.slug, frozen);
-    const upload = await uploadDeploy(build.slug, result);
-    const now = Date.now();
-    // Insert the immutable deploy, then mark the attempt ready and move only
-    // preview pointers when the bot is still ready (paused/archived keeps the
-    // deploy in the ledger but does not point a channel at it).
-    await d1(
-      `INSERT INTO bot_deploys (id, slug, files, bytes, created_at, manifest, manifest_sha)
-       VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
-      [build.slug, build.slug, upload.files, upload.bytes, now, build.manifest, result.manifestSha],
-    );
-    const ready = await d1(
-      "UPDATE bot_builds SET status = 'ready', deploy_id = ?, error = NULL, finished_at = ? WHERE id = ? AND status = 'building'",
-      [result.deployId, now, build.id],
-    );
-    if (!ready.meta.changes) throw new Error("the build attempt changed while it was running");
-    const pointer = await d1(
-      "UPDATE bots SET preview_deploy = ?, preview_manifest = ?, updated_at = ? WHERE slug = ? AND state = 'ready'",
-      [result.deployId, build.manifest, now, build.slug],
-    );
-    await recordBuildEvent(build, "build_ready", { buildId: build.id, deployId: result.deployId, manifestSha: result.manifestSha, pointerMoved: Boolean(pointer.meta.changes) });
+    const result = await runBuild(build.slug, frozen);
+    const uploaded = await upload(build.slug, result);
+    // One D1 HTTP multi-statement transaction: deploy row, ready attempt,
+    // preview pointer and evidence all commit together or not at all.
+    await batch(buildReadyStatements(build, result, uploaded, clock()));
     return true;
   } catch (error) {
     const message = redact(error);
-    await d1(
-      "UPDATE bot_builds SET status = 'failed', error = ?, finished_at = ? WHERE id = ? AND status = 'building'",
-      [message, Date.now(), build.id],
-    );
-    await recordBuildEvent(build, "build_failed", { buildId: build.id, error: message });
+    await batch(buildFailedStatements(build, message, clock()));
     return true;
   }
 }

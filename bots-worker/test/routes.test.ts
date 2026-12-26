@@ -516,3 +516,20 @@ test("B5: saved manifest edits never change public config until an applied previ
   const production = await (await call(made.env, null, `${BASE}/api/config`)).json() as { name: string };
   assert.equal(production.name, "Poppy", "the preview build leaves production on its own applied snapshot");
 });
+
+test("B5R MEDIUM: an Admin-created draft host is 404 not-live; a pointer with a missing snapshot is still 500", async () => {
+  const draft = makeEnv({ row: { preview_deploy: null, production_deploy: null, preview_manifest: null, production_manifest: null } });
+  const liveConfig = await call(draft.env, null, `${BASE}/api/config`);
+  assert.equal(liveConfig.status, 404);
+  assert.equal(await liveConfig.text(), "This bot is not live yet.", "no pointer is a draft, not a broken package");
+  const previewConfig = await call(draft.env, null, `${PREVIEW}/api/config`);
+  assert.equal(previewConfig.status, 404);
+  assert.equal(await previewConfig.text(), "This bot is not live yet.");
+
+  const broken = makeEnv({ row: { preview_deploy: "dep", preview_manifest: null } });
+  const brokenPreview = await call(broken.env, null, `${PREVIEW}/api/config`);
+  assert.equal(brokenPreview.status, 500);
+  assert.equal(await brokenPreview.text(), "This bot is not packaged correctly.", "a pointer without its snapshot stays a 500");
+  const goodProduction = await call(broken.env, null, `${BASE}/api/config`);
+  assert.equal(goodProduction.status, 200, "the other channel keeps serving");
+});
