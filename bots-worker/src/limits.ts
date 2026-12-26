@@ -28,6 +28,20 @@ export const LIMITS = {
   dailyTurnsDefault: 500,
 } as const;
 
+/** The shared turn buckets: quota preflight peeks these; BotAgent.onMessage consumes them. */
+export const TURN_BUCKETS = {
+  visitorMinute: "turn-preflight",
+  visitorDay: "turn-visitor-day",
+  ipMinute: "turn-preflight",
+  wsBurst: "turn-ws-burst",
+} as const;
+
+/** Stable non-reversible client-IP key for the per-IP BotDirectory bucket. */
+export async function ipDigest(ip: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`ip:${ip}`));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
+}
+
 export interface RateValue {
   windowStart: number;
   count: number;

@@ -12,11 +12,11 @@ const SW_TEMPLATE = readFileSync(new URL("../template/sw.js", import.meta.url), 
 
 interface FakeClient {
   url: string;
-  postMessage: (message: unknown) => void;
+  postMessage: (message: unknown, transfer?: unknown[]) => void;
   focus: () => Promise<void>;
 }
 
-function loadSW(options: { clients?: FakeClient[] } = {}) {
+function loadSW(options: { clients?: FakeClient[]; ackAfter?: number } = {}) {
   const listeners: Record<string, Array<(event: any) => void>> = {};
   const notifications: Array<{ title: string; options: any }> = [];
   const posted: Prop[] = [];
@@ -25,11 +25,24 @@ function loadSW(options: { clients?: FakeClient[] } = {}) {
   const opened: string[] = [];
   const fetchCalls: Array<{ url: string; init: any }> = [];
   const subscribeCalls: any[] = [];
+  const ackAfter = options.ackAfter ?? 1;
+  let clickPosts = 0;
   const clients = options.clients ?? [
     {
       url: `${ORIGIN}/`,
-      postMessage(message: unknown) {
+      postMessage(message: unknown, transfer?: unknown[]) {
         posted.push(message as Prop);
+        if ((message as Prop).type === "ptech:open-conversation") {
+          clickPosts++;
+          if (clickPosts >= ackAfter) {
+            const port = transfer?.[0] as { postMessage?: (data: unknown) => void } | undefined;
+            port?.postMessage?.({
+              type: "ptech:open-conversation-ack",
+              clickId: (message as Prop).clickId,
+              conversationId: (message as Prop).conversationId,
+            });
+          }
+        }
       },
       focus() {
         focused++;
@@ -70,10 +83,9 @@ function loadSW(options: { clients?: FakeClient[] } = {}) {
     console,
     Uint8Array,
     atob,
-    setTimeout: (fn: () => void) => {
-      fn();
-      return 0;
-    },
+    setTimeout,
+    clearTimeout,
+    MessageChannel,
     fetch: async (url: string, init: any) => {
       fetchCalls.push({ url, init });
       if (url.includes("/api/push/key")) return { ok: true, json: async () => ({ publicKey: Buffer.alloc(65, 7).toString("base64url") }) };
@@ -158,7 +170,7 @@ test("push handles test payloads (tag test-<ts>) and ignores unknown payload sha
   assert.equal(sw.notifications.length, 1);
 });
 
-test("notificationclick closes, focuses an existing window and posts ptech:open-conversation", async () => {
+test("notificationclick closes, focuses an existing window and one immediate ack stops the postMessage at one", async () => {
   const sw = loadSW();
   let closed = 0;
   const event = {
@@ -174,6 +186,21 @@ test("notificationclick closes, focuses an existing window and posts ptech:open-
   assert.equal(messages.length, 1, "one click message: main.tsx queues it before React, no delayed second message");
   assert.equal(messages.at(-1)?.conversationId, "conv-1");
   assert.equal("url" in (messages.at(-1) ?? {}), false, "the in-app handler gets an id, not a URL to navigate to");
+});
+
+test("notificationclick retries until the page acks (delayed-ready), then stops", async () => {
+  const sw = loadSW({ ackAfter: 2 });
+  await sw.listeners.notificationclick[0]({
+    notification: { close() {}, data: { conversationId: "conv-1", url: "/?c=conv-1" } },
+    waitUntil(p: Promise<unknown>) { this.waited = p; },
+  });
+  const messages = sw.posted.filter((m) => m.type === "ptech:open-conversation");
+  assert.equal(messages.length, 2, "first attempt is lost while the tab installs; second gets the ack");
+  assert.equal(messages[0].clickId, messages[1].clickId, "the retry is the same click");
+  assert.match(String(messages[0].clickId), /^ptech-click-/);
+  assert.equal(messages[1].conversationId, "conv-1");
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  assert.equal(sw.posted.filter((m) => m.type === "ptech:open-conversation").length, 2, "no retry after the ack");
 });
 
 test("notificationclick opens url when there is no same-origin window", async () => {

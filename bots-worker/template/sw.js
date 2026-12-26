@@ -97,6 +97,43 @@ self.addEventListener('push', (event) => {
   );
 });
 
+const CLICK_ACK_TIMEOUT_MS = 500;
+const CLICK_ACK_ATTEMPTS = 16;
+
+function postClickAttempt(client, message) {
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    let settled = false;
+    let timer = 0;
+    const finish = (acked) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try { channel.port1.close(); } catch {}
+      resolve(acked);
+    };
+    channel.port1.onmessage = (event) => {
+      const reply = event && event.data;
+      if (reply && reply.type === 'ptech:open-conversation-ack' && reply.clickId === message.clickId) finish(true);
+    };
+    timer = setTimeout(() => finish(false), CLICK_ACK_TIMEOUT_MS);
+    try {
+      client.postMessage(message, [channel.port2]);
+    } catch {
+      finish(false);
+    }
+  });
+}
+
+async function postOpenConversationWithAck(client, conversationId) {
+  const clickId = `ptech-click-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  const message = { type: 'ptech:open-conversation', conversationId, clickId };
+  for (let attempt = 0; attempt < CLICK_ACK_ATTEMPTS; attempt++) {
+    if (await postClickAttempt(client, message)) return true;
+  }
+  return false;
+}
+
 function ptechNotificationClick(event) {
   event.notification.close();
   const data = event.notification.data || {};
@@ -119,10 +156,10 @@ function ptechNotificationClick(event) {
       } catch {
         /* browsers may refuse focus without a user gesture (synthetic tests) */
       }
-      // main.tsx installs its message listener before React, and queues the
-      // message when the tab is still booting — one postMessage is enough.
-      // (A delayed second message could yank a user who switched chats.)
-      client.postMessage({ type: 'ptech:open-conversation', conversationId });
+      // main.tsx queues the message before React and acknowledges it. While
+      // the tab is still installing its listener an attempt can be lost, so
+      // retry (same clickId) until the page acks. Stop as soon as it does.
+      await postOpenConversationWithAck(client, conversationId);
       return;
     }
     await self.clients.openWindow(url);

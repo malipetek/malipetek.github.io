@@ -16,7 +16,8 @@ import { Markdown } from "./markdown";
 import { announce } from "./a11y";
 import { NotificationPanel, bellMeta, type NotifBusy, type NotifError, type NotifUiState } from "./notifications";
 import { messageToolParts, toolActivityOf } from "./tool-parts";
-import { LIMITS } from "../limits";
+import { LIMIT_MESSAGES, LIMITS } from "../limits";
+import { nextTurnLimit } from "./chat-limits";
 
 export interface BotConfig {
   slug: string;
@@ -800,6 +801,8 @@ function ChatPane({ config, conversation, pendingText, onPendingSent, onStatus, 
   });
   const chat = useAgentChat({ agent });
   const { messages } = chat;
+  const chatRef = useRef(chat);
+  chatRef.current = chat;
   usePresence(agent as unknown as PresenceSocket, conversation.id);
   const online = useOnline();
   const [stopped, setStopped] = useState(false);
@@ -809,6 +812,8 @@ function ChatPane({ config, conversation, pendingText, onPendingSent, onStatus, 
   const stickRef = useRef(true);
   const timesRef = useRef(new Map<string, number>());
   const pendingSentRef = useRef(false);
+  const lastSentRef = useRef<string | null>(null);
+  const [settleRejectedLimit, setSettleRejectedLimit] = useState(false);
   const announcedRef = useRef<string | null>(null);
   const skippedInitialAnnounceRef = useRef(false);
 
@@ -823,9 +828,9 @@ function ChatPane({ config, conversation, pendingText, onPendingSent, onStatus, 
 
   useEffect(() => onStatus(status), [status.kind, status.label]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // B2R rate limit preflight: the Worker consumes a ticket (per-visitor
-  // minute/day windows) and answers 429 with calm, actionable copy. The
-  // WebSocket gate repeats the caps so a direct socket client cannot skip it.
+  // F1/R1: the quota route is a non-consuming peek of the shared buckets;
+  // the WebSocket gate charges them per actual turn. This preflight still
+  // answers 429 with the calm copy before the UI clears its draft.
   const checkQuota = useCallback(async (): Promise<string | null> => {
     try {
       const response = await fetch(`/api/chat/${conversation.id}/quota`, {
@@ -841,8 +846,10 @@ function ChatPane({ config, conversation, pendingText, onPendingSent, onStatus, 
     }
   }, [conversation.id]);
 
-  // The Worker's WebSocket-level gate (direct-socket caps / daily budget)
-  // answers with a small custom frame; show its copy in the composer banner.
+  // F1/R2: a WebSocket-level gate rejection gets a safe terminal chat error
+  // frame from the Worker. Show its calm copy, restore the draft if the user
+  // has not typed anything else, remove the optimistic local user message and
+  // clear the error back to the ready composer (no stuck Stop button).
   useEffect(() => {
     const socket = agent as unknown as {
       addEventListener?: (type: string, fn: (event: { data?: unknown }) => void) => void;
@@ -850,10 +857,29 @@ function ChatPane({ config, conversation, pendingText, onPendingSent, onStatus, 
     };
     const onMessage = (event: { data?: unknown }) => {
       try {
-        const data = JSON.parse(String(event.data ?? "")) as { type?: unknown; message?: unknown };
+        const data = JSON.parse(String(event.data ?? "")) as { type?: unknown; message?: unknown; requestId?: unknown };
         if (data?.type === "ptech:rate-limited" && typeof data.message === "string") {
           setLimitNotice(data.message);
           announce(data.message);
+          const text = lastSentRef.current;
+          lastSentRef.current = null;
+          if (text) {
+            setDraft((current) => {
+              if (current.trim()) return current;
+              try { sessionStorage.setItem(`ptech:draft:${config.slug}:${conversation.id}`, text); } catch {}
+              return text;
+            });
+            try {
+              chatRef.current.setMessages((current: UIMessage[]) => {
+                const last = current[current.length - 1];
+                return last?.role === "user" && messageText(last) === text ? current.slice(0, -1) : current;
+              });
+            } catch {
+              /* the optimistic message may not be in the list yet */
+            }
+            setStopped(false);
+            setSettleRejectedLimit(true);
+          }
         }
       } catch {
         /* another chat frame */
@@ -861,7 +887,21 @@ function ChatPane({ config, conversation, pendingText, onPendingSent, onStatus, 
     };
     socket.addEventListener?.("message", onMessage);
     return () => socket.removeEventListener?.("message", onMessage);
-  }, [agent]);
+  }, [agent, config.slug, conversation.id]);
+
+  // After the server's terminal chat error frame has landed, clear the error
+  // so the composer is ready again; the banner remains the calm limit copy and
+  // the draft is already back in the textarea.
+  useEffect(() => {
+    if (!settleRejectedLimit || chat.status !== "error") return;
+    chatRef.current.clearError?.();
+    setSettleRejectedLimit(false);
+  }, [settleRejectedLimit, chat.status]);
+
+  // A successful send makes the last-sent text no longer a rejected draft.
+  useEffect(() => {
+    if (chat.status === "streaming" || chat.status === "ready") lastSentRef.current = null;
+  }, [chat.status]);
 
   useEffect(() => {
     for (const message of messages) {
@@ -879,6 +919,15 @@ function ChatPane({ config, conversation, pendingText, onPendingSent, onStatus, 
     async (text: string) => {
       const trimmed = text.trim();
       if (!trimmed || busy) return;
+      // F1/R2: check the same message/context caps as the WebSocket gate
+      // before clearing the draft. A normal long conversation gets the calm
+      // notice and the text stays right where it was.
+      const sizeNotice = nextTurnLimit(messages, trimmed);
+      if (sizeNotice) {
+        setLimitNotice(sizeNotice);
+        announce(sizeNotice);
+        return;
+      }
       const notice = await checkQuota();
       if (notice) {
         setLimitNotice(notice);
@@ -889,18 +938,27 @@ function ChatPane({ config, conversation, pendingText, onPendingSent, onStatus, 
       setStopped(false);
       setDraft("");
       sessionStorage.removeItem(`ptech:draft:${config.slug}:${conversation.id}`);
+      lastSentRef.current = trimmed;
       announce(`Message sent. ${config.name} is working.`);
       stickRef.current = true;
       void chat.sendMessage({ text: trimmed });
       onActivity();
     },
-    [busy, chat, checkQuota, config.name, config.slug, conversation.id, onActivity],
+    [busy, chat, checkQuota, config.name, config.slug, conversation.id, messages, onActivity],
   );
 
   useEffect(() => {
     if (pendingText && !pendingSentRef.current) {
       pendingSentRef.current = true;
       void (async () => {
+        const sizeNotice = nextTurnLimit(messages, pendingText);
+        if (sizeNotice) {
+          setDraft(pendingText);
+          setLimitNotice(sizeNotice);
+          announce(sizeNotice);
+          onPendingSent();
+          return;
+        }
         const notice = await checkQuota();
         if (notice) {
           // Keep the text: the user can send it again when the window frees up.
@@ -912,6 +970,7 @@ function ChatPane({ config, conversation, pendingText, onPendingSent, onStatus, 
         }
         setLimitNotice(null);
         setStopped(false);
+        lastSentRef.current = pendingText;
         announce(`Message sent. ${config.name} is working.`);
         void chat.sendMessage({ text: pendingText });
         onPendingSent();
@@ -970,6 +1029,8 @@ function ChatPane({ config, conversation, pendingText, onPendingSent, onStatus, 
 
   const errorReason = (() => {
     const raw = chat.error?.message ?? "";
+    if (limitNotice) return limitNotice;
+    if (raw === LIMIT_MESSAGES.turnRate || raw === LIMIT_MESSAGES.contextTooLarge || raw === LIMIT_MESSAGES.messageTooLong || raw === LIMIT_MESSAGES.dailyBudget || raw === LIMIT_MESSAGES.demoDisabled) return raw;
     if (/timeout|timed out|time out/i.test(raw)) return `The model gateway timed out before ${config.name} sent a reply. Your message is saved.`;
     return `The model gateway didn't answer before ${config.name} could finish. Your message is saved.`;
   })();
@@ -1516,7 +1577,14 @@ export function App() {
         body: JSON.stringify({ title }),
       });
       if (!response.ok) {
-        showToast("Could not start a new chat. Try again.");
+        let copy = "Could not start a new chat. Try again.";
+        try {
+          const body = (await response.json()) as { message?: unknown };
+          if (response.status === 429 && typeof body.message === "string" && body.message) copy = body.message;
+        } catch {
+          /* no JSON body: keep the generic fallback */
+        }
+        showToast(copy);
         return;
       }
       const conversation = (await response.json()) as Conversation;
