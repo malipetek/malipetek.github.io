@@ -1,3 +1,4 @@
+import type { BotManifest } from "./manifest";
 /**
  * B4 — per-bot Cloudflare AI Gateway credentials.
  *
@@ -281,3 +282,41 @@ export const GATEWAY_ERRORS = {
   unavailable: "This bot's AI gateway connection didn't work. Check the gateway, model and token with the bot owner.",
   badGateway: "The AI gateway rejected the request. Check that the gateway token is scoped to this gateway and model.",
 } as const;
+
+
+export type GatewayManifestCheck =
+  | { ok: true; record: GatewayCredentialRecord }
+  | { ok: false; code: string; message: string };
+
+/**
+ * B4R/P1: validate the manifest's gateway binding against the current D1
+ * credential and prove the sealed token decrypts. The Worker uses this on
+ * every chat request; BotAgent uses it again from onMessage so an already
+ * open WebSocket cannot keep using a rotated/cleared credential or a stale
+ * manifest. The caller gets only the sealed record; decryption stays in
+ * server memory and the token never enters an error or a response.
+ */
+export async function gatewayForManifest(
+  db: D1Database,
+  secret: string | undefined,
+  manifest: Pick<BotManifest, "slug" | "model">,
+): Promise<GatewayManifestCheck | null> {
+  if (manifest.model.provider !== "cloudflare-ai-gateway") return null;
+  let record: GatewayCredentialRecord | null;
+  try {
+    record = await getGatewayCredential(db, manifest.slug);
+  } catch {
+    return { ok: false, code: "gateway_unavailable", message: GATEWAY_ERRORS.unavailable };
+  }
+  if (!record) return { ok: false, code: "gateway_not_configured", message: GATEWAY_ERRORS.notConfigured };
+  if (record.slug !== manifest.slug || !gatewayRecordMatchesManifest(record, manifest.model)) {
+    return { ok: false, code: "gateway_mismatch", message: GATEWAY_ERRORS.mismatch };
+  }
+  if (!secret) return { ok: false, code: "gateway_unavailable", message: GATEWAY_ERRORS.unavailable };
+  try {
+    await decryptGatewayToken(secret, manifest.slug, record.ciphertext, record.iv);
+  } catch {
+    return { ok: false, code: "gateway_unavailable", message: GATEWAY_ERRORS.unavailable };
+  }
+  return { ok: true, record };
+}

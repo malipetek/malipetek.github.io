@@ -72,7 +72,15 @@ function makeAgent(store: RateStore, name: string, ipDigest: string) {
   Object.defineProperty(agent, "name", { value: name });
   const sql = { exec: () => ({ toArray: () => [], rowsWritten: 0 }) };
   Object.defineProperty(agent, "ctx", { value: { storage: { sql } } });
-  Object.defineProperty(agent, "env", { value: { BotDirectory: { getByName: (n: string) => store.getByName(n) } } });
+  const DB = {
+    prepare(query: string) {
+      if (query.includes("FROM bots")) {
+        return { bind: () => ({ first: async () => ({ manifest: JSON.stringify(MANIFEST), state: "ready" }) }) };
+      }
+      throw new Error(`unexpected DB query in f1 gate harness: ${query}`);
+    },
+  };
+  Object.defineProperty(agent, "env", { value: { DB, BotDirectory: { getByName: (n: string) => store.getByName(n) } } });
   return agent;
 }
 

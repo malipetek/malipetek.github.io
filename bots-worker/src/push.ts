@@ -187,36 +187,15 @@ export async function deliverPush(
   return outcome;
 }
 
-const SETTLED_TOOL_STATES = new Set(["output-available", "output-error", "output-denied"]);
-
 /**
- * True only for the terminal assistant message. B4 tools made Think's
- * continuation turns reachable: an interim turn can be "completed" with some
- * text followed by a server-tool call, then the auto-continuation appends the
- * final text to the same message (same message id). Pushing on that interim
- * message would claim the ledger and suppress the final notification.
- *
- * A message is terminal when there is text after its last tool part and every
- * tool part is settled (no approval/open call waiting). No tool parts at all is
- * the normal chat-only case and counts as terminal.
+ * B4R/P2: terminality comes from Think's AI SDK step signal, never from part
+ * ordering. A step that ends with `finishReason: "tool-calls"` is still inside
+ * a tool continuation; any other finish reason means this turn's model step is
+ * done. (Non-step callers, e.g. a recovered hook, get the default terminal
+ * value from the caller's status/approval checks.)
  */
-export function isTerminalAssistantMessage(message: { parts?: readonly unknown[] } | null | undefined): boolean {
-  const parts = (message?.parts ?? []) as Array<{ type?: string; text?: string; state?: string }>;
-  let lastTool = -1;
-  for (let i = 0; i < parts.length; i++) {
-    const type = parts[i]?.type;
-    if (typeof type === "string" && (type === "dynamic-tool" || type.startsWith("tool-"))) lastTool = i;
-  }
-  const hasTextAfter = parts.slice(lastTool + 1).some((p) => p?.type === "text" && typeof p.text === "string" && p.text.trim().length > 0);
-  if (!hasTextAfter) return false;
-  for (let i = 0; i <= lastTool; i++) {
-    const part = parts[i];
-    const type = part?.type;
-    if (typeof type === "string" && (type === "dynamic-tool" || type.startsWith("tool-")) && !SETTLED_TOOL_STATES.has(part?.state ?? "")) {
-      return false;
-    }
-  }
-  return true;
+export function stepFinishAllowsReplyPush(finishReason: string | null | undefined): boolean {
+  return finishReason !== "tool-calls";
 }
 
 /** A finished, non-empty, terminal reply with no approval left pending. */
@@ -226,7 +205,7 @@ export function shouldSendReplyPush(input: {
   hasVisibleConnection: boolean;
   alreadySent: boolean;
   hasPendingApproval?: boolean;
-  /** When provided, false skips an interim assistant message (B4 tool continuation). */
+  /** Set false when Think's last StepResult still says tool-calls (B4R/P2). */
   terminal?: boolean;
 }): boolean {
   return (

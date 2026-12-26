@@ -23,7 +23,7 @@ import { doName, expireLegacyVisitorCookies, LEGACY_VISITOR_COOKIE, readCookieVa
 import { cleanSlug } from "../../shared/slugs.ts";
 import { mutationError, isSameOriginWebSocket, readJsonBody } from "./csrf";
 import { LIMITS, LIMIT_MESSAGES, TURN_BUCKETS, dailyTurnsLimit, demoDisabled, ipDigest } from "./limits";
-import { GATEWAY_ERRORS, gatewayRecordMatchesManifest, getGatewayCredential, decryptGatewayToken, type GatewayCredentialRecord } from "./gateway";
+import { gatewayForManifest } from "./gateway";
 
 export { BotAgent, BotDirectory };
 
@@ -196,37 +196,6 @@ function manifestOf(row: BotRow): BotManifest | null {
   }
 }
 
-type GatewayLookup =
-  | { ok: true; record: GatewayCredentialRecord }
-  | { ok: false; code: string; message: string };
-
-/**
- * B4: load the per-bot credential for a chat request. This validates the
- * non-secret binding against the manifest and proves the stored ciphertext
- * decrypts (server-side only) before the quota preflight says yes. It never
- * logs or returns ciphertext or token.
- */
-async function gatewayForChat(env: Env, manifest: BotManifest): Promise<GatewayLookup | null> {
-  if (manifest.model.provider !== "cloudflare-ai-gateway") return null;
-  let record: GatewayCredentialRecord | null;
-  try {
-    record = await getGatewayCredential(env.DB, manifest.slug);
-  } catch {
-    return { ok: false, code: "gateway_unavailable", message: GATEWAY_ERRORS.unavailable };
-  }
-  if (!record) return { ok: false, code: "gateway_not_configured", message: GATEWAY_ERRORS.notConfigured };
-  if (record.slug !== manifest.slug || !gatewayRecordMatchesManifest(record, manifest.model)) {
-    return { ok: false, code: "gateway_mismatch", message: GATEWAY_ERRORS.mismatch };
-  }
-  if (!env.BOT_SECRET_KEY) return { ok: false, code: "gateway_unavailable", message: GATEWAY_ERRORS.unavailable };
-  try {
-    await decryptGatewayToken(env.BOT_SECRET_KEY, manifest.slug, record.ciphertext, record.iv);
-  } catch {
-    return { ok: false, code: "gateway_unavailable", message: GATEWAY_ERRORS.unavailable };
-  }
-  return { ok: true, record };
-}
-
 async function requestIpDigest(request: Request): Promise<string> {
   const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
   return ipDigest(ip);
@@ -389,11 +358,28 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         }
         const isDemo = manifest.model.provider === "cloudflare-workers-ai";
         if (isDemo && demoDisabled(env)) return json({ error: "demo_disabled", message: LIMIT_MESSAGES.demoDisabled }, 503);
-        const gateway = await gatewayForChat(env, manifest);
+        const gateway = await gatewayForManifest(env.DB, env.BOT_SECRET_KEY, manifest);
         const isUpgrade = request.headers.get("upgrade")?.toLowerCase() === "websocket";
+        const stub = env.BotAgent.getByName(`${base}:c:${id}`);
+        const manifestContext = {
+          directoryName: `${base}:dir`,
+          conversationId: id,
+          gateway: gateway?.ok ? gateway.record : null,
+          // B2R's preflight buckets also live in the DO's WS path. Pass only
+          // the hashed IP (never the raw address or cookie) so it can charge
+          // the same per-visitor + per-IP buckets on every actual frame.
+          ipDigest: await requestIpDigest(request),
+        };
         if (gateway && !gateway.ok && (rest === "/quota" || isUpgrade)) {
+          // B4R/P1: even a 503 clears the DO's stale sealed record/manifest so
+          // a socket that bypasses /quota cannot keep using the old credential.
+          await stub.setManifest(manifest, manifestContext);
           return json({ error: gateway.code, message: gateway.message }, 503);
         }
+        // B4R/P1: refresh the live DO above the /quota return too. A normal UI
+        // send validates rotation/clear here first; the DO re-checks D1 again
+        // in onMessage for a socket that bypasses this HTTP path.
+        await stub.setManifest(manifest, manifestContext);
         if (rest === "/quota") {
           if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
           // Preflight is a non-consuming check now: BotAgent.onMessage consumes
@@ -425,16 +411,6 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
           }
           return json({ ok: true });
         }
-        const stub = env.BotAgent.getByName(`${base}:c:${id}`);
-        await stub.setManifest(manifest, {
-          directoryName: `${base}:dir`,
-          conversationId: id,
-          gateway: gateway?.ok ? gateway.record : null,
-          // B2R's preflight buckets also live in the DO's WS path. Pass only
-          // the hashed IP (never the raw address or cookie) so it can charge
-          // the same per-visitor + per-IP buckets on every actual frame.
-          ipDigest: await requestIpDigest(request),
-        });
         return stub.fetch(request);
       }
 

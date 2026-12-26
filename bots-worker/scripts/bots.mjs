@@ -9,8 +9,10 @@
  *   node scripts/bots.mjs rollback poppy <deployId>        # production pointer
  *   node scripts/bots.mjs status poppy
  *   node scripts/bots.mjs gateway status poppy
- *   BOT_GATEWAY_TOKEN=... node scripts/bots.mjs gateway set poppy
- *   node scripts/bots.mjs gateway rotate poppy < token.txt
+ *   read -rs BOT_GATEWAY_TOKEN && export BOT_GATEWAY_TOKEN   # hidden input; not argv/history
+ *   node scripts/bots.mjs gateway set poppy
+ *   unset BOT_GATEWAY_TOKEN
+ *   node scripts/bots.mjs gateway rotate poppy < token.txt   # stdin, not argv
  *   node scripts/bots.mjs gateway clear poppy
  *
  * B4 credential CLI reads the token ONLY from BOT_GATEWAY_TOKEN or stdin (never
