@@ -876,3 +876,34 @@ svg { display: block; flex: none; }
 .switch:disabled { opacity: .55; cursor: not-allowed; }
 .thread-scroll:focus { outline: none; }
 .thread-scroll:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
+
+/* ————— B4 tool activity (manifest workflow tools) ————— */
+.tool-steps { display: flex; flex-direction: column; gap: 7px; margin: 2px 0 12px; }
+.tool-step {
+  border: 1px solid var(--ui-border); border-radius: 12px;
+  background: color-mix(in srgb, var(--ui-bg-subtle) 64%, var(--ui-bg));
+  font-size: 12.5px; color: var(--ui-ink-2);
+  overflow: hidden;
+}
+.tool-step > summary {
+  display: flex; align-items: center; gap: 7px; padding: 7px 10px;
+  cursor: pointer; list-style: none; min-height: 36px;
+}
+.tool-step > summary::-webkit-details-marker { display: none; }
+.tool-step > summary:hover { background: var(--ui-bg-hover); }
+.tool-step > summary:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; border-radius: 12px; }
+.tool-step-icon { display: inline-flex; flex: none; width: 15px; height: 15px; color: var(--ui-ok); }
+.tool-step.is-failed .tool-step-icon { color: var(--ui-bad); }
+.tool-step-icon svg { width: 15px; height: 15px; }
+.tool-step-label { font-family: var(--ui-font-display); font-weight: 600; color: var(--ui-ink); }
+.tool-step-query { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ui-ink-2); }
+.tool-step-caret { flex: none; display: inline-flex; width: 14px; height: 14px; margin-left: auto; transition: transform .18s ease; }
+.tool-step-caret svg { width: 14px; height: 14px; }
+.tool-step[open] .tool-step-caret { transform: rotate(180deg); }
+.tool-step-body { padding: 2px 11px 10px; border-top: 1px solid var(--ui-border); color: var(--ui-ink-2); }
+.tool-step-body p { margin: 7px 0 0; line-height: 1.45; overflow-wrap: anywhere; }
+.tool-step-key { display: inline-block; margin-right: 7px; font-family: var(--ui-font-display); font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: .05em; color: var(--ui-ink-3); }
+.tool-step-body ul { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.tool-step-body li { padding: 8px 9px; border-radius: 9px; background: var(--ui-bg); border: 1px solid var(--ui-border); }
+.tool-step-body li strong { font-family: var(--ui-font-display); font-size: 13px; color: var(--ui-ink); }
+.tool-step-note { color: var(--ui-ink-3); }

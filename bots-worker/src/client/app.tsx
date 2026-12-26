@@ -15,6 +15,7 @@ import { Icon, Sigil } from "./icons";
 import { Markdown } from "./markdown";
 import { announce } from "./a11y";
 import { NotificationPanel, bellMeta, type NotifBusy, type NotifError, type NotifUiState } from "./notifications";
+import { messageToolParts, toolActivityOf } from "./tool-parts";
 import { LIMITS } from "../limits";
 
 export interface BotConfig {
@@ -46,6 +47,47 @@ function messageText(message: UIMessage | undefined): string {
     .filter((p) => p.type === "text")
     .map((p) => (p as { text?: string }).text ?? "")
     .join("");
+}
+
+/* ————— B4 tool activity: render Think/AI SDK tool parts honestly ————— */
+
+function ToolActivity({ message }: { message: UIMessage }) {
+  const parts = messageToolParts(message.parts);
+  if (parts.length === 0) return null;
+  return (
+    <div className="tool-steps" aria-label="Tool activity">
+      {parts.map((part, index) => {
+        const view = toolActivityOf(part);
+        const { name, state, done, failed, query, matches, summary } = view;
+        return (
+          <details className={`tool-step${failed ? " is-failed" : ""}`} key={part.toolCallId ?? `${part.type}-${index}`}>
+            <summary>
+              <span className="tool-step-icon" aria-hidden="true">
+                <Icon name={failed ? "alert" : done ? "check" : "clock"} />
+              </span>
+              <span className="tool-step-label">{summary}</span>
+              {query ? <span className="tool-step-query">“{query}”</span> : null}
+              <span className="tool-step-caret" aria-hidden="true"><Icon name="chevronDown" /></span>
+            </summary>
+            <div className="tool-step-body">
+              {query ? <p><span className="tool-step-key">Query</span>{query}</p> : null}
+              {failed ? <p className="tool-step-note">The tool did not complete. Try again.</p> : null}
+              {matches && matches.length > 0 ? (
+                <ul>
+                  {matches.map((match, i) => (
+                    <li key={i}><strong>{match.title}</strong><p>{match.snippet}</p></li>
+                  ))}
+                </ul>
+              ) : null}
+              {matches && matches.length === 0 ? <p className="tool-step-note">No matching entry in this bot’s knowledge base.</p> : null}
+              {!done && !failed && !query && name === "knowledge_search" ? <p className="tool-step-note">Waiting for this step to finish…</p> : null}
+              {state === "" ? <p className="tool-step-note">This step has not completed.</p> : null}
+            </div>
+          </details>
+        );
+      })}
+    </div>
+  );
 }
 
 export function titleFrom(text: string): string {
@@ -540,6 +582,7 @@ function AssistantTurn(props: {
           <span className="bot-name">{config.name}</span>
           {time ? <time className="bot-time">{new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })}</time> : null}
         </header>
+        <ToolActivity message={message} />
         {text ? (
           <div className="prose">
             <Markdown text={text} />

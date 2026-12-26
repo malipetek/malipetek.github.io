@@ -1,9 +1,12 @@
 import { cleanSlug } from "../../shared/slugs.ts";
+import { isAccountId, isApiTokenRef, isGatewayId, isGatewayModelId } from "./gateway.ts";
+import { validateWorkflow, type WorkflowSpec } from "./workflow.ts";
 
 /**
- * The per-bot manifest (plan manifest v0 + the B0 fields the template needs).
+ * The per-bot manifest (plan manifest v0 + the B4 workflow slots).
  * The D1 `bots.manifest` column holds this JSON verbatim. Secrets never live
- * here — `model.apiTokenRef` names a secret only (B4).
+ * here: `model.apiTokenRef` names a reference only; the gateway token itself
+ * lives encrypted in `bot_gateway_credentials`.
  */
 export interface BotManifest {
   version: number;
@@ -21,15 +24,26 @@ export interface BotManifest {
   };
   starters: string[];
   features: { attachments: boolean };
-  model: {
-    /** B2 ships the demo Workers AI binding path; the gateway path is B4. */
-    provider: "cloudflare-workers-ai" | "cloudflare-ai-gateway";
-    model: string;
-    accountId?: string;
-    gateway?: string;
-    apiTokenRef?: string;
-  };
+  model: DemoModelBinding | GatewayModelBinding;
+  /** B4: bounded workflow v1 — optional for legacy chat-only bots. */
+  workflow?: WorkflowSpec;
   access: "link";
+}
+
+export interface DemoModelBinding {
+  provider: "cloudflare-workers-ai";
+  /** PTech's own Workers AI demo binding (the paid demo path, rate-limited). */
+  mode: "demo";
+  model: string;
+}
+
+export interface GatewayModelBinding {
+  provider: "cloudflare-ai-gateway";
+  model: string;
+  accountId: string;
+  gateway: string;
+  /** Symbolic, non-secret name. The token is never in the manifest. */
+  apiTokenRef: string;
 }
 
 /** The subset the browser is allowed to see (no system prompt, no model config). */
@@ -66,28 +80,74 @@ export function publicConfig(manifest: BotManifest): PublicBotConfig {
   };
 }
 
-/** Light validation for the fields the Worker must trust. */
+/** First inline-token-looking manifest key, or null. `*Ref` names are allowed. */
+export function firstSecretField(value: unknown, path = ""): string | null {
+  if (!value || typeof value !== "object") return null;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      const found = firstSecretField(value[i], `${path}[${i}]`);
+      if (found) return found;
+    }
+    return null;
+  }
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    const here = path ? `${path}.${key}` : key;
+    if (/(?:api[-_]?token|access[-_]?token|secret|password|authorization|credential)$/i.test(key) && !/ref$/i.test(key)) {
+      return here;
+    }
+    const found = firstSecretField(child, here);
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
+ * Light validation for the fields the Worker must trust. B4 adds the model
+ * provider contract and the bounded workflow limits. Build/seed use the same
+ * rules (assertManifest calls validateWorkflow) so no path disagrees.
+ */
 export function validateManifest(value: unknown): value is BotManifest {
   if (!value || typeof value !== "object") return false;
   const m = value as Partial<BotManifest>;
-  return (
-    typeof m.slug === "string" &&
-    cleanSlug(m.slug) === m.slug &&
-    typeof m.name === "string" &&
-    m.name.length > 0 &&
-    typeof m.role === "string" &&
-    !!m.icon &&
-    typeof m.icon.seed === "string" &&
-    m.icon.seed.length > 0 &&
-    !!m.persona &&
-    typeof m.persona.systemPrompt === "string" &&
-    typeof m.persona.greeting === "string" &&
-    typeof m.persona.descriptor === "string" &&
-    Array.isArray(m.starters) &&
-    m.starters.every((s) => typeof s === "string") &&
-    !!m.features &&
-    typeof m.features.attachments === "boolean" &&
-    !!m.model &&
-    typeof m.model.model === "string"
-  );
+  if (
+    !(
+      typeof m.slug === "string" &&
+      cleanSlug(m.slug) === m.slug &&
+      typeof m.name === "string" &&
+      m.name.length > 0 &&
+      typeof m.role === "string" &&
+      !!m.icon &&
+      typeof m.icon.seed === "string" &&
+      m.icon.seed.length > 0 &&
+      !!m.persona &&
+      typeof m.persona.systemPrompt === "string" &&
+      typeof m.persona.greeting === "string" &&
+      typeof m.persona.descriptor === "string" &&
+      Array.isArray(m.starters) &&
+      m.starters.every((s) => typeof s === "string") &&
+      !!m.features &&
+      typeof m.features.attachments === "boolean" &&
+      !!m.model
+    )
+  ) {
+    return false;
+  }
+  if (firstSecretField(m) !== null) return false;
+  const model = m.model as unknown as Record<string, unknown>;
+  if (typeof model.model !== "string" || !model.model) return false;
+  if (model.provider === "cloudflare-workers-ai") {
+    if (model.mode !== "demo" || !/^@cf\/[A-Za-z0-9._/-]+$/.test(model.model)) return false;
+  } else if (model.provider === "cloudflare-ai-gateway") {
+    if (
+      !isAccountId(model.accountId) ||
+      !isGatewayId(model.gateway) ||
+      !isApiTokenRef(model.apiTokenRef) ||
+      !isGatewayModelId(model.model)
+    ) {
+      return false;
+    }
+  } else {
+    return false;
+  }
+  return validateWorkflow((m as BotManifest).workflow) === null;
 }

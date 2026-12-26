@@ -50,6 +50,9 @@ jobs:
       - name: Build Poppy shell fixture
         run: node bots-worker/scripts/build.mjs poppy
 
+      - name: Build Waffle gateway/workflow test fixture
+        run: node bots-worker/scripts/build.mjs waffle
+
       - name: Typecheck worker
         run: pnpm --dir worker run typecheck
 
