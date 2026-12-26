@@ -153,6 +153,7 @@ import { accessRequestMail, agentLinks, googleIdentityEmail, inviteAgentPrompt, 
 import { registerProjectCollaborationRoutes } from './projectCollaboration.ts';
 import { ensureRepo, useClientRepo, installationToken, verifyProjectGitHub } from './ghapp.ts';
 import { accessFor, authorizeWorkbenchRoute, canWorkProject, isSuperAdmin, ownsProject, projectScope, sealProjectSecret, openProjectSecret } from './projectAccess.ts';
+import { websiteAssessment } from './websiteAssessment.ts';
 import { hasVaultKey } from './vault.ts';
 import { moveSite, moveTicket, promotePrimary } from './move.ts';
 import { runIntake } from './intake.ts';
@@ -2079,6 +2080,7 @@ portal.get('/portal/me', async (c) => {
     access: await accessFor(env, user),
     advanced,
     reporterOnly,
+    websiteAssessmentAvailable: true,
     canPublish: reporterOnly ? false : settings.clientPublish,
     canConnectAssistant: canUseAssistant(env, user),
     usage: reporterOnly ? NO_USAGE : (usage.get(user.id) ?? NO_USAGE),
@@ -2518,12 +2520,40 @@ const MAX_SITE_STARTS_PER_DAY = 5;
 /** The project, when the caller is linked to it. Uniform 404 otherwise. */
 async function ownProject(c: Ctx) {
   return c.env.DB.prepare(
-    `SELECT p.id, p.slug, p.name, p.kind FROM projects p JOIN user_projects up ON up.project_id = p.id
+    `SELECT p.id, p.slug, p.name, p.kind, up.project_role FROM projects p JOIN user_projects up ON up.project_id = p.id
       WHERE p.id = ? AND up.user_id = ?`,
   )
     .bind(c.req.param('id'), c.get('user').id)
-    .first<{ id: string; slug: string; name: string; kind: string }>();
+    .first<{ id: string; slug: string; name: string; kind: string; project_role: string }>();
 }
+
+async function responsibility(c: Ctx, surface: 'portal' | 'admin') {
+  const respond = (data: unknown, status = 200) => {
+    const response = reply(c, data, status);
+    response.headers.set('Cache-Control', 'no-store');
+    return response;
+  };
+  const notFound = () => respond({ error: 'not_found' }, 404);
+  try {
+    const id = c.req.param('id');
+    if (!id) return notFound();
+    if (surface === 'portal') {
+      const project = await ownProject(c);
+      if (!project) return notFound();
+      const role = await projectRoleFor(c.env, c.get('user').id, id);
+      // projectRoleFor treats unknown attachment roles as approvers. Require an explicit grant here.
+      if (role !== 'owner' && !(role === 'approver' && project.project_role === 'approver')) return notFound();
+    }
+    const assessment = await websiteAssessment(c.env, id);
+    return assessment === null ? notFound() : respond(assessment);
+  } catch {
+    return respond({ error: 'assessment_unavailable' }, 503);
+  }
+}
+
+portal.get('/portal/projects/:id/responsibility', c => responsibility(c, 'portal'));
+// requireWorkbenchRoute checks admin or a live trusted developer grant on this project.
+portal.get('/admin/projects/:id/responsibility', c => responsibility(c, 'admin'));
 
 /** A grant the caller owns, and one of its accounts: the target for a site. */
 async function cloudflareTarget(

@@ -106,7 +106,7 @@ export async function authorizeWorkbenchRoute(env: Env, user: Identity, method: 
     return false;
   }
   if (method === 'DELETE' && action === '') return ownsProject(env,user,projectId);
-  const allowed = method === 'GET' && ['', '/secrets','/site/deploys','/recipients','/integrations','/pipelines','/onboarding','/credential-access'].includes(action)
+  const allowed = method === 'GET' && ['', '/secrets','/site/deploys','/recipients','/integrations','/pipelines','/onboarding','/credential-access','/responsibility'].includes(action)
     || method === 'PATCH' && (action === '' || action === '/onboarding')
     || method === 'PUT' && (action === '/repo' || action === '/solutions' || /^\/secrets\/[^/]+$/.test(action))
     || method === 'POST' && /^\/integrations\/[^/]+\/verify$/.test(action)
