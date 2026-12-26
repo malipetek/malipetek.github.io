@@ -162,6 +162,13 @@ try {
   await page.waitForTimeout(260);
   check("panel is a dialog with the Notifications heading", (await page.locator(".panel").getAttribute("role")) === "dialog" && (await page.locator(".panel h2").innerText()) === "Notifications");
   check("heading receives focus on open", await page.evaluate(() => document.activeElement?.tagName === "H3" && document.activeElement.textContent === "Reply notifications are off"));
+  for (let i = 0; i < 12; i++) await page.keyboard.press("Tab");
+  check("Tab is trapped inside the notification panel", await page.evaluate(() => !!document.activeElement?.closest(".panel")));
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".panel", { state: "detached" });
+  await page.click("#notifBtn");
+  await page.waitForSelector(".panel");
+  await page.waitForTimeout(260);
   {
     const t = (await page.locator(".panel").innerText()).toLowerCase();
     check("paused copy is exact", t.includes("paused on this device") && t.includes("reply notifications are off"));
@@ -204,7 +211,21 @@ try {
   check("bell shows the desktop label", (await page.locator("#notifBtn .top-label").innerText()) === "Notifications on");
   await shot(page, "02-granted-toast-1280.png");
   await shotPanelBoth(page, "02-panel-granted");
-  check("granted panel copy is exact", (await page.locator(".panel").count()) === 0);
+  await openPanel(page);
+  {
+    const text = (await page.locator(".panel").innerText()).toLowerCase();
+    check(
+      "granted panel copy is exact",
+      text.includes("on for this device") &&
+        text.includes("notifications are on") &&
+        text.includes("will notify you when a reply is ready and this app isn't in front of you.") &&
+        text.includes("notify me when a reply finishes") &&
+        text.includes("send test notification") &&
+        text.includes("turn off on this device") &&
+        text.includes("one notification per finished reply. tapping it opens that conversation."),
+    );
+  }
+  await closePanel(page);
 
   console.log("• send a real test notification");
   await openPanel(page);

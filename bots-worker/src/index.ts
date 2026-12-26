@@ -424,7 +424,14 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
             "retry-after": String(gate.retryAfter),
           });
         }
-        const subscriptions = await dirStub.listPushSubscriptions();
+        const parsed = await readJsonBody(request);
+        if (!parsed.ok) return json({ error: parsed.error }, parsed.status);
+        const wanted = (parsed.value ?? null) as { endpoint?: unknown } | null;
+        let subscriptions: PushSubscriptionRecord[] = await dirStub.listPushSubscriptions();
+        if (typeof wanted?.endpoint === "string") {
+          // "this device": the client sends its own PushManager endpoint.
+          subscriptions = subscriptions.filter((s) => s.endpoint === wanted.endpoint);
+        }
         if (subscriptions.length === 0) return json({ error: "no subscription on this device" }, 409);
         const outcome = await deliverPush(env, subscriptions, testPushPayload(manifest.name));
         for (const endpoint of outcome.gone) await dirStub.removePushSubscription(endpoint);

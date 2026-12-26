@@ -17,11 +17,11 @@ import type { CloudflareLanguageModelId } from "agents/models/ai-sdk";
 import type { UIMessage } from "ai";
 import type { Env } from "./env";
 import type { BotManifest } from "./manifest";
-import { deliverPush, replyPushPayload, shouldSendReplyPush } from "./push";
+import { deliverPush, replyPushLedgerKey, replyPushPayload, shouldSendReplyPush } from "./push";
 import { chatFrameLimit, LIMITS, LIMIT_MESSAGES, dailyTurnsLimit, demoDisabled } from "./limits";
 
 /** A Think WebSocket connection's state (hibernation-safe attachment). */
-type PresenceState = { ptech?: { visible?: boolean } } & Record<string, unknown>;
+type PresenceState = { ptech?: { visible?: boolean; at?: number } } & Record<string, unknown>;
 
 export class BotAgent extends Think<Env> {
   private cachedManifest: BotManifest | null = null;
@@ -120,16 +120,20 @@ export class BotAgent extends Think<Env> {
 
   private setConnectionVisible(connection: { state: unknown; setState: (state: unknown) => unknown }, visible: boolean): void {
     const previous = (connection.state ?? {}) as PresenceState;
-    connection.setState({ ...previous, ptech: { visible } });
+    connection.setState({ ...previous, ptech: { visible, at: Date.now() } });
   }
 
   private hasVisibleConnection(): boolean {
     // Connection.state lives on the Agents SDK's Connection wrapper (its
     // WebSocket attachment); the SDK marks the accessor @internal but it is
-    // the documented state API (`Connection.state` / `setState`).
+    // the documented state API (`Connection.state` / `setState`). A visible
+    // state older than 90s (heartbeat is 20s) no longer suppresses a push:
+    // a sleeping laptop / crashed tab cannot hold the gate forever.
     const sockets = (this as unknown as { _webSockets: { getConnections(): Iterable<{ state?: PresenceState | null }> } })._webSockets.getConnections();
+    const staleBefore = Date.now() - 90_000;
     for (const connection of sockets) {
-      if (connection.state?.ptech?.visible === true) return true;
+      const presence = connection.state?.ptech;
+      if (presence?.visible === true && (presence.at ?? 0) > staleBefore) return true;
     }
     return false;
   }
@@ -246,20 +250,18 @@ export class BotAgent extends Think<Env> {
   async onChatResponse(result: ChatResponseResult): Promise<void> {
     try {
       const text = result.message ? this.replyText(result.message) : "";
-      if (result.status !== "completed" || !text.trim()) return;
-      if (result.message && this.hasPendingApproval(result.message)) return;
-
-      this.ctx.storage.sql.exec(
-        "CREATE TABLE IF NOT EXISTS push_ledger (request_id TEXT PRIMARY KEY, created_at INTEGER NOT NULL)",
-      );
-      if (this.hasVisibleConnection()) return;
-
-      const claimed = this.ctx.storage.sql.exec(
-        "INSERT OR IGNORE INTO push_ledger (request_id, created_at) VALUES (?, ?)",
-        result.requestId,
-        Date.now(),
-      );
-      if (claimed.rowsWritten === 0) return;
+      const pendingApproval = result.message ? this.hasPendingApproval(result.message) : false;
+      if (
+        !shouldSendReplyPush({
+          status: result.status,
+          text,
+          hasVisibleConnection: this.hasVisibleConnection(),
+          alreadySent: false,
+          hasPendingApproval: pendingApproval,
+        })
+      ) {
+        return;
+      }
 
       const directory = this.directoryName();
       if (!directory) return;
@@ -267,9 +269,32 @@ export class BotAgent extends Think<Env> {
       const subscriptions = await dir.listPushSubscriptions();
       if (subscriptions.length === 0) return;
 
-      const payload = replyPushPayload(this.manifest().name, text, this.conversationId());
-      const outcome = await deliverPush(this.env, subscriptions, payload);
-      for (const endpoint of outcome.gone) await dir.removePushSubscription(endpoint);
+      // The ledger identity is the assistant message id, not the request id:
+      // a Think continuation turn has a new requestId but the same message.
+      this.ctx.storage.sql.exec(
+        "CREATE TABLE IF NOT EXISTS push_ledger (request_id TEXT PRIMARY KEY, created_at INTEGER NOT NULL)",
+      );
+      const ledgerKey = replyPushLedgerKey(result);
+      const claimed = this.ctx.storage.sql.exec(
+        "INSERT OR IGNORE INTO push_ledger (request_id, created_at) VALUES (?, ?)",
+        ledgerKey,
+        Date.now(),
+      );
+      if (claimed.rowsWritten === 0) return;
+
+      let sent = 0;
+      try {
+        const payload = replyPushPayload(this.manifest().name, text, this.conversationId());
+        const outcome = await deliverPush(this.env, subscriptions, payload);
+        sent = outcome.sent;
+        for (const endpoint of outcome.gone) await dir.removePushSubscription(endpoint);
+      } catch (error) {
+        // Release the claim on any failure after the claim: a recovered hook
+        // (or a retry) may then deliver the notification instead of losing it.
+        this.ctx.storage.sql.exec("DELETE FROM push_ledger WHERE request_id = ?", ledgerKey);
+        throw error;
+      }
+      if (sent === 0) this.ctx.storage.sql.exec("DELETE FROM push_ledger WHERE request_id = ?", ledgerKey);
     } catch (error) {
       // A push failure must never break the chat reply itself.
       console.error("B3 reply push failed:", error);

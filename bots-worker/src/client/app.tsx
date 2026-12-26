@@ -1114,8 +1114,14 @@ function usePresence(agent: PresenceSocket, conversationId: string) {
       () => send(),
       () => {},
     );
+    // Heartbeat: the DO treats a visible state older than 90s as stale, so a
+    // sleeping laptop / crashed tab cannot suppress reply pushes forever.
+    const heartbeat = window.setInterval(() => {
+      if (document.visibilityState === "visible") send("visible");
+    }, 20_000);
     return () => {
       stopped = true;
+      window.clearInterval(heartbeat);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pagehide", onPageHide);
       window.removeEventListener("pageshow", onPageShow);
@@ -1263,13 +1269,19 @@ export function App() {
       }
     })();
     const onVisible = () => {
-      if (document.visibilityState === "visible") void syncPushState();
+      if (document.visibilityState !== "visible") return;
+      setNotifPermission(Notification.permission);
+      void syncPushState();
     };
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    window.addEventListener("pageshow", onVisible);
     return () => {
       cancelled = true;
       if (permissionStatus) permissionStatus.onchange = null;
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+      window.removeEventListener("pageshow", onVisible);
     };
   }, [config, notifSupported, syncPushState]);
 
@@ -1345,6 +1357,7 @@ export function App() {
         method: "POST",
         credentials: "same-origin",
         headers: { "content-type": "application/json" },
+        body: JSON.stringify({ endpoint: notifEndpoint }),
       });
       if (!response.ok) throw new Error("test push failed");
       showToast("Test notification sent. Check your device's notifications.");
@@ -1354,7 +1367,7 @@ export function App() {
       setNotifBusy(null);
       void syncPushState();
     }
-  }, [notifBusy, showToast, syncPushState]);
+  }, [notifBusy, notifEndpoint, showToast, syncPushState]);
 
   const focusThread = useCallback(() => {
     setThreadFocusTick((n) => n + 1);
@@ -1394,11 +1407,29 @@ export function App() {
       if (list.some((c) => c.id === conversationId)) {
         setPending(null);
         setActiveId(conversationId);
-      } else {
-        setActiveId(list[0]?.id ?? null);
-        announce("That conversation is no longer available.");
+        focusThread();
+        return;
       }
-      focusThread();
+      // Another tab may have created this conversation after our boot list
+      // was fetched. Re-read the list before calling it deleted.
+      void (async () => {
+        let fresh = list;
+        try {
+          const response = await fetch("/api/conversations", { credentials: "same-origin" });
+          if (response.ok) fresh = ((await response.json()) as { conversations?: Conversation[] }).conversations ?? fresh;
+        } catch {
+          /* fall back to the cached list */
+        }
+        if (fresh.some((c) => c.id === conversationId)) {
+          setConversations(fresh);
+          setPending(null);
+          setActiveId(conversationId);
+        } else {
+          setActiveId(fresh[0]?.id ?? null);
+          announce("That conversation is no longer available.");
+        }
+        focusThread();
+      })();
     },
     [focusThread],
   );

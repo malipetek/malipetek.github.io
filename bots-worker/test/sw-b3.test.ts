@@ -128,6 +128,19 @@ test("push shows the reply notification with tag reply:<id> and no requireIntera
   assert.deepEqual(JSON.parse(JSON.stringify(sw.posted[0])).type, "ptech:push-received");
 });
 
+test("push ignores off-origin url/icon/badge and falls back to same-origin defaults", async () => {
+  const sw = loadSW();
+  let waited: Promise<unknown> | undefined;
+  sw.fire("push", {
+    data: { json: () => ({ ...replyPayload, url: "https://evil.example/phish", icon: "https://evil.example/i.png", badge: "//evil.example/b.png" }) },
+    waitUntil(p: Promise<unknown>) { waited = p; },
+  });
+  await waited;
+  assert.equal(sw.notifications[0].options.icon, "/icons/icon-192.png");
+  assert.equal(sw.notifications[0].options.badge, "/icons/badge-96.png");
+  assert.deepEqual(JSON.parse(JSON.stringify(sw.notifications[0].options.data)), { conversationId: "conv-1", url: "/?c=conv-1" });
+});
+
 test("push handles test payloads (tag test-<ts>) and ignores unknown payload shapes", async () => {
   const sw = loadSW();
   let waited: Promise<unknown> | undefined;
@@ -158,7 +171,7 @@ test("notificationclick closes, focuses an existing window and posts ptech:open-
   assert.equal(sw.focused, 1);
   assert.equal(sw.opened.length, 0);
   const messages = sw.posted.filter((m) => m.type === "ptech:open-conversation");
-  assert.ok(messages.length >= 1);
+  assert.equal(messages.length, 1, "one click message: main.tsx queues it before React, no delayed second message");
   assert.equal(messages.at(-1)?.conversationId, "conv-1");
   assert.equal("url" in (messages.at(-1) ?? {}), false, "the in-app handler gets an id, not a URL to navigate to");
 });

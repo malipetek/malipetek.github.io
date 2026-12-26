@@ -45,6 +45,17 @@ function previewOrFallback(payload) {
   return title;
 }
 
+function sameOriginPath(value, fallback) {
+  if (typeof value !== 'string' || !value) return fallback;
+  if (value.includes('\\') || /%5c/i.test(value)) return fallback;
+  try {
+    const url = new URL(value, self.location.origin);
+    return url.origin === self.location.origin ? value : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 function notificationFromPayload(payload) {
   if (!payload || typeof payload !== 'object') return null;
   const conversationId = typeof payload.conversationId === 'string' && payload.conversationId ? payload.conversationId : null;
@@ -52,14 +63,14 @@ function notificationFromPayload(payload) {
   if (!conversationId && !isTest) return null;
   const tag = conversationId ? `reply:${conversationId}` : payload.tag;
   const url = conversationId
-    ? (typeof payload.url === 'string' && payload.url) || `/?c=${encodeURIComponent(conversationId)}`
-    : (typeof payload.url === 'string' && payload.url) || '/';
+    ? sameOriginPath(payload.url, `/?c=${encodeURIComponent(conversationId)}`)
+    : sameOriginPath(payload.url, '/');
   return {
     title: previewOrFallback(payload),
     options: {
       body: typeof payload.body === 'string' ? payload.body : '',
-      icon: typeof payload.icon === 'string' ? payload.icon : '/icons/icon-192.png',
-      badge: typeof payload.badge === 'string' ? payload.badge : '/icons/badge-96.png',
+      icon: sameOriginPath(payload.icon, '/icons/icon-192.png'),
+      badge: sameOriginPath(payload.badge, '/icons/badge-96.png'),
       tag,
       data: { conversationId, url },
     },
@@ -90,7 +101,7 @@ function ptechNotificationClick(event) {
   event.notification.close();
   const data = event.notification.data || {};
   const conversationId = typeof data.conversationId === 'string' && data.conversationId ? data.conversationId : null;
-  const url = typeof data.url === 'string' && data.url ? data.url : conversationId ? `/?c=${encodeURIComponent(conversationId)}` : '/';
+  const url = sameOriginPath(data.url, conversationId ? `/?c=${encodeURIComponent(conversationId)}` : '/');
 
   const work = (async () => {
     const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
@@ -108,11 +119,9 @@ function ptechNotificationClick(event) {
       } catch {
         /* browsers may refuse focus without a user gesture (synthetic tests) */
       }
-      client.postMessage({ type: 'ptech:open-conversation', conversationId });
-      // If focus() + the first message raced a still-booting tab, the same
-      // message lands again once its listeners exist. Never navigate an open
-      // chat away from an unsaved draft.
-      await new Promise((resolve) => setTimeout(resolve, 600));
+      // main.tsx installs its message listener before React, and queues the
+      // message when the tab is still booting — one postMessage is enough.
+      // (A delayed second message could yank a user who switched chats.)
       client.postMessage({ type: 'ptech:open-conversation', conversationId });
       return;
     }

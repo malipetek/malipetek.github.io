@@ -261,6 +261,12 @@ test("CSRF: cross-origin JSON posts and cross-origin chat WebSockets are refused
     body: "{}",
   });
   assert.equal(evil.status, 403);
+  const evilSubscribe = await call(env, v, `${BASE}/api/push/subscribe`, {
+    method: "POST",
+    headers: { origin: "https://sibling.ptechsolutions.dev" },
+    body: JSON.stringify(sub("https://push.example.test/evil")),
+  });
+  assert.equal(evilSubscribe.status, 403, "the B3 push-subscribe CSRF path is closed");
 
   const wrongType = await authed(v, `${BASE}/api/conversations`, { method: "POST", body: "{}" });
   wrongType.headers.delete("content-type");
