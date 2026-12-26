@@ -80,3 +80,22 @@ test("hard breaks and autolinks", () => {
   assert.equal(html.includes("<br/>"), true);
   assert.equal(html.includes('<a href="https://ptechsolutions.net"'), true);
 });
+
+test("link policy only allows same-origin relative hrefs (backslash/encoded-backslash bypasses are rejected)", () => {
+  // [x](/\evil.example) used to pass startsWith('/') but new URL resolves it to https://evil.example/.
+  const bad = render("[x](/\\evil.example) and [y](/%5cevil.example) and [z](//evil.example)");
+  assert.equal(bad.includes("evil.example\""), false);
+  assert.equal(bad.includes("href=\"https://evil.example"), false);
+  assert.equal(bad.includes("href=\"/\\evil"), false);
+  assert.equal(bad.includes("href=\"/%5c"), false);
+  assert.equal(bad.includes(">x</span>"), true);
+  assert.equal(bad.includes(">y</span>"), true);
+  assert.equal(bad.includes(">z</span>"), true);
+  const good = render("[docs](/docs/guide?q=1#top) and [mail](mailto:hi@example.com) and [ext](https://example.com/x)");
+  assert.equal(good.includes('href="/docs/guide?q=1#top"'), true);
+  assert.equal(good.includes('href="mailto:hi@example.com"'), true);
+  assert.match(good, /href="https:\/\/example\.com\/x" target="_blank"/);
+  // URL parsing normalizes `/a/../b`; it stays same-origin and is safe.
+  const normalized = render("[n](/a/../b)");
+  assert.equal(normalized.includes('href="/a/../b"'), true);
+});

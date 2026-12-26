@@ -64,3 +64,13 @@ export async function r2GetText(key) {
   });
   return response.ok ? await response.text() : null;
 }
+
+export async function r2Exists(key) {
+  const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/r2/buckets/${BUCKET}/objects/${key}`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (response.status === 404) return false;
+  if (!response.ok) throw new Error(`R2 GET ${key}: HTTP ${response.status} ${(await response.text()).slice(0, 200)}`);
+  await response.arrayBuffer(); // release the body; we only need existence here
+  return true;
+}

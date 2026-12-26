@@ -19,16 +19,20 @@ browser ── *.ptechsolutions.dev ──▶ malipetek-sites ──BOTS──�
 | --- | --- |
 | `src/index.ts` | Worker fetch: `/api/*`, static shell from R2, chat WebSocket handoff to a Think DO |
 | `src/agent.ts` | `BotAgent extends Think<Env>` — one conversation; `setManifest`, `getModel`, `getSystemPrompt`, `wipe` |
-| `src/directory.ts` | `BotDirectory` DO — conversation list + per-visitor push subscriptions |
+| `src/directory.ts` | `BotDirectory` DO — conversation list, per-visitor push subscriptions, rate buckets |
 | `src/push.ts` | B3 preview text, §3.4 payload, VAPID options, delivery + 404/410 pruning |
-| `src/visitor.ts` | signed visitor cookie + HMAC Durable Object names (from B1) |
+| `src/visitor.ts` | `__Host-pt_bot_vid` signed cookie, secret-independent DO names, rotation support |
+| `src/csrf.ts` | same-origin/`Sec-Fetch-Site` + JSON content-type checks and bounded JSON reads |
+| `src/limits.ts` | B2R abuse/daily limits, message/context caps and chat-frame validation |
+| `../../shared/slugs.ts` | one slug rule set for sites + bots (min 3, no `--`, reserved labels) |
 | `src/manifest.ts` | `BotManifest` shape, lighter validation, `publicConfig` (no prompt/model) |
 | `manifest/poppy.json` | the first bot; manifest v1 |
 | `template/` | `index.html` (%%tokens%%), `app.css` (B0 mock styles), `sw.js` (app-shell cache), fonts |
 | `src/client/` | React 19 chat UI: `useAgentChat`, safe GFM markdown, install sheet, theme, history |
 | `src/client/notifications.tsx` | B3 bell panel: default / granted / paused / denied / unsupported / needs-install |
 | `scripts/build.mjs` | manifest → `build/<slug>/site` + deploy manifest; icons via the B0 Sigil generator |
-| `scripts/bots.mjs` | `seed`, `build`, `deploy`, `promote`, `rollback`, `status` |
+| `scripts/bots.mjs` | `seed`, `build`, `deploy`, `promote`, `rollback`, `status` (recomputes deploy ids, checks slug + blobs before promote/rollback) |
+| `scripts/deploy-integrity.mjs` | deploy-id recompute/verify + blob-presence helpers |
 | `scripts/sigil.cjs` | copy of the B0 Familiar icon generator (docs/bots/mock/sigil.js) |
 | `worker/migrations/0071_bots.sql` | `bots`, `bot_deploys`, slug-collision triggers with `sites` |
 | `worker/test/bots-routing.test.ts` | sites-worker routing + site regression tests |
@@ -36,25 +40,30 @@ browser ── *.ptechsolutions.dev ──▶ malipetek-sites ──BOTS──�
 | `test/notifications-e2e.mjs` | B3 deployed acceptance (real FCM push, presence gate, click, cold link, states) |
 | `test/notifications-closed-tab.mjs` | B3 closed-tab probe: reply push arrives after the last page is closed (6 checks) |
 | `test/push.test.ts`, `sw-b3.test.ts`, `push-auth.test.ts` | preview/payload/gating/pruning, service-worker handlers, push API authz |
+| `test/routes.test.ts` | full HTTP route tests: authz, CSRF, preview split, traversal, deploy gate, limits, quota |
+| `test/slugs.test.ts`, `deploy-integrity.test.ts`, `sw-b2r.test.ts` | shared slug rules, deploy verification, SW install/fetch behavior |
 
 ## Data
 
 - D1 `bots`: slug, name, manifest JSON, state `ready|paused|failed`, `preview_deploy`, `production_deploy`.
-- D1 `bot_deploys`: immutable deploy ledger (`id` = first 16 hex of sha256(manifest.json)).
+- D1 `bot_deploys`: immutable deploy ledger (`id` = first 32 hex of sha256(manifest.json); B2/B3 16-hex ids remain promotable).
 - R2 (same bucket as sites, **only** `bots/`): `bots/<slug>/deploys/<id>/manifest.json` and `bots/<slug>/blobs/<sha256>`.
   We never read or write `sites/` keys.
 - Slugs share one namespace with sites: four SQLite triggers reject a collision in either direction (`0071_bots.sql`).
-- Durable Object names come from `doName(SESSION_SECRET, slug, channel, visitorId)` — the visitor
-  id is the signed `pt_bot_vid` cookie (HttpOnly, Secure on https, SameSite=Lax) and the client
-  never names an object. Each conversation is `v1:channel:slug:hmac:visitor:c:<uuid>`; the directory
-  is `…:dir`. Preview and production therefore never share a DO.
+- Durable Object names come from `doName(slug, channel, visitorId)` — a SHA-256-derived suffix
+  independent of `SESSION_SECRET`, so rotating the cookie secret does not move objects. The
+  visitor id is the signed `__Host-pt_bot_vid` cookie (host-only, Secure, Path=/, HttpOnly,
+  SameSite=Lax) and the client never names an object. Each conversation is
+  `v2:channel:slug:<32-char hash>:c:<uuid>`; the directory is `…:dir`. Preview and production
+  never share a DO. (B2R reset older `pt_bot_vid`/`v1:` demo visitors once — called out in
+  docs/bots/b2r-fixes.md.)
 
 ## APIs
 
 - `GET /api/config` — public manifest subset (no system prompt, no model binding).
 - `GET|POST /api/session` — issue/verify the signed visitor cookie.
 - `/api/conversations` list/create; `/api/conversations/:id` PATCH/DELETE; `/api/conversations/:id/touch` POST.
-- `/api/chat/:id` — WebSocket to a `BotAgent` (Think's `useAgentChat` protocol); `/api/chat/:id/get-messages` (empty HTTP preload; the WS snapshot is authoritative).
+- `/api/chat/:id` — WebSocket to a `BotAgent` (Think's `useAgentChat` protocol); `/api/chat/:id/get-messages` now forwards Think's persisted-transcript HTTP preload (no longer `[]`); `/api/chat/:id/quota` POST is the turn preflight (429 on per-visitor/IP limits or the daily demo budget).
 - `/api/push/key|subscribe|unsubscribe|status|test` — B3: authenticated by the signed visitor cookie; `status?endpoint=` says whether this device's subscription is saved; `test` sends a real VAPID push to this visitor's subscriptions (409 with none, 502 if the push service rejects it).
 - `/agents/*` → 404. Anything else → the active channel's immutable deploy (HTML SPA fallback for navigation paths).
 - Preview (`--preview`) responses carry `x-robots-tag: noindex`; unknown or not-live bots are a plain 404.
@@ -140,10 +149,57 @@ production pointer forward/back is one D1 UPDATE (`promote` / `rollback`), verif
   about success. `navigator.permissions.query({name:"notifications"}).onchange` and a
   visibility-resync keep the bell honest.
 
-B3 unit tests: 30 in `pnpm test` (adds `push.test.ts` 7, `sw-b3.test.ts` 5, `push-auth.test.ts` 3).
+B3 unit tests were 30 at B3; after B2R `pnpm test` is 49.
 Deployed B3 E2E: `node test/notifications-e2e.mjs` — 73 checks / 20 screenshots, real Chrome +
 FCM; includes presence gating, multi-tab de-dupe, notificationclick + cold ?c=, deleted
 conversation, authz, state panels, error rows. Closed-tab probe `node test/notifications-closed-tab.mjs` — 6 checks. See PTechGroup/ptechsolutions `docs/bots/b3.md`.
+
+## B2R — B2 review fixes (shipped 2026-12-26)
+
+- **Abuse/cost limits (#1)** — per-IP `/api/session` mints (20 / 10 min), per-visitor and
+  per-IP conversation create (30/h + 25 stored chats), turn preflights (20/min; 300/day per
+  visitor; 120/min per IP) plus the WebSocket gate (30/min burst + 500/day global demo budget,
+  env `BOT_DAILY_TURNS`) and `BOT_DEMO_DISABLED=1` kill switch. Message ≤ 4000 chars, context
+  ≤ 200 messages / 80k chars / 256KB frame, JSON body ≤ 64KB, ≤ 8 push subscriptions,
+  endpoint ≤ 1024, p256dh ≤ 256, auth ≤ 64. 429s carry calm copy + `retry-after`; the client
+  shows a dismissible banner and the WS gate's frame is shown too. Normal flows stay far below
+  the limits. See `src/limits.ts`.
+- **Theme (#2)** — `useTheme` re-reads `ptech:theme:<slug>` once `/api/config` gives the real
+  slug; the browser E2E now clicks Dark and proves `dataset.theme` survives reload.
+- **Cookies/CSRF (#3)** — `__Host-pt_bot_vid` (Secure, Path=/, host-only, HttpOnly, Lax);
+  duplicate cookie names rejected; legacy `pt_bot_vid` ignored + expired (both host and sibling
+  Domain variants). Every mutating API requires same-origin `Origin`/`Sec-Fetch-Site` and
+  `content-type: application/json`; chat WebSockets require same-origin `Origin`.
+- **Slug namespace (#4/#6)** — one `shared/slugs.ts` rule (3–63 chars, no `--`, reserved labels)
+  in bots/manifest/build/seed/runtime + sites/sites-worker; `siteSlugFree`/`uniqueSiteSlug`
+  check `bots` too, with trigger tests. `poppy--preview` and reserved labels are refused.
+- **Hashed assets (#5)** — `app.<sha8>.js`, `app.<sha8>.css`, `accent.<sha8>.css` with immutable
+  cache headers; index + SW precache point at the hashed names; SW `BUILD` is a hash of the
+  shell bytes (not `builtAt`) and install precaches with `cache: 'reload'`. Old deploy manifests
+  keep their own hashed blobs for rollback.
+- **Rotation (#7)** — DO names no longer depend on `SESSION_SECRET`; `SESSION_SECRET_PREVIOUS`
+  verifies old cookies during a rotation and `/api/session` re-signs with the current secret.
+  Runbook: set new `SESSION_SECRET` + old value as `SESSION_SECRET_PREVIOUS`, wait for the
+  1-year cookie max-age, then drop the previous secret. Existing pre-B2R demo visitors were
+  explicitly reset (old cookie name + old HMAC DO names are not migrated — fresh demo, no
+  customers).
+- **Tests/CI (#8)** — `test/routes.test.ts` (HTTP authz/CSRF/preview/traversal/gate/limits/quota),
+  `test/slugs.test.ts`, worker `test/bots-review-fixes.test.ts` (node:sqlite executes the real
+  0071 triggers + `siteSlugFree`), build-hash and SW-behaviour tests. The previously silent
+  conditional icon test now fails if the build fixture is absent; `worker-ci.yml` runs
+  worker + bots-worker + sites-worker typecheck/tests and builds the Poppy fixture (Chromium
+  installed for the icon rasteriser). CI test counts: bots-worker 49, worker 710.
+- **Link policy (#9)** — `safeHref` rejects backslashes and `%5c` and validates relative hrefs
+  via URL parsing against the app origin; vector test added.
+- **Deploy gate (#10)** — `/api/*` and chat require the channel pointer as well as state=ready;
+  a seeded-but-not-deployed bot says "This bot is not live yet."
+- **Transcript preload (#11)** — `/api/chat/:id/get-messages` is forwarded to Think after
+  `setManifest`; B2 E2E asserts the HTTP preload has the persisted assistant transcript.
+- **Deploy integrity/docs (#12/#13)** — deploy id = 32-hex hash recomputed on deploy/promote,
+  slug + every blob presence verified; README DO-name and copy drift fixed; this README uses
+  the actual `v2:` name and not-live copy.
+- **B3 preserved** — B2 browser E2E 53 checks + B3 notifications E2E 73 checks / 20 shots and
+  the 6-check closed-tab probe pass on the B2R build. No pricing/paywall/billing changes.
 
 ## Deliberate B2 scope
 
@@ -158,6 +214,6 @@ conversation, authz, state panels, error rows. Closed-tab probe `node test/notif
 
 ## Checks (B2 result, 2026-12-26)
 
-- `pnpm typecheck` clean; `pnpm test` — 15 unit tests pass (visitor 3, manifest 2, icons 3, markdown 7).
+- `pnpm typecheck` clean; `pnpm test` — 49 tests pass after B2R (B2 baseline was 15).
 - `worker`: `tsc --noEmit` clean; `node --test test/bots-routing.test.ts` — 12 routing/site tests pass.
 - `pnpm test:browser` — 50 checks, 13 screenshots, zero console errors/warnings against the deployed channels.

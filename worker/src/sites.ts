@@ -20,6 +20,7 @@
 import { getSettings } from './queue.ts';
 import { now, type Env } from './shared.ts';
 import { mirrorDeploy, type DeployFile as MirrorFile } from './cloudflare-sites.ts';
+import { cleanSlug, RESERVED_SLUGS } from '../../shared/slugs.ts';
 
 export type SiteState = 'allocating' | 'ready' | 'failed';
 export type SiteHost = 'ours' | 'cloudflare';
@@ -301,20 +302,15 @@ async function save(env: Env, siteId: string, patch: Partial<SiteRow>): Promise<
 
 /* ——————————————————————— slugs ——————————————————————— */
 
-/** Names a client site may never take, on either channel. */
-const RESERVED_SLUGS = new Set(['www', 'api', 'admin', 'portal', 'mail', 'preview', 'sites']);
+/** Names a client site may never take, on either channel (shared with bots). */
+export { RESERVED_SLUGS };
 
 export function cleanSiteSlug(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const slug = value.trim().toLowerCase();
-  // `--` is the preview marker, so a site slug may never contain it.
-  return /^[a-z0-9]([a-z0-9-]{1,61}[a-z0-9])?$/.test(slug) && !slug.includes('--') && !RESERVED_SLUGS.has(slug)
-    ? slug
-    : null;
+  return cleanSlug(value);
 }
 
 /** A site slug no site holds: the project's own slug, then -2, -3, … */
-async function uniqueSiteSlug(env: Env, base: string): Promise<string | null> {
+export async function uniqueSiteSlug(env: Env, base: string): Promise<string | null> {
   const first = cleanSiteSlug(base);
   if (!first) return null;
   for (let n = 1; n <= 20; n += 1) {
@@ -333,8 +329,17 @@ export function newFeedbackToken(): string {
 /** Whether the address a client typed is still free. */
 export async function siteSlugFree(env: Env, slug: string): Promise<boolean> {
   if (!cleanSiteSlug(slug)) return false;
-  const taken = await env.DB.prepare('SELECT 1 FROM sites WHERE slug = ?').bind(slug).first();
-  return !taken;
+  const takenSite = await env.DB.prepare('SELECT 1 FROM sites WHERE slug = ?').bind(slug).first();
+  if (takenSite) return false;
+  // Bots share this host namespace (0071 triggers enforce it). Check them
+  // here too so address suggestions never offer a slug that cannot be created.
+  try {
+    const takenBot = await env.DB.prepare('SELECT 1 FROM bots WHERE slug = ?').bind(slug).first();
+    return !takenBot;
+  } catch {
+    // A deployment without the bots table behaves like the old single table.
+    return true;
+  }
 }
 
 /* ——————————————————————— allocation ——————————————————————— */

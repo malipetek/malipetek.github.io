@@ -17,8 +17,9 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { d1, r2GetText, r2Put } from "./cf.mjs";
-import { buildBot, loadManifest, ROOT } from "./build.mjs";
+import { d1, r2Exists, r2GetText, r2Put } from "./cf.mjs";
+import { assertManifest, buildBot, loadManifest, ROOT } from "./build.mjs";
+import { blobKey, deployIdFor, verifyDeployManifest } from "./deploy-integrity.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -35,7 +36,8 @@ function channelArg(defaultChannel = "preview") {
 
 async function seed(slug) {
   const manifest = loadManifest(slug);
-  // the same validation build uses (build.mjs asserts in its builder)
+  // the same validation build uses (slug rules, fields, no secret in a manifest)
+  assertManifest(manifest, slug);
   const now = Date.now();
   const manifestText = JSON.stringify(manifest);
   const existing = await d1("SELECT slug FROM sites WHERE slug = ?", [slug]);
@@ -55,6 +57,8 @@ async function deploy(slug, channel) {
   const manifestText = readFileSync(join(dir, "manifest.json"), "utf8");
   const manifest = JSON.parse(manifestText);
   const deployId = readFileSync(join(dir, "deploy-id.txt"), "utf8").trim();
+  verifyDeployManifest(slug, manifestText, deployId);
+  if (deployId !== deployIdFor(manifestText)) throw new Error("build is stale: deploy-id.txt does not match manifest.json");
 
   // immutable blobs + deploy manifest in R2, under the bots/ prefix only
   for (const [path, entry] of Object.entries(manifest.files)) {
@@ -63,6 +67,7 @@ async function deploy(slug, channel) {
     if (digest !== entry.sha) throw new Error(`build is inconsistent: ${path} (sha mismatch)`);
     await r2Put(`bots/${slug}/blobs/${entry.sha}`, body, entry.type);
   }
+  await verifyBlobsPresent(slug, manifest);
   await r2Put(`bots/${slug}/deploys/${deployId}/manifest.json`, manifestText, "application/json");
   const bytes = Object.values(manifest.files).reduce((sum, e) => sum + e.size, 0);
   await d1(
@@ -79,10 +84,19 @@ async function setPointer(slug, channel, deployId) {
   if (result.meta.changes === 0) throw new Error(`no bots row for ${slug} — run seed first`);
 }
 
+async function verifyBlobsPresent(slug, manifest) {
+  const missing = [];
+  for (const sha of new Set(Object.values(manifest.files).map((entry) => entry.sha))) {
+    if (!(await r2Exists(blobKey(slug, sha)))) missing.push(sha);
+  }
+  if (missing.length) throw new Error(`deploy ${slug} is incomplete: ${missing.length} blob(s) missing (${missing[0].slice(0, 12)}…)`);
+}
+
 async function promote(slug, deployId, channel) {
   const text = await r2GetText(`bots/${slug}/deploys/${deployId}/manifest.json`);
   if (!text) throw new Error(`deploy ${deployId} is not in R2 for ${slug}`);
-  JSON.parse(text);
+  const manifest = verifyDeployManifest(slug, text, deployId);
+  await verifyBlobsPresent(slug, manifest);
   await setPointer(slug, channel, deployId);
   console.log(`moved ${slug} ${channel} → ${deployId}`);
 }

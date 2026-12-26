@@ -1,3 +1,5 @@
+import { cleanSlug } from "../../shared/slugs.ts";
+
 /**
  * The per-bot manifest (plan manifest v0 + the B0 fields the template needs).
  * The D1 `bots.manifest` column holds this JSON verbatim. Secrets never live
@@ -70,7 +72,7 @@ export function validateManifest(value: unknown): value is BotManifest {
   const m = value as Partial<BotManifest>;
   return (
     typeof m.slug === "string" &&
-    /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(m.slug) &&
+    cleanSlug(m.slug) === m.slug &&
     typeof m.name === "string" &&
     m.name.length > 0 &&
     typeof m.role === "string" &&

@@ -18,6 +18,7 @@ import type { UIMessage } from "ai";
 import type { Env } from "./env";
 import type { BotManifest } from "./manifest";
 import { deliverPush, replyPushPayload, shouldSendReplyPush } from "./push";
+import { chatFrameLimit, LIMITS, LIMIT_MESSAGES, dailyTurnsLimit, demoDisabled } from "./limits";
 
 /** A Think WebSocket connection's state (hibernation-safe attachment). */
 type PresenceState = { ptech?: { visible?: boolean } } & Record<string, unknown>;
@@ -140,19 +141,67 @@ export class BotAgent extends Think<Env> {
     this.setConnectionVisible(connection, true);
   }
 
+  private sendLimitNotice(connection: unknown, message: string): void {
+    try {
+      (connection as { send?: (data: string) => unknown }).send?.(
+        JSON.stringify({ type: "ptech:rate-limited", message }),
+      );
+    } catch {
+      /* the socket may already be gone */
+    }
+  }
+
   async onMessage(
     connection: Parameters<Think<Env>["onMessage"]>[0],
     message: Parameters<Think<Env>["onMessage"]>[1],
   ): Promise<void> {
     if (typeof message === "string") {
+      let parsed: { type?: unknown; state?: unknown } & Record<string, unknown> = {};
       try {
-        const parsed = JSON.parse(message) as { type?: unknown; state?: unknown };
-        if (parsed?.type === "ptech:presence") {
-          this.setConnectionVisible(connection, parsed.state === "visible");
+        parsed = JSON.parse(message) as typeof parsed;
+      } catch {
+        /* not our frame; let Think handle/deal with it */
+      }
+      if (parsed?.type === "ptech:presence") {
+        this.setConnectionVisible(connection, parsed.state === "visible");
+        return;
+      }
+      // B2R: a turn is only allowed through if it fits the message/context
+      // caps, the per-visitor burst gate and the global daily demo budget.
+      // The HTTP /quota preflight runs first for the UI; this is the gate an
+      // attacker talking straight to the WebSocket cannot skip.
+      if (parsed?.type === "cf_agent_use_chat_request") {
+        if (demoDisabled(this.env)) {
+          this.sendLimitNotice(connection, LIMIT_MESSAGES.demoDisabled);
           return;
         }
-      } catch {
-        /* not our frame */
+        const limitMessage = chatFrameLimit(parsed);
+        if (limitMessage) {
+          this.sendLimitNotice(connection, limitMessage);
+          return;
+        }
+        const dirName = this.directoryName();
+        if (dirName) {
+          const burst = await this.env.BotDirectory.getByName(dirName).takeRate(
+            "turn-ws-burst",
+            LIMITS.turnBurst.limit,
+            LIMITS.turnBurst.windowMs,
+          );
+          if (!burst.allowed) {
+            this.sendLimitNotice(connection, LIMIT_MESSAGES.turnRate);
+            return;
+          }
+        }
+        const day = new Date().toISOString().slice(0, 10);
+        const budget = await this.env.BotDirectory.getByName("v1:global:usage").takeRate(
+          `turn:${day}`,
+          dailyTurnsLimit(this.env),
+          24 * 60 * 60 * 1000,
+        );
+        if (!budget.allowed) {
+          this.sendLimitNotice(connection, LIMIT_MESSAGES.dailyBudget);
+          return;
+        }
       }
     }
     await super.onMessage(connection, message);

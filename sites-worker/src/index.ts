@@ -19,14 +19,14 @@
  * forwarded, whole request, over the BOTS service binding before the GET/HEAD
  * gate; no second route exists.
  */
+import { cleanSlug } from '../../shared/slugs.ts';
+
 interface Env {
   SITES: R2Bucket;
   DB: D1Database;
   /** ptechsolutions-bots — reached here by service binding only (no route). */
   BOTS?: Fetcher;
 }
-
-const SLUG = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
 /**
  * The domains client sites are served from. The first is canonical and the one
@@ -194,7 +194,7 @@ export default {
       const sub = host.slice(0, -(DOMAIN.length + 1));
       const previewBot = sub.endsWith('--preview');
       const botSlug = previewBot ? sub.slice(0, -'--preview'.length) : sub;
-      if (SLUG.test(botSlug) && env.BOTS) {
+      if (cleanSlug(botSlug) && env.BOTS) {
         let isBot = false;
         try {
           isBot = !!(await env.DB.prepare('SELECT slug FROM bots WHERE slug = ?').bind(botSlug).first());
@@ -225,7 +225,7 @@ export default {
     const sub = host.slice(0, -(DOMAIN.length + 1));
     const preview = sub.endsWith('--preview');
     const slug = preview ? sub.slice(0, -'--preview'.length) : sub;
-    if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(slug)) return text('not found', 404, preview);
+    if (!cleanSlug(slug)) return text('not found', 404, preview);
 
     const site = await env.DB.prepare('SELECT preview_deploy, production_deploy, spa, state FROM sites WHERE slug = ?')
       .bind(slug)

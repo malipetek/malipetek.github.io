@@ -15,6 +15,7 @@ import { Icon, Sigil } from "./icons";
 import { Markdown } from "./markdown";
 import { announce } from "./a11y";
 import { NotificationPanel, bellMeta, type NotifBusy, type NotifError, type NotifUiState } from "./notifications";
+import { LIMITS } from "../limits";
 
 export interface BotConfig {
   slug: string;
@@ -138,12 +139,23 @@ function useInstall() {
 
 /* ——————————————————————— theme + online ——————————————————————— */
 
+function storedTheme(key: string): ThemePref {
+  const stored = typeof localStorage !== "undefined" ? localStorage.getItem(key) : null;
+  return stored === "light" || stored === "dark" ? stored : "system";
+}
+
 function useTheme(slug: string) {
   const key = `ptech:theme:${slug}`;
-  const [pref, setPref] = useState<ThemePref>(() => {
-    const stored = typeof localStorage !== "undefined" ? localStorage.getItem(key) : null;
-    return stored === "light" || stored === "dark" ? stored : "system";
-  });
+  const [pref, setPref] = useState<ThemePref>(() => storedTheme(key));
+  const initialisedKey = useRef(key);
+  // App first renders before /api/config arrives, so the first key is a
+  // placeholder ("bot"). Re-read the stored preference once the real slug is
+  // known — otherwise Dark is stored under ptech:theme:poppy but never read.
+  useEffect(() => {
+    if (initialisedKey.current === key) return;
+    initialisedKey.current = key;
+    setPref(storedTheme(key));
+  }, [key]);
   useEffect(() => {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const apply = () => {
@@ -475,6 +487,7 @@ function Composer(props: {
             className="composer-input"
             id="composerInput"
             name="message"
+            maxLength={LIMITS.maxMessageChars}
             rows={1}
             value={value}
             disabled={disabled}
@@ -747,6 +760,7 @@ function ChatPane({ config, conversation, pendingText, onPendingSent, onStatus, 
   usePresence(agent as unknown as PresenceSocket, conversation.id);
   const online = useOnline();
   const [stopped, setStopped] = useState(false);
+  const [limitNotice, setLimitNotice] = useState<string | null>(null);
   const [draft, setDraft] = useState(() => sessionStorage.getItem(`ptech:draft:${config.slug}:${conversation.id}`) ?? "");
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
@@ -766,6 +780,46 @@ function ChatPane({ config, conversation, pendingText, onPendingSent, onStatus, 
 
   useEffect(() => onStatus(status), [status.kind, status.label]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // B2R rate limit preflight: the Worker consumes a ticket (per-visitor
+  // minute/day windows) and answers 429 with calm, actionable copy. The
+  // WebSocket gate repeats the caps so a direct socket client cannot skip it.
+  const checkQuota = useCallback(async (): Promise<string | null> => {
+    try {
+      const response = await fetch(`/api/chat/${conversation.id}/quota`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+      });
+      if (response.ok) return null;
+      const body = (await response.json().catch(() => ({}))) as { message?: unknown };
+      return typeof body.message === "string" ? body.message : "Couldn't send that message right now. Try again.";
+    } catch {
+      return "Couldn't check the message limit. Try again.";
+    }
+  }, [conversation.id]);
+
+  // The Worker's WebSocket-level gate (direct-socket caps / daily budget)
+  // answers with a small custom frame; show its copy in the composer banner.
+  useEffect(() => {
+    const socket = agent as unknown as {
+      addEventListener?: (type: string, fn: (event: { data?: unknown }) => void) => void;
+      removeEventListener?: (type: string, fn: (event: { data?: unknown }) => void) => void;
+    };
+    const onMessage = (event: { data?: unknown }) => {
+      try {
+        const data = JSON.parse(String(event.data ?? "")) as { type?: unknown; message?: unknown };
+        if (data?.type === "ptech:rate-limited" && typeof data.message === "string") {
+          setLimitNotice(data.message);
+          announce(data.message);
+        }
+      } catch {
+        /* another chat frame */
+      }
+    };
+    socket.addEventListener?.("message", onMessage);
+    return () => socket.removeEventListener?.("message", onMessage);
+  }, [agent]);
+
   useEffect(() => {
     for (const message of messages) {
       if (!timesRef.current.has(message.id)) timesRef.current.set(message.id, Date.now());
@@ -779,9 +833,16 @@ function ChatPane({ config, conversation, pendingText, onPendingSent, onStatus, 
   }, [messages]);
 
   const send = useCallback(
-    (text: string) => {
+    async (text: string) => {
       const trimmed = text.trim();
       if (!trimmed || busy) return;
+      const notice = await checkQuota();
+      if (notice) {
+        setLimitNotice(notice);
+        announce(notice);
+        return;
+      }
+      setLimitNotice(null);
       setStopped(false);
       setDraft("");
       sessionStorage.removeItem(`ptech:draft:${config.slug}:${conversation.id}`);
@@ -790,16 +851,28 @@ function ChatPane({ config, conversation, pendingText, onPendingSent, onStatus, 
       void chat.sendMessage({ text: trimmed });
       onActivity();
     },
-    [busy, chat, config.name, config.slug, conversation.id, onActivity],
+    [busy, chat, checkQuota, config.name, config.slug, conversation.id, onActivity],
   );
 
   useEffect(() => {
     if (pendingText && !pendingSentRef.current) {
       pendingSentRef.current = true;
-      setStopped(false);
-      announce(`Message sent. ${config.name} is working.`);
-      void chat.sendMessage({ text: pendingText });
-      onPendingSent();
+      void (async () => {
+        const notice = await checkQuota();
+        if (notice) {
+          // Keep the text: the user can send it again when the window frees up.
+          setDraft(pendingText);
+          setLimitNotice(notice);
+          announce(notice);
+          onPendingSent();
+          return;
+        }
+        setLimitNotice(null);
+        setStopped(false);
+        announce(`Message sent. ${config.name} is working.`);
+        void chat.sendMessage({ text: pendingText });
+        onPendingSent();
+      })();
     }
   }, [pendingText]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -824,12 +897,19 @@ function ChatPane({ config, conversation, pendingText, onPendingSent, onStatus, 
     }
   }, [messages, chat.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const onRegenerate = useCallback(() => {
+  const onRegenerate = useCallback(async () => {
+    const notice = await checkQuota();
+    if (notice) {
+      setLimitNotice(notice);
+      announce(notice);
+      return;
+    }
+    setLimitNotice(null);
     setStopped(false);
     announce(`${config.name} is working.`);
     void chat.regenerate();
     onActivity();
-  }, [chat, config.name, onActivity]);
+  }, [chat, checkQuota, config.name, onActivity]);
 
   const onStop = useCallback(async () => {
     await chat.stop();
@@ -855,6 +935,13 @@ function ChatPane({ config, conversation, pendingText, onPendingSent, onStatus, 
 
   return (
     <main className="main" id="main">
+      {limitNotice && (
+        <div className="banner" role="alert">
+          <Icon name="alert" />
+          <span className="banner-text">{limitNotice}</span>
+          <button type="button" className="banner-act" onClick={() => setLimitNotice(null)}>Dismiss</button>
+        </div>
+      )}
       {!online && (
         <div className="banner" role="status">
           <Icon name="wifiOff" />
@@ -1254,7 +1341,11 @@ export function App() {
     setNotifError(null);
     setNotifBusy("test");
     try {
-      const response = await fetch("/api/push/test", { method: "POST", credentials: "same-origin" });
+      const response = await fetch("/api/push/test", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+      });
       if (!response.ok) throw new Error("test push failed");
       showToast("Test notification sent. Check your device's notifications.");
     } catch {
@@ -1369,7 +1460,11 @@ export function App() {
       next.sort((a, b) => b.updatedAt - a.updatedAt);
       return next;
     });
-    void fetch(`/api/conversations/${id}/touch`, { method: "POST", credentials: "same-origin" });
+    void fetch(`/api/conversations/${id}/touch`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+    });
   }, []);
 
   const renameConversation = useCallback(async (id: string, title: string) => {

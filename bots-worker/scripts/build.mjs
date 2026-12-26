@@ -13,9 +13,10 @@
 import { build as esbuild } from "esbuild";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { cleanSlug } from "../../shared/slugs.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const ROOT = resolve(here, "..");
@@ -28,12 +29,12 @@ export function loadManifest(slug) {
   return JSON.parse(readFileSync(join(ROOT, "manifest", `${slug}.json`), "utf8"));
 }
 
-function assertManifest(manifest, slug) {
+export function assertManifest(manifest, slug) {
   const fail = (msg) => {
     throw new Error(`manifest/${slug}.json: ${msg}`);
   };
   if (manifest.slug !== slug) fail(`slug is "${manifest.slug}"`);
-  if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(manifest.slug)) fail("slug is not a hostname label");
+  if (cleanSlug(manifest.slug) !== manifest.slug) fail("slug must be 3–63 chars, lowercase alphanumeric/hyphen, no -- and not reserved");
   if (!manifest.name || manifest.name.length > 30) fail("name must be 1..30 chars");
   if (manifest.name.length > 12) fail("short_name (name) must be <= 12 chars for a home-screen label");
   if (!manifest.role) fail("role is required");
@@ -157,6 +158,9 @@ export async function buildBot(slug) {
   mkdirSync(site, { recursive: true });
 
   // ——— bundle the client (React + useAgentChat), no sourcemap in prod ———
+  // B2R: JS/CSS are content-hashed so a pointer move can never pair new HTML
+  // with an old, still-cached bundle. The old hashed files stay in the old
+  // deploy manifest, so a rollback keeps working.
   await esbuild({
     entryPoints: [join(ROOT, "src/client/main.tsx")],
     bundle: true,
@@ -169,15 +173,24 @@ export async function buildBot(slug) {
     outfile: join(site, "app.js"),
     logLevel: "silent",
   });
+  const jsHash = sha256(readFileSync(join(site, "app.js"))).slice(0, 8);
+  const jsFile = `app.${jsHash}.js`;
+  renameSync(join(site, "app.js"), join(site, jsFile));
 
   cpSync(join(ROOT, "template/app.css"), join(site, "app.css"));
+  const cssHash = sha256(readFileSync(join(site, "app.css"))).slice(0, 8);
+  const cssFile = `app.${cssHash}.css`;
+  renameSync(join(site, "app.css"), join(site, cssFile));
   cpSync(join(ROOT, "template/fonts"), join(site, "fonts"), { recursive: true });
 
   const { chromium } = await import("playwright-core");
   await makeIcons(manifest.icon.seed, join(site, "icons"), chromium);
-  // index.html links /accent.css at the root (design §1.4); the generator writes it beside the icons.
+  // index.html links the accent at the root (design §1.4); the generator writes it beside the icons.
   writeFileSync(join(site, "accent.css"), Sigil.accentCss(manifest.icon.seed) + "\n");
   rmSync(join(site, "icons", "accent.css"), { force: true });
+  const accentHash = sha256(readFileSync(join(site, "accent.css"))).slice(0, 8);
+  const accentFile = `accent.${accentHash}.css`;
+  renameSync(join(site, "accent.css"), join(site, accentFile));
   // browsers still ask for /favicon.ico by themselves (design §1.6)
   cpSync(join(site, "icons", "favicon.ico"), join(site, "favicon.ico"));
 
@@ -210,7 +223,10 @@ export async function buildBot(slug) {
   const html = readFileSync(join(ROOT, "template/index.html"), "utf8")
     .replaceAll("%%NAME%%", htmlEscape(manifest.name))
     .replaceAll("%%ROLE%%", htmlEscape(manifest.role))
-    .replaceAll("%%DESCRIPTION%%", htmlEscape(manifest.description));
+    .replaceAll("%%DESCRIPTION%%", htmlEscape(manifest.description))
+    .replaceAll('href="/accent.css"', `href="/${accentFile}"`)
+    .replaceAll('href="/app.css"', `href="/${cssFile}"`)
+    .replaceAll('src="/app.js"', `src="/${jsFile}"`);
   writeFileSync(join(site, "index.html"), html);
 
   // ——— build id: the manifest content hash ———
@@ -220,7 +236,12 @@ export async function buildBot(slug) {
   // The sw.js precache is the whole shell: no /api/*, no chat, no build breadcrumb.
   const shellFiles = walk(site).filter((p) => p !== "sw.js" && p !== "build.json");
   const precache = ["/", ...shellFiles.filter((p) => p !== "index.html").map((p) => `/${p}`)];
-  const cacheHash = sha256(builtAt).slice(0, 12);
+  // BUILD is a hash of the shell bytes (not builtAt): any content change makes
+  // a byte-different sw.js, so the browser installs the new worker and drops
+  // the old cache. Two builds of identical content share a cache (fine).
+  const cacheHash = sha256(
+    Buffer.from(shellFiles.map((p) => `${p}:${sha256(readFileSync(join(site, p)))}`).join("\n")),
+  ).slice(0, 12);
   writeFileSync(join(site, "sw.js"), swTemplate(cacheHash, precache));
 
   // ——— the deploy manifest (files + sha256 + sizes + type) ———
@@ -230,7 +251,7 @@ export async function buildBot(slug) {
     files[path] = { sha: sha256(body), size: statSync(join(site, path)).size, type: typeFor(path) };
   }
   const finalManifest = JSON.stringify({ slug, builtAt, model: manifest.model, files }, null, 1) + "\n";
-  const finalId = sha256(Buffer.from(finalManifest)).slice(0, 16);
+  const finalId = sha256(Buffer.from(finalManifest)).slice(0, 32);
 
   writeFileSync(join(out, "manifest.json"), finalManifest);
   writeFileSync(join(out, "deploy-id.txt"), finalId + "\n");

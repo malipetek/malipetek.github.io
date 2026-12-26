@@ -7,6 +7,7 @@
  */
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
+import { nextRateWindow, retryAfterSeconds, type RateValue } from "./limits";
 
 export interface ConversationMeta {
   id: string;
@@ -35,6 +36,37 @@ export class BotDirectory extends DurableObject<Env> {
     this.ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS push_subscriptions (endpoint TEXT PRIMARY KEY, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL)",
     );
+    this.ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS rate_limits (bucket TEXT PRIMARY KEY, window_start INTEGER NOT NULL, count INTEGER NOT NULL)",
+    );
+  }
+
+  /** Consume one unit from a fixed-window bucket (B2R abuse limits). */
+  takeRate(bucket: string, limit: number, windowMs: number, now = Date.now()): { allowed: boolean; retryAfter: number; count: number } {
+    this.ready();
+    const previous = this.ctx.storage.sql
+      .exec("SELECT window_start, count FROM rate_limits WHERE bucket = ?", bucket)
+      .toArray()[0] as { window_start: number; count: number } | undefined;
+    const value: RateValue = nextRateWindow(previous ? { windowStart: previous.window_start, count: previous.count } : null, now, windowMs);
+    this.ctx.storage.sql.exec(
+      "INSERT INTO rate_limits (bucket, window_start, count) VALUES (?, ?, ?) ON CONFLICT(bucket) DO UPDATE SET window_start = excluded.window_start, count = excluded.count",
+      bucket,
+      value.windowStart,
+      value.count,
+    );
+    const allowed = value.count <= limit;
+    return { allowed, retryAfter: allowed ? 0 : retryAfterSeconds(value, now, windowMs), count: value.count };
+  }
+
+  /** Read a bucket without consuming it (used for the global daily budget pre-check). */
+  peekRate(bucket: string, limit: number, now = Date.now(), windowMs = 24 * 60 * 60_000): { allowed: boolean; retryAfter: number; count: number } {
+    this.ready();
+    const row = this.ctx.storage.sql
+      .exec("SELECT window_start, count FROM rate_limits WHERE bucket = ?", bucket)
+      .toArray()[0] as { window_start: number; count: number } | undefined;
+    if (!row || now - row.window_start >= windowMs) return { allowed: true, retryAfter: 0, count: 0 };
+    const allowed = row.count < limit;
+    return { allowed, retryAfter: allowed ? 0 : retryAfterSeconds({ windowStart: row.window_start, count: row.count }, now, windowMs), count: row.count };
   }
 
   list(): ConversationMeta[] {

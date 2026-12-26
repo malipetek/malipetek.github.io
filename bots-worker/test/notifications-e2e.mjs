@@ -428,7 +428,7 @@ try {
   console.log("• authz: no cookie → 401; a second visitor sees an empty push directory");
   const anonStatus = await fetch(`${BASE}/api/push/status`).then((r) => r.status);
   check("anonymous /api/push/status is 401", anonStatus === 401);
-  const anonTest = await fetch(`${BASE}/api/push/test`, { method: "POST" }).then((r) => r.status);
+  const anonTest = await fetch(`${BASE}/api/push/test`, { method: "POST", headers: { "content-type": "application/json" } }).then((r) => r.status);
   check("anonymous /api/push/test is 401", anonTest === 401);
   const stateBrowser = await chromium.launch({ executablePath: CHROME, headless: true, args: ["--no-proxy-server"] });
   const visitorB = await stateBrowser.newContext({ viewport: { width: 1280, height: 900 } });

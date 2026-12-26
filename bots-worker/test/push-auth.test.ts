@@ -6,7 +6,7 @@ import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
-import { signVisitor } from "../src/visitor.ts";
+import { signVisitor, VISITOR_COOKIE } from "../src/visitor.ts";
 
 // index.ts imports the DO modules (which import `cloudflare:workers`), so for
 // Node we bundle it once and give the platform modules inert stubs. This is
@@ -83,6 +83,12 @@ function fakeEnv() {
         const had = subs.delete(endpoint);
         return { removed: had ? 1 : 0 };
       },
+      async takeRate() {
+        return { allowed: true, retryAfter: 0, count: 1 };
+      },
+      async peekRate() {
+        return { allowed: true, retryAfter: 0, count: 0 };
+      },
     };
   }
 
@@ -121,7 +127,11 @@ function newVisitor() {
 
 async function req(visitorId: string | null, path: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers);
-  if (visitorId) headers.set("cookie", `pt_bot_vid=${await signVisitor(SECRET, visitorId)}`);
+  if (visitorId) headers.set("cookie", `${VISITOR_COOKIE}=${await signVisitor(SECRET, visitorId)}`);
+  headers.set("origin", "https://poppy.ptechsolutions.dev");
+  if ((init.method ?? "GET").toUpperCase() !== "GET" && !headers.has("content-type")) {
+    headers.set("content-type", "application/json");
+  }
   return new Request(`https://poppy.ptechsolutions.dev${path}`, { ...init, headers });
 }
 
