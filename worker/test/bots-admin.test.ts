@@ -753,3 +753,41 @@ test('B5R LOW: 0074 ensures the write-guard table exists and rejects a malformed
   assert.throws(() => f.sql.prepare("INSERT INTO bot_deploys (id, slug, files, bytes, created_at, manifest, manifest_sha) VALUES ('bad','waffle',1,1,1,'{}','not-a-digest')").run(), /64 lowercase hex/);
   f.sql.close();
 });
+
+test('B5R BLOCKER follow-up: a rebuild with the same content reuses the immutable deploy', async () => {
+  const f = await setupFixture();
+  const manifestText = JSON.stringify(waffleManifest());
+  f.sql.prepare("INSERT INTO bots (slug,name,manifest,state,project_id,manifest_rev,manifest_updated_at,created_at,updated_at) VALUES ('waffle','Waffle',?,'ready','p1',1,1,1,1)").run(manifestText);
+  const insertBuild = (id: string, requestedAt: number) => f.sql.prepare(
+    "INSERT INTO bot_builds (id, slug, status, manifest, manifest_sha, requested_by, requested_at) VALUES (?, 'waffle', 'queued', ?, ?, 'ali', ?)",
+  ).run(id, manifestText, digest(manifestText), requestedAt);
+  insertBuild('b1', 1);
+  const io = sqliteRunner(f.sql);
+  const opts = {
+    query: io.query, batch: io.batch,
+    buildBot: async () => ({ deployId: 'd1', manifestSha: digest(manifestText) }),
+    uploadDeploy: async () => ({ files: 21, bytes: 1234 }), now: () => 777,
+  };
+  assert.equal(await processBuild(f.sql.prepare("SELECT * FROM bot_builds WHERE id='b1'").get() as any, opts), true);
+  insertBuild('b2', 2);
+  assert.equal(await processBuild(f.sql.prepare("SELECT * FROM bot_builds WHERE id='b2'").get() as any, opts), true, 'same deploy id must not fail the rebuild');
+  assert.equal(f.sql.prepare('SELECT count(*) AS n FROM bot_deploys').get().n, 1);
+  const b2 = f.sql.prepare("SELECT status, deploy_id FROM bot_builds WHERE id='b2'").get() as any;
+  assert.equal(b2.status, 'ready');
+  assert.equal(b2.deploy_id, 'd1');
+  assert.equal(f.sql.prepare("SELECT preview_deploy FROM bots WHERE slug='waffle'").get().preview_deploy, 'd1');
+  assert.equal(f.sql.prepare("SELECT count(*) AS n FROM bot_events WHERE action='build_ready'").get().n, 2);
+});
+
+test('B5R MEDIUM: a manifest save that loses to an active build returns build_active and preserves the manifest', async () => {
+  const f = await setupFixture();
+  await f.admin('POST', '/admin/projects/p1/bots', { slug: 'waffle', manifest: waffleManifest() });
+  const before = f.sql.prepare("SELECT manifest, manifest_rev FROM bots WHERE slug='waffle'").get() as any;
+  const hook = afterFirst(f.env, activeBuildQuery, () => insertBuild(f.sql, 'waffle', before.manifest));
+  const res = await f.admin('PUT', '/admin/projects/p1/bots/waffle/manifest', { baseRev: 1, manifest: waffleManifest() });
+  hook.restore();
+  assert.equal(res.response.status, 409);
+  assert.equal(res.json.error, 'build_active');
+  assert.deepEqual(f.sql.prepare("SELECT manifest, manifest_rev FROM bots WHERE slug='waffle'").get() as any, before);
+  assert.equal(eventCount(f.sql, 'save_manifest'), 0);
+});
