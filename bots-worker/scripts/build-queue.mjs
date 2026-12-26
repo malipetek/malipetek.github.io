@@ -51,7 +51,7 @@ export function buildReadyStatements(build, result, upload, now = Date.now()) {
   return [
     {
       sql: `INSERT INTO bot_deploys (id, slug, files, bytes, created_at, manifest, manifest_sha)
-            VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
       params: [result.deployId, build.slug, upload.files, upload.bytes, now, build.manifest, result.manifestSha],
     },
     {

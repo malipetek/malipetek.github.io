@@ -627,7 +627,7 @@ function clearWriteGuards(db: any) {
   return db.prepare('DELETE FROM _b5_write_guards');
 }
 function isWriteGuardAbort(error: unknown): boolean {
-  return /b5_write_guard_changed|_b5_write_guards/i.test(String((error as { message?: string })?.message ?? error));
+  return /b5_write_guard_changed/i.test(String((error as { message?: string })?.message ?? error));
 }
 
 /** After a guarded D1 batch rolled back, re-read the row and return the real 409. */
@@ -761,7 +761,10 @@ export function registerBotAdminRoutes(app: Hono<any>) {
         WHERE slug = ? AND project_id = ? AND manifest_rev = ? AND state IN ('ready', 'paused')
           AND NOT EXISTS (SELECT 1 FROM bot_builds WHERE slug = ? AND status IN ('queued', 'building'))`,
     ).bind(text, (normalized.manifest as BotManifest).name, now, now, row.slug, project.id, body.baseRev, row.slug).run();
-    if (!update.meta.changes) fail(409, 'revision_conflict', 'This bot changed while you were editing. Reload and try again.');
+    if (!update.meta.changes) {
+      if (await activeBuildOf(c.env, row.slug)) fail(409, 'build_active', LOCK_BUILD);
+      fail(409, 'revision_conflict', 'This bot changed while you were editing. Reload and try again.');
+    }
     await recordEvent(c.env, row, 'save_manifest', actorOf(c), { manifestRev: row.manifest_rev + 1 });
     return detailResponse(c, c.env, project, row.slug);
   }));
