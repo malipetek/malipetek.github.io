@@ -309,6 +309,16 @@ test('B5 portal read model omits model/credential/admin data and only includes l
   assert.equal(liveBots[0].label, 'Live');
   assert.equal(liveBots[0].host, 'waffle.ptechsolutions.dev');
 
+  // The active portal reads its project cards from /portal/me, not /app.
+  const meResponse = await f.request(BOY, 'GET', '/portal/me');
+  assert.equal(meResponse.status, 200);
+  const me = await meResponse.json() as { projects: { id: string; bots: any[] }[] };
+  const meBots = me.projects.find((p) => p.id === 'p1')?.bots ?? [];
+  assert.equal(meBots.length, 1, 'active portal project payload carries the live bot');
+  assert.equal(meBots[0].slug, 'waffle');
+  assert.equal(JSON.stringify(meBots[0]).includes('model'), false);
+  assert.equal(JSON.stringify(meBots[0]).includes('gateway'), false);
+
   f.sql.prepare("UPDATE bots SET state='paused' WHERE slug='waffle'").run();
   assert.deepEqual(await portalBotsFor(f.env, 'p1'), []);
   assert.deepEqual(await portalBotsFor(f.env, 'p2'), []);
