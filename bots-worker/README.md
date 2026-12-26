@@ -345,3 +345,35 @@ still pass; F1 E2E 14/14; docs `docs/bots/f1.md` (site repo).
 - `pnpm typecheck` clean; `pnpm test` — 80 tests pass after B4R (B2 baseline was 15).
 - `worker`: `tsc --noEmit` clean; `node --test test/bots-routing.test.ts` — 12 routing/site tests pass.
 - `pnpm test:browser` — 54 checks, 13 screenshots, zero console errors/warnings against the deployed channels (B4 build); B3 notifications 74 checks / 20 shots + closed-tab 6 checks also pass.
+
+## B5 — Bots workbench snapshots and the build queue (shipped 2026-12-26)
+
+- `bots.manifest` is now the saved working manifest only. Public config, chat prompt,
+  model, push name and the portal read model use `preview_manifest` / `production_manifest`
+  for the channel. The current saved `model` is overlaid on both channels at runtime
+  (`effectiveChannelManifest`, B4 addendum §15.4); saving a model connection needs no rebuild.
+- Deploy manifests now carry the exact frozen manifest snapshot (`manifest`) and its
+  `manifestSha`; deploy ids are still sha256(deploy-manifest bytes). `build.mjs` accepts an
+  optional manifest object so the queue can build from a frozen `bot_builds` row.
+- Admin Build preview only enqueues a `bot_builds` row. A machine with Chrome/esbuild runs
+  the queue consumer (`CF_API_TOKEN` has D1 Edit + R2 write):
+
+  ```sh
+  node scripts/build-queue.mjs --once        # one attempt, optional --slug poppy
+  node scripts/build-queue.mjs --watch 5     # operator loop
+  ```
+
+  It claims the oldest queued row, sets `building`, builds from the frozen manifest, uploads
+  immutable blobs and deploy manifest to R2, inserts `bot_deploys`, marks the attempt ready,
+  and moves only `preview_deploy`/`preview_manifest` when the bot is still `ready`. A failed
+  build becomes `bot_builds.status='failed'` with a short redacted error, never a deploy.
+  Claimed builds older than 15 minutes are failed with "The builder stopped before finishing.
+  Retry the build." There is no always-on cloud consumer in B5 — this runner is the documented
+  equivalent, matching the existing Chrome-based build path.
+- The legacy CLI still works: `seed` now needs `--project <slug-or-id>` (or
+  `BOT_PROJECT_ID`) for a new database; `build` + `deploy --channel preview` and `promote` /
+  `rollback` write the manifest snapshot and hash alongside the pointer. Existing B4 gateway
+  CLI commands are unchanged.
+- Tests: `test/b5-snapshots.test.ts` covers effective snapshot + saved model and that the
+  unbuilt-changes digest excludes model; `test/routes.test.ts` covers that a saved edit does
+  not change what preview or production serves until the applied snapshot changes.

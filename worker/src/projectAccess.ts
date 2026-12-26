@@ -88,6 +88,15 @@ export async function authorizeWorkbenchRoute(env: Env, user: Identity, method: 
     const site = await env.DB.prepare('SELECT project_id FROM sites WHERE id = ?').bind(match[1]).first<{project_id:string}>();
     return !!site && canWorkProject(env,user,site.project_id);
   }
+  match = path.match(/^\/admin\/projects\/([^/]+)\/bots(?:\/(.*))?$/);
+  if (match) {
+    const [, projectId, action = ''] = match;
+    const allowed =
+      (method === 'GET' && (action === '' || action === 'availability' || /^[^/]+$/.test(action))) ||
+      (method === 'POST' && (action === '' || /^[^/]+\/(?:builds|publish|rollback|pause|resume|archive|restore)$/.test(action) || /^[^/]+\/preview\/discard$/.test(action) || /^[^/]+\/model-connection\/(?:rotate|clear|demo)$/.test(action))) ||
+      (method === 'PUT' && (/^[^/]+\/manifest$/.test(action) || /^[^/]+\/model-connection$/.test(action)));
+    return allowed && canWorkProject(env, user, projectId);
+  }
   match = path.match(/^\/admin\/products(?:\/([^/]+))?$/);
   if (match) {
     // Products are super-admin, except the owner of a default product's single

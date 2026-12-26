@@ -34,6 +34,7 @@
 import { Hono, type Context } from 'hono';
 import { buildProjectOnboarding, capabilitiesFor, type OnboardingSnapshot } from './onboarding.ts';
 import { accessFor } from './projectAccess.ts';
+import { portalBotsFor } from './botsAdmin.ts';
 import { isReporterOnly } from './frontline.ts';
 import { getSettings, type Settings } from './queue.ts';
 import { AGENT_TOKEN_PREFIX, agentUser, sessionUser, siteUrl } from './portal.ts';
@@ -721,6 +722,8 @@ export interface ProjectView {
   createdAt: number;
   counts: ProjectCounts;
   nextStep: ProjectNextStep;
+  /** Read-only portal bots: live or ready preview only; never model/credential data. */
+  bots: Array<{ slug: string; name: string; role: string; iconUrl: string; host: string; url: string; kind: 'live' | 'preview'; label: string }>;
   /** Only on `/app/projects/:id`. */
   onboarding?: OnboardingSnapshot | null;
 }
@@ -733,6 +736,7 @@ export interface ProjectViewExtras {
   counts: ProjectCounts;
   nextStep: ProjectNextStep;
   onboarding?: OnboardingSnapshot | null;
+  bots?: Array<{ slug: string; name: string; role: string; iconUrl: string; host: string; url: string; kind: 'live' | 'preview'; label: string }>;
   monthlySpentCents?: number | null;
   /** A client view: identifiers that name the client's own account are dropped. */
   clientSafe?: boolean;
@@ -805,6 +809,7 @@ export function toProjectView(row: ProjectRow, extras: ProjectViewExtras): Proje
     createdAt: row.created_at,
     counts: extras.counts,
     nextStep: extras.nextStep,
+    bots: extras.bots ?? [],
   };
   if (extras.onboarding !== undefined) view.onboarding = extras.onboarding;
   return view;
@@ -1496,13 +1501,14 @@ async function projectViewFor(
     isAuthor: false,
   });
   const ownerId = row.owner_user_id ?? null;
-  const [siteRows, counts, secretNames, intake] = await Promise.all([
+  const [siteRows, counts, secretNames, intake, bots] = await Promise.all([
     env.DB.prepare('SELECT * FROM sites WHERE project_id = ? ORDER BY is_primary DESC, created_at ASC')
       .bind(row.id)
       .all<SiteRow>(),
     projectCounts(env, row.id, ownerId),
     storedSecretNames(env, row.id),
     intakeState(env, row.id, ownerId),
+    portalBotsFor(env, row.id),
   ]);
   const sites = (siteRows.results ?? [])
     .map((site) => siteView(site, settings.sitesDomain))
@@ -1537,6 +1543,7 @@ async function projectViewFor(
     counts,
     nextStep,
     onboarding,
+    bots,
     clientSafe: !canSeeInternals(role),
   });
 }

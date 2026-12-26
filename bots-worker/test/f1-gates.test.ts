@@ -75,7 +75,7 @@ function makeAgent(store: RateStore, name: string, ipDigest: string) {
   const DB = {
     prepare(query: string) {
       if (query.includes("FROM bots")) {
-        return { bind: () => ({ first: async () => ({ manifest: JSON.stringify(MANIFEST), state: "ready" }) }) };
+        return { bind: () => ({ first: async () => ({ manifest: JSON.stringify(MANIFEST), state: "ready", preview_deploy: "dep", production_deploy: "dep", preview_manifest: JSON.stringify(MANIFEST), production_manifest: JSON.stringify(MANIFEST) }) }) };
       }
       throw new Error(`unexpected DB query in f1 gate harness: ${query}`);
     },

@@ -46,7 +46,7 @@ try {
 
 const SECRET = "b3-test-secret";
 const MANIFEST = readFileSync(new URL("../manifest/poppy.json", import.meta.url), "utf8");
-const row = { slug: "poppy", name: "Poppy", manifest: MANIFEST, state: "ready", preview_deploy: "d", production_deploy: "d" };
+const row = { slug: "poppy", name: "Poppy", manifest: MANIFEST, state: "ready", preview_deploy: "d", production_deploy: "d", preview_manifest: MANIFEST, production_manifest: MANIFEST };
 
 function fakeEnv() {
   const directories = new Map<string, Map<string, { endpoint: string; keys: { p256dh: string; auth: string } }>>();

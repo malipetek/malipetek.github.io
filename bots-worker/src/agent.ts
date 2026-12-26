@@ -18,7 +18,7 @@ import type { CloudflareLanguageModelId } from "agents/models/ai-sdk";
 import type { UIMessage } from "ai";
 import type { Env } from "./env";
 import type { BotManifest } from "./manifest";
-import { validateManifest } from "./manifest";
+import { effectiveChannelManifest, manifestFromText, validateManifest } from "./manifest";
 import { deliverPush, replyPushLedgerKey, replyPushPayload, shouldSendReplyPush, stepFinishAllowsReplyPush } from "./push";
 import { chatFrameLimit, LIMITS, LIMIT_MESSAGES, TURN_BUCKETS, dailyTurnsLimit, demoDisabled } from "./limits";
 import {
@@ -144,11 +144,28 @@ export class BotAgent extends Think<Env> {
     } catch {
       return { ok: false, message: BOT_SETUP_CHANGED_MESSAGE };
     }
-    let row: { manifest: string; state: string } | null;
+    const channel = this.name.startsWith("v2:preview:") ? "preview" : "production";
+    let row: {
+      manifest: string;
+      preview_manifest: string | null;
+      production_manifest: string | null;
+      preview_deploy: string | null;
+      production_deploy: string | null;
+      state: string;
+    } | null;
     try {
-      row = await this.env.DB.prepare("SELECT manifest, state FROM bots WHERE slug = ?")
+      row = await this.env.DB.prepare(
+        "SELECT manifest, preview_manifest, production_manifest, preview_deploy, production_deploy, state FROM bots WHERE slug = ?",
+      )
         .bind(slug)
-        .first<{ manifest: string; state: string }>();
+        .first<{
+          manifest: string;
+          preview_manifest: string | null;
+          production_manifest: string | null;
+          preview_deploy: string | null;
+          production_deploy: string | null;
+          state: string;
+        }>();
     } catch {
       this.clearStaleGateway();
       return { ok: false, message: GATEWAY_ERRORS.unavailable };
@@ -157,12 +174,17 @@ export class BotAgent extends Think<Env> {
       this.clearStaleGateway();
       return { ok: false, message: BOT_NOT_READY_MESSAGE };
     }
-    let next: BotManifest;
-    try {
-      const parsed = JSON.parse(row.manifest) as unknown;
-      if (!validateManifest(parsed) || parsed.slug !== slug) throw new Error("bad manifest");
-      next = parsed;
-    } catch {
+    const pointer = channel === "preview" ? row.preview_deploy : row.production_deploy;
+    if (!pointer) {
+      this.clearStaleGateway();
+      return { ok: false, message: BOT_NOT_READY_MESSAGE };
+    }
+    // B5: the channel's applied content snapshot + the current saved model.
+    // Never serve the saved content directly (only its model overlay).
+    const saved = manifestFromText(row.manifest);
+    const snapshot = manifestFromText(channel === "preview" ? row.preview_manifest : row.production_manifest);
+    const next = saved && snapshot ? effectiveChannelManifest(snapshot, saved) : null;
+    if (!next || next.slug !== slug) {
       this.clearStaleGateway();
       return { ok: false, message: BOT_SETUP_CHANGED_MESSAGE };
     }
