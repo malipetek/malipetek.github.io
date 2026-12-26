@@ -17,7 +17,7 @@ import { BotDirectory } from "./directory";
 import type { ConversationMeta, PushSubscriptionRecord } from "./directory";
 import type { Env } from "./env";
 import type { BotManifest, BotRow, PublicBotConfig } from "./manifest";
-import { publicConfig, validateManifest } from "./manifest";
+import { effectiveChannelManifest, manifestFromText, publicConfig, validateManifest } from "./manifest";
 import { deliverPush, testPushPayload } from "./push";
 import { doName, expireLegacyVisitorCookies, LEGACY_VISITOR_COOKIE, readCookieValues, signVisitor, visitorCookie, visitorCookieCount, visitorFromRequest } from "./visitor";
 import { cleanSlug } from "../../shared/slugs.ts";
@@ -188,12 +188,7 @@ function validSubscription(value: unknown): value is PushSubscriptionRecord {
 }
 
 function manifestOf(row: BotRow): BotManifest | null {
-  try {
-    const parsed = JSON.parse(row.manifest) as unknown;
-    return validateManifest(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
+  return manifestFromText(row.manifest);
 }
 
 async function requestIpDigest(request: Request): Promise<string> {
@@ -230,13 +225,18 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
     if (!bot) return text("not found", 404);
 
     const row = await env.DB.prepare(
-      "SELECT slug, name, manifest, state, preview_deploy, production_deploy FROM bots WHERE slug = ?",
+      "SELECT slug, name, manifest, state, preview_deploy, production_deploy, preview_manifest, production_manifest FROM bots WHERE slug = ?",
     )
       .bind(bot.slug)
       .first<BotRow>();
     if (!row || row.state !== "ready") return text("This bot is not live yet.", 404);
 
-    const manifest = manifestOf(row);
+    // B5: content is served only from the channel's applied immutable snapshot.
+    // The model connection is the one shared current value from the saved
+    // working manifest (B4 addendum §15.4); it is never frozen into a deploy.
+    const savedManifest = manifestOf(row);
+    const snapshot = manifestFromText(bot.channel === "preview" ? row.preview_manifest : row.production_manifest);
+    const manifest = savedManifest && snapshot ? effectiveChannelManifest(snapshot, savedManifest) : null;
     if (!manifest) return text("This bot is not packaged correctly.", 500);
 
     const deploy = bot.channel === "preview" ? row.preview_deploy : row.production_deploy;

@@ -154,8 +154,10 @@ function swTemplate(buildId, precache) {
     .replace("__PRECACHE__", JSON.stringify(precache));
 }
 
-export async function buildBot(slug) {
-  const manifest = loadManifest(slug);
+export async function buildBot(slug, manifestOverride = null) {
+  // B5: the queue supplies the frozen manifest saved with the build row. The
+  // CLI continues to use manifest/<slug>.json, via the same validation/path.
+  const manifest = manifestOverride ? structuredClone(manifestOverride) : loadManifest(slug);
   assertManifest(manifest, slug);
 
   const out = join(ROOT, "build", slug);
@@ -256,12 +258,17 @@ export async function buildBot(slug) {
     const body = readFileSync(join(site, path));
     files[path] = { sha: sha256(body), size: statSync(join(site, path)).size, type: typeFor(path) };
   }
-  const finalManifest = JSON.stringify({ slug, builtAt, model: manifest.model, files }, null, 1) + "\n";
+  // B5 deploy manifest: keep the historical model too, and carry the exact
+  // frozen manifest snapshot + its SHA. The snapshot is what rollback restores;
+  // runtime content is overlaid with the current saved model per §15.4.
+  const manifestText = JSON.stringify(manifest);
+  const manifestSha = sha256(Buffer.from(manifestText));
+  const finalManifest = JSON.stringify({ slug, builtAt, model: manifest.model, manifestSha, manifest, files }, null, 1) + "\n";
   const finalId = sha256(Buffer.from(finalManifest)).slice(0, 32);
 
   writeFileSync(join(out, "manifest.json"), finalManifest);
   writeFileSync(join(out, "deploy-id.txt"), finalId + "\n");
-  return { slug, deployId: finalId, dir: out, files: Object.keys(files).length };
+  return { slug, deployId: finalId, dir: out, files: Object.keys(files).length, manifestSha, manifest };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

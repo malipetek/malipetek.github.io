@@ -75,8 +75,11 @@ function makeDb() {
   db.exec("CREATE TABLE sites (slug TEXT PRIMARY KEY, name TEXT)");
   db.exec(readFileSync(new URL("../../worker/migrations/0071_bots.sql", import.meta.url), "utf8"));
   db.exec(readFileSync(new URL("../../worker/migrations/0072_bot_gateway_credentials.sql", import.meta.url), "utf8"));
-  db.prepare("INSERT INTO bots (slug, name, manifest, state, created_at, updated_at) VALUES (?,?,?,?,?,?)").run(
-    "waffle", "Waffle", JSON.stringify(waffle), "ready", 1, 1,
+  // B5 runtime reads applied channel snapshots + the current saved model.
+  db.exec("ALTER TABLE bots ADD COLUMN preview_manifest TEXT; ALTER TABLE bots ADD COLUMN production_manifest TEXT");
+  db.exec("CREATE TRIGGER b4r_test_snapshots AFTER UPDATE OF manifest ON bots BEGIN UPDATE bots SET preview_manifest = NEW.manifest, production_manifest = NEW.manifest WHERE slug = NEW.slug; END");
+  db.prepare("INSERT INTO bots (slug, name, manifest, state, preview_deploy, production_deploy, preview_manifest, production_manifest, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)").run(
+    "waffle", "Waffle", JSON.stringify(waffle), "ready", "dep", "dep", JSON.stringify(waffle), JSON.stringify(waffle), 1, 1,
   );
   return { db, d1: d1FromSqlite(db) };
 }

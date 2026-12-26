@@ -61,13 +61,30 @@ async function seed(slug) {
   const manifestText = JSON.stringify(manifest);
   const existing = await d1("SELECT slug FROM sites WHERE slug = ?", [slug]);
   if (existing.results.length > 0) throw new Error(`slug "${slug}" already belongs to a site — pick another slug`);
+  const current = (await d1("SELECT project_id FROM bots WHERE slug = ?", [slug])).results[0];
+  const wanted = arg("project") || process.env.BOT_PROJECT_ID || current?.project_id;
+  if (!wanted) throw new Error(`seed needs --project <project-slug-or-id> (or BOT_PROJECT_ID) on a new B5 database`);
+  const project = (await d1("SELECT id FROM projects WHERE id = ? OR slug = ? LIMIT 1", [wanted, wanted])).results[0];
+  if (!project) throw new Error(`no project matches "${wanted}"`);
   await d1(
-    `INSERT INTO bots (slug, name, manifest, state, created_at, updated_at)
-     VALUES (?, ?, ?, 'ready', ?, ?)
-     ON CONFLICT(slug) DO UPDATE SET name = excluded.name, manifest = excluded.manifest, state = 'ready', updated_at = excluded.updated_at`,
-    [slug, manifest.name, manifestText, now, now],
+    `INSERT INTO bots (slug, name, manifest, state, project_id, manifest_rev, manifest_updated_at, created_at, updated_at)
+     VALUES (?, ?, ?, 'ready', ?, 1, ?, ?, ?)
+     ON CONFLICT(slug) DO UPDATE SET name = excluded.name, manifest = excluded.manifest, state = 'ready',
+       manifest_rev = bots.manifest_rev + 1, manifest_updated_at = excluded.manifest_updated_at, updated_at = excluded.updated_at`,
+    [slug, manifest.name, manifestText, project.id, now, now, now],
   );
-  console.log(`seeded bot ${slug} (${manifest.name}) in D1`);
+  console.log(`seeded bot ${slug} (${manifest.name}) in D1 under project ${project.id}`);
+}
+
+/** B5: read the frozen snapshot the build carried; its sha is the manifest digest. */
+function snapshotOf(buildManifest) {
+  if (!buildManifest.manifest || typeof buildManifest.manifest !== "object") {
+    throw new Error("this build predates B5 manifest snapshots — rebuild it with the current scripts/build.mjs");
+  }
+  const text = JSON.stringify(buildManifest.manifest);
+  const sha = createHash("sha256").update(text).digest("hex");
+  if (buildManifest.manifestSha && buildManifest.manifestSha !== sha) throw new Error("build manifestSha does not match its manifest snapshot");
+  return { text, sha };
 }
 
 async function deploy(slug, channel) {
@@ -87,19 +104,21 @@ async function deploy(slug, channel) {
     await r2Put(`bots/${slug}/blobs/${entry.sha}`, body, entry.type);
   }
   await verifyBlobsPresent(slug, manifest);
+  const snapshot = snapshotOf(manifest);
   await r2Put(`bots/${slug}/deploys/${deployId}/manifest.json`, manifestText, "application/json");
   const bytes = Object.values(manifest.files).reduce((sum, e) => sum + e.size, 0);
   await d1(
-    "INSERT INTO bot_deploys (id, slug, files, bytes, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
-    [deployId, slug, Object.keys(manifest.files).length, bytes, Date.now()],
+    "INSERT INTO bot_deploys (id, slug, files, bytes, created_at, manifest, manifest_sha) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+    [deployId, slug, Object.keys(manifest.files).length, bytes, Date.now(), snapshot.text, snapshot.sha],
   );
-  await setPointer(slug, channel, deployId);
+  await setPointer(slug, channel, deployId, snapshot.text);
   console.log(`deployed ${slug} ${deployId} → ${channel} (${Object.keys(manifest.files).length} files, ${bytes} bytes)`);
 }
 
-async function setPointer(slug, channel, deployId) {
+async function setPointer(slug, channel, deployId, manifestText) {
   const column = channel === "production" ? "production_deploy" : "preview_deploy";
-  const result = await d1(`UPDATE bots SET ${column} = ?, updated_at = ? WHERE slug = ?`, [deployId, Date.now(), slug]);
+  const snapshotColumn = channel === "production" ? "production_manifest" : "preview_manifest";
+  const result = await d1(`UPDATE bots SET ${column} = ?, ${snapshotColumn} = ?, updated_at = ? WHERE slug = ?`, [deployId, manifestText, Date.now(), slug]);
   if (result.meta.changes === 0) throw new Error(`no bots row for ${slug} — run seed first`);
 }
 
@@ -116,7 +135,9 @@ async function promote(slug, deployId, channel) {
   if (!text) throw new Error(`deploy ${deployId} is not in R2 for ${slug}`);
   const manifest = verifyDeployManifest(slug, text, deployId);
   await verifyBlobsPresent(slug, manifest);
-  await setPointer(slug, channel, deployId);
+  const snapshot = (await d1("SELECT manifest FROM bot_deploys WHERE id = ? AND slug = ?", [deployId, slug])).results[0]?.manifest;
+  if (!snapshot) throw new Error(`deploy ${deployId} has no manifest snapshot — rebuild it before moving a pointer`);
+  await setPointer(slug, channel, deployId, snapshot);
   console.log(`moved ${slug} ${channel} → ${deployId}`);
 }
 

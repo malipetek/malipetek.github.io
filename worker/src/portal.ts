@@ -151,6 +151,7 @@ import { INTEGRATION_DEEP_LINKS } from './onboarding.ts';
 import { listNativeOAuthProviders, startNativeOAuth } from './nativeOAuth.ts';
 import { accessRequestMail, agentLinks, googleIdentityEmail, inviteAgentPrompt, inviteFields, keyAgentPrompt } from './invite.ts';
 import { registerProjectCollaborationRoutes } from './projectCollaboration.ts';
+import { registerBotAdminRoutes } from './botsAdmin.ts';
 import { ensureRepo, useClientRepo, installationToken, verifyProjectGitHub } from './ghapp.ts';
 import { accessFor, authorizeWorkbenchRoute, canWorkProject, isSuperAdmin, ownsProject, projectScope, sealProjectSecret, openProjectSecret } from './projectAccess.ts';
 import { hasVaultKey } from './vault.ts';
@@ -1418,6 +1419,7 @@ const requireWorkbenchRoute = async (c: Ctx, next: () => Promise<void>) => {
 portal.use('/admin/*', requireUser, requireWorkbenchRoute);
 portal.use('/portal/admin/*', requireWorkbenchRoute);
 registerProjectCollaborationRoutes(portal, { sendMail: mailClient });
+registerBotAdminRoutes(portal);
 // Products (src/products.ts) ride inside this app so the /admin/* session and
 // workbench guard covers them like every other admin route.
 portal.route('/', products);

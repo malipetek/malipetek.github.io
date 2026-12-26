@@ -65,6 +65,51 @@ export interface BotRow {
   state: string;
   preview_deploy: string | null;
   production_deploy: string | null;
+  project_id?: string;
+  manifest_rev?: number;
+  manifest_updated_at?: number | null;
+  /** B5 applied content snapshots. `manifest` is the saved working copy only. */
+  preview_manifest?: string | null;
+  production_manifest?: string | null;
+}
+
+/** Parse a D1 manifest/snapshot string; never trust a malformed row. */
+export function manifestFromText(text: string | null | undefined): BotManifest | null {
+  if (typeof text !== "string") return null;
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    return validateManifest(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * B5 §15.4: content comes from the channel's applied snapshot, but the model
+ * connection is always the current saved manifest's model (shared by preview
+ * and live; a model edit applies immediately without rebuilding).
+ */
+export function effectiveChannelManifest(snapshot: BotManifest, saved: BotManifest): BotManifest | null {
+  if (snapshot.slug !== saved.slug) return null;
+  const effective: BotManifest = { ...snapshot, model: saved.model };
+  return validateManifest(effective) ? effective : null;
+}
+
+/** Saved manifest content used for the "unbuilt changes" comparison (model excluded). */
+export function contentManifestOf(manifest: BotManifest): Record<string, unknown> {
+  const { model: _model, ...content } = manifest;
+  return content;
+}
+
+export async function sha256Hex(value: string): Promise<string> {
+  const bytes = new TextEncoder().encode(value);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Hash used by hasUnbuiltChanges: content only, never the model connection. */
+export async function contentSha256(manifest: BotManifest): Promise<string> {
+  return sha256Hex(JSON.stringify(contentManifestOf(manifest)));
 }
 
 export function publicConfig(manifest: BotManifest): PublicBotConfig {

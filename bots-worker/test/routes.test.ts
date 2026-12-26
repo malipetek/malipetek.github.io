@@ -73,7 +73,7 @@ interface Sub { endpoint: string; keys: { p256dh: string; auth: string } }
 interface DirState { convs: Map<string, Conv>; subs: Map<string, Sub>; rates: Map<string, RateValue> }
 
 function makeEnv(options: { row?: Record<string, unknown> | null; extra?: Record<string, unknown>; gateway?: Record<string, any> | null } = {}) {
-  const baseRow = { slug: "poppy", name: "Poppy", manifest: MANIFEST, state: "ready", preview_deploy: "dep", production_deploy: "dep" };
+  const baseRow = { slug: "poppy", name: "Poppy", manifest: MANIFEST, state: "ready", preview_deploy: "dep", production_deploy: "dep", preview_manifest: MANIFEST, production_manifest: MANIFEST };
   const row = options.row === undefined ? baseRow : options.row === null ? null : { ...baseRow, ...options.row };
   const dirs = new Map<string, DirState>();
   const directoryNames: string[] = [];
@@ -449,7 +449,7 @@ test("chat frame caps: 4000-char message, 200-message / 80k-char context, 256KB 
 
 test("B4 gateway path: missing credential is a safe 503; a valid record is forwarded sealed to the agent, never exposed", async () => {
   const v = newVisitor();
-  const waffleRow = { slug: "waffle", name: "Waffle", manifest: WAFFLE_MANIFEST, preview_deploy: "dep", production_deploy: "dep" };
+  const waffleRow = { slug: "waffle", name: "Waffle", manifest: WAFFLE_MANIFEST, preview_deploy: "dep", production_deploy: "dep", preview_manifest: WAFFLE_MANIFEST, production_manifest: WAFFLE_MANIFEST };
   const noCred = makeEnv({ row: waffleRow });
   const conv = await createConversation(noCred.env, v, WAFFLE_BASE);
   const missing = await call(noCred.env, v, `${WAFFLE_BASE}/api/chat/${conv.id}/quota`, { method: "POST" });
@@ -498,4 +498,21 @@ test("B4 gateway path: missing credential is a safe 503; a valid record is forwa
   withCred.stateFor("v1:global:usage").rates.set(bucket, { windowStart: Date.now(), count: 999 });
   const stillOk = await call(withCred.env, v, `${WAFFLE_BASE}/api/chat/${conv2.id}/quota`, { method: "POST" });
   assert.equal(stillOk.status, 200, await stillOk.clone().text());
+});
+
+test("B5: saved manifest edits never change public config until an applied preview snapshot changes", async () => {
+  const made = makeEnv();
+  assert.ok(made.row);
+  const original = await (await call(made.env, null, `${BASE}/api/config`)).json() as { name: string; greeting: string };
+  assert.equal(original.name, "Poppy");
+  made.row.manifest = JSON.stringify({ ...JSON.parse(MANIFEST), name: "Changed Working Copy", persona: { ...JSON.parse(MANIFEST).persona, greeting: "Unsaved greeting" } });
+  const afterSave = await (await call(made.env, null, `${BASE}/api/config`)).json() as { name: string; greeting: string };
+  assert.equal(afterSave.name, "Poppy", "the saved working copy is not served");
+  assert.equal(afterSave.greeting, original.greeting);
+
+  made.row.preview_manifest = JSON.stringify({ ...JSON.parse(MANIFEST), name: "Changed Preview Snapshot" });
+  const afterBuild = await (await call(made.env, null, `${PREVIEW}/api/config`)).json() as { name: string };
+  assert.equal(afterBuild.name, "Changed Preview Snapshot", "only an applied immutable snapshot changes what preview serves");
+  const production = await (await call(made.env, null, `${BASE}/api/config`)).json() as { name: string };
+  assert.equal(production.name, "Poppy", "the preview build leaves production on its own applied snapshot");
 });
