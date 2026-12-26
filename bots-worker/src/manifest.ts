@@ -1,6 +1,6 @@
 import { cleanSlug } from "../../shared/slugs.ts";
 import { isAccountId, isApiTokenRef, isGatewayId, isGatewayModelId } from "./gateway.ts";
-import { validateWorkflow, type WorkflowSpec } from "./workflow.ts";
+import { validateWorkflow, type WorkflowSpec } from "./workflow-shape.ts";
 
 /**
  * The per-bot manifest (plan manifest v0 + the B4 workflow slots).

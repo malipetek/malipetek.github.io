@@ -13,7 +13,8 @@ test("a signed visitor cookie verifies and a tampered one does not", async () =>
   const other = crypto.randomUUID();
   assert.equal(await visitorFromRequest(SECRET, `${VISITOR_COOKIE}=${other}.${sig}`), null, "a swapped id must not verify");
   assert.equal(await visitorFromRequest("another-secret", `${VISITOR_COOKIE}=${value}`), null, "another secret must not verify");
-  assert.equal(await visitorFromRequest(SECRET, `${VISITOR_COOKIE}=${id}.x${sig.slice(1)}`), null, "a changed signature must not verify");
+  const changedFirst = sig[0].toLowerCase() === "x" ? "y" : "x";
+  assert.equal(await visitorFromRequest(SECRET, `${VISITOR_COOKIE}=${id}.${changedFirst}${sig.slice(1)}`), null, "a changed signature must not verify");
   assert.equal(await visitorFromRequest(SECRET, `${VISITOR_COOKIE}=${other}`), null, "a bare id is not a credential");
   assert.equal(await visitorFromRequest(SECRET, null), null);
 });
