@@ -71,7 +71,7 @@ browser ── *.ptechsolutions.dev ──▶ malipetek-sites ──BOTS──�
 - `GET /api/config` — public manifest subset (no system prompt, no model binding).
 - `GET|POST /api/session` — issue/verify the signed visitor cookie.
 - `/api/conversations` list/create; `/api/conversations/:id` PATCH/DELETE; `/api/conversations/:id/touch` POST.
-- `/api/chat/:id` — WebSocket to a `BotAgent` (Think's `useAgentChat` protocol); `/api/chat/:id/get-messages` now forwards Think's persisted-transcript HTTP preload (no longer `[]`); `/api/chat/:id/quota` POST is the turn preflight (429 on per-visitor/IP limits or the daily demo budget).
+- `/api/chat/:id` — WebSocket to a `BotAgent` (Think's `useAgentChat` protocol); `/api/chat/:id/get-messages` now forwards Think's persisted-transcript HTTP preload (no longer `[]`); `/api/chat/:id/quota` POST is the turn preflight (non-consuming peek; 429 on per-visitor/IP limits or the daily demo budget). The real `BotAgent.onMessage` consumes those same per-visitor-minute/day and per-IP-minute buckets on each turn (F1/R1).
 - `/api/push/key|subscribe|unsubscribe|status|test` — B3: authenticated by the signed visitor cookie; `status?endpoint=` says whether this device's subscription is saved; `test` sends a real VAPID push to this visitor's subscriptions (409 with none, 502 if the push service rejects it).
 - `/agents/*` → 404. Anything else → the active channel's immutable deploy (HTML SPA fallback for navigation paths).
 - Preview (`--preview`) responses carry `x-robots-tag: noindex`; unknown or not-live bots are a plain 404.
@@ -185,9 +185,10 @@ production pointer forward/back is one D1 UPDATE (`promote` / `rollback`), verif
   `requireInteraction`/`actions`. 404/410 endpoints are pruned; other failures don't remove them.
 - **Service worker** — `push` shows only valid reply/test payloads (`tag: reply:<id>`;
   test uses `test-<timestamp>`), `notificationclick` closes, focuses an existing same-origin
-  window and postMessages `{type:"ptech:open-conversation", conversationId}` (twice across the
-  focus/boot race), or opens `url` if none; `pushsubscriptionchange` re-subscribes with
-  `/api/push/key` and saves/removes endpoints.
+  window and postMessages `{type:"ptech:open-conversation", conversationId, clickId}`; F1/R4
+  uses a MessageChannel ack: the page acks from main.tsx's pre-React listener, the SW retries
+  (same clickId, 500 ms, up to 16 attempts) only until acked, or opens `url` if no window;
+  `pushsubscriptionchange` re-subscribes with `/api/push/key` and saves/removes endpoints.
 - **Client open handler** — SW messages queue from first script execution (main.tsx, before
   React), honour `/?c=` cold links with `history.replaceState`, focus `#threadScroll`, fall back
   to the newest chat + polite "That conversation is no longer available." for a deleted one.
@@ -198,7 +199,7 @@ production pointer forward/back is one D1 UPDATE (`promote` / `rollback`), verif
   about success. `navigator.permissions.query({name:"notifications"}).onchange` and a
   visibility-resync keep the bell honest.
 
-B3 unit tests were 30 at B3; after B2R + B3-review + B4 `pnpm test` is 67.
+B3 unit tests were 30 at B3; after B2R + B3-review + B4 + F1 `pnpm test` is 74.
 Deployed B3 E2E: `node test/notifications-e2e.mjs` — 74 checks / 20 screenshots, real Chrome +
 FCM; includes presence gating, multi-tab de-dupe, notificationclick + cold ?c=, deleted
 conversation, authz, state panels, error rows. Closed-tab probe `node test/notifications-closed-tab.mjs` — 6 checks. See PTechGroup/ptechsolutions `docs/bots/b3.md`.
@@ -237,7 +238,7 @@ conversation, authz, state panels, error rows. Closed-tab probe `node test/notif
   0071 triggers + `siteSlugFree`), build-hash and SW-behaviour tests. The previously silent
   conditional icon test now fails if the build fixture is absent; `worker-ci.yml` runs
   worker + bots-worker + sites-worker typecheck/tests and builds the Poppy fixture (Chromium
-  installed for the icon rasteriser). CI test counts: bots-worker 67, worker 710; builds Poppy and Waffle shells.
+  installed for the icon rasteriser). CI test counts: bots-worker 74, worker 710; builds Poppy and Waffle shells.
 - **Link policy (#9)** — `safeHref` rejects backslashes and `%5c` and validates relative hrefs
   via URL parsing against the app origin; vector test added.
 - **Deploy gate (#10)** — `/api/*` and chat require the channel pointer as well as state=ready;
@@ -266,8 +267,45 @@ conversation, authz, state panels, error rows. Closed-tab probe `node test/notif
   cannot be imported across repos, so this is recorded as a deliberate deviation in docs/bots/b2.md.
 - Demo model = PTech's Workers AI binding. B4 adds the opt-in per-bot Cloudflare AI Gateway path (credentials encrypted in D1; no demo fallback).
 
+## F1 — hardening follow-up (shipped 2026-12-26)
+
+- **R1 quota bypass closed.** `/api/chat/:id/quota` is now a non-consuming `peekRate`
+  preflight; `BotAgent.onMessage` consumes the same buckets before `super.onMessage`:
+  per-visitor minute `turn-preflight` (20/min), per-visitor day `turn-visitor-day` (300),
+  per-IP minute `turn-preflight` (120, a hashed digest passed in `setManifest` →
+  `bot_quota_identity` in DO SQLite), plus the existing turn-ws-burst 30/min and demo
+  global daily budget. The Worker never passes the raw IP or cookie. `test/f1-gates.test.ts`
+  drives the real `BotAgent.onMessage` (visitor minute 21st blocked, visitor-day, per-IP
+  across two visitors, oversized frame charges nothing) and asserts the terminal error frame.
+- **R2 stuck composer fixed.** Client `nextTurnLimit` (same `chatFrameLimit` caps) blocks
+  over-4000-char messages and the 200-message/80k-char context before clearing the draft.
+  If the WS gate still rejects (race/direct socket), the DO sends the custom
+  `ptech:rate-limited` AND a protocol-terminal `cf_agent_use_chat_response`
+  (`id=requestId, error:true, done:true, body=calm copy`). The client restores the draft (if
+  the user hasn't typed something else), removes the optimistic user message, shows the calm
+  banner, and clears the terminal error back to the ready composer. `test/chat-limits.test.ts`
+  covers boundaries; deployed `test/f1-context-limit-e2e.mjs` (14 checks, 3 shots) loads a
+  200-message conversation, verifies the 4001-char message and the 201st message keep the
+  draft, leave the Send button in send mode, add no optimistic turn, and do not call `/quota`.
+- **R4 SW click ack.** `open-conversation` now carries a `clickId` and a transferred
+  MessageChannel port; `main.tsx` acks as soon as its pre-React listener has queued the
+  message. The SW retries the same click (500 ms, max 16) only until acked, then stops — no
+  blind second postMessage. `sw-b3.test.ts` covers immediate ack (1 post) and delayed-ready
+  (2 posts, same clickId, stops after ack).
+- **Create 429 copy.** `createAndSend` reads the 429 JSON `message` (e.g. "You've reached the
+  chat limit. Delete an old chat to start a new one.") and falls back to the generic toast
+  only when no copy is present; the deployed F1 E2E verifies the specific copy. **Accepted
+  deferral:** the tiny conversation list→create race can overshoot the soft 25 cap by a few;
+  it is not a security/tenant boundary and the creation rate limits still bound it — a
+  DO-atomic `createCapped` is a follow-up.
+- R3 (interim continuation push) remains covered by B4's `isTerminalAssistantMessage` gate
+  and its hook tests; F1 leaves that behaviour in place.
+
+Evidence: `pnpm typecheck` clean; `pnpm test` 74/74; deployed B2 54 / B3 74 / closed-tab 6
+still pass; F1 E2E 14/14; docs `docs/bots/f1.md` (site repo).
+
 ## Checks (B2 result, 2026-12-26)
 
-- `pnpm typecheck` clean; `pnpm test` — 67 tests pass after B4 (B2 baseline was 15).
+- `pnpm typecheck` clean; `pnpm test` — 74 tests pass after F1 (B2 baseline was 15).
 - `worker`: `tsc --noEmit` clean; `node --test test/bots-routing.test.ts` — 12 routing/site tests pass.
 - `pnpm test:browser` — 54 checks, 13 screenshots, zero console errors/warnings against the deployed channels (B4 build); B3 notifications 74 checks / 20 shots + closed-tab 6 checks also pass.

@@ -22,7 +22,7 @@ import { deliverPush, testPushPayload } from "./push";
 import { doName, expireLegacyVisitorCookies, LEGACY_VISITOR_COOKIE, readCookieValues, signVisitor, visitorCookie, visitorCookieCount, visitorFromRequest } from "./visitor";
 import { cleanSlug } from "../../shared/slugs.ts";
 import { mutationError, isSameOriginWebSocket, readJsonBody } from "./csrf";
-import { LIMITS, LIMIT_MESSAGES, dailyTurnsLimit, demoDisabled } from "./limits";
+import { LIMITS, LIMIT_MESSAGES, TURN_BUCKETS, dailyTurnsLimit, demoDisabled, ipDigest } from "./limits";
 import { GATEWAY_ERRORS, gatewayRecordMatchesManifest, getGatewayCredential, decryptGatewayToken, type GatewayCredentialRecord } from "./gateway";
 
 export { BotAgent, BotDirectory };
@@ -227,6 +227,11 @@ async function gatewayForChat(env: Env, manifest: BotManifest): Promise<GatewayL
   return { ok: true, record };
 }
 
+async function requestIpDigest(request: Request): Promise<string> {
+  const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
+  return ipDigest(ip);
+}
+
 async function takeIpRate(
   env: Env,
   request: Request,
@@ -234,12 +239,20 @@ async function takeIpRate(
   limit: number,
   windowMs: number,
 ): Promise<{ allowed: boolean; retryAfter: number }> {
-  const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
-  const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`ip:${ip}`)))]
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("")
-    .slice(0, 32);
+  const digest = await requestIpDigest(request);
   return env.BotDirectory.getByName(`v1:ratelimit:${digest}`).takeRate(bucket, limit, windowMs);
+}
+
+/** Non-consuming IP check for the quota preflight (BotAgent consumes at message time). */
+async function peekIpRate(
+  env: Env,
+  request: Request,
+  bucket: string,
+  limit: number,
+  windowMs: number,
+): Promise<{ allowed: boolean; retryAfter: number }> {
+  const digest = await requestIpDigest(request);
+  return env.BotDirectory.getByName(`v1:ratelimit:${digest}`).peekRate(bucket, limit, Date.now(), windowMs);
 }
 
 async function handleRequest(request: Request, env: Env): Promise<Response> {
@@ -383,19 +396,22 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         }
         if (rest === "/quota") {
           if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
-          const minute = await dirStub.takeRate("turn-preflight", LIMITS.turnPreflight.limit, LIMITS.turnPreflight.windowMs);
+          // Preflight is a non-consuming check now: BotAgent.onMessage consumes
+          // the same buckets for the actual turn so a direct socket cannot skip
+          // them and a normal UI send is charged exactly once.
+          const minute = await dirStub.peekRate(TURN_BUCKETS.visitorMinute, LIMITS.turnPreflight.limit, Date.now(), LIMITS.turnPreflight.windowMs);
           if (!minute.allowed) {
             return json({ error: "rate_limited", message: LIMIT_MESSAGES.turnRate, retryAfter: minute.retryAfter }, 429, {
               "retry-after": String(minute.retryAfter),
             });
           }
-          const minuteIp = await takeIpRate(env, request, "turn-preflight", LIMITS.turnPerIp.limit, LIMITS.turnPerIp.windowMs);
+          const minuteIp = await peekIpRate(env, request, TURN_BUCKETS.ipMinute, LIMITS.turnPerIp.limit, LIMITS.turnPerIp.windowMs);
           if (!minuteIp.allowed) {
             return json({ error: "rate_limited", message: LIMIT_MESSAGES.turnRate, retryAfter: minuteIp.retryAfter }, 429, {
               "retry-after": String(minuteIp.retryAfter),
             });
           }
-          const day = await dirStub.takeRate("turn-visitor-day", LIMITS.turnVisitorDay.limit, LIMITS.turnVisitorDay.windowMs);
+          const day = await dirStub.peekRate(TURN_BUCKETS.visitorDay, LIMITS.turnVisitorDay.limit, Date.now(), LIMITS.turnVisitorDay.windowMs);
           if (!day.allowed) {
             return json({ error: "rate_limited", message: LIMIT_MESSAGES.turnRate, retryAfter: day.retryAfter }, 429, {
               "retry-after": String(day.retryAfter),
@@ -414,6 +430,10 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
           directoryName: `${base}:dir`,
           conversationId: id,
           gateway: gateway?.ok ? gateway.record : null,
+          // B2R's preflight buckets also live in the DO's WS path. Pass only
+          // the hashed IP (never the raw address or cookie) so it can charge
+          // the same per-visitor + per-IP buckets on every actual frame.
+          ipDigest: await requestIpDigest(request),
         });
         return stub.fetch(request);
       }

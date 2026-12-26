@@ -19,7 +19,7 @@ import type { UIMessage } from "ai";
 import type { Env } from "./env";
 import type { BotManifest } from "./manifest";
 import { deliverPush, isTerminalAssistantMessage, replyPushLedgerKey, replyPushPayload, shouldSendReplyPush } from "./push";
-import { chatFrameLimit, LIMITS, LIMIT_MESSAGES, dailyTurnsLimit, demoDisabled } from "./limits";
+import { chatFrameLimit, LIMITS, LIMIT_MESSAGES, TURN_BUCKETS, dailyTurnsLimit, demoDisabled } from "./limits";
 import {
   GatewayCredentialError,
   GATEWAY_ERRORS,
@@ -40,11 +40,18 @@ export interface AgentManifestContext {
    * token). Pass null/omit to clear a previous record for this conversation.
    */
   gateway?: GatewayCredentialRecord | null;
+  /**
+   * SHA-256-derived client IP key from the Worker (never the raw address or
+   * the visitor cookie). BotAgent.onMessage charges the same per-IP buckets
+   * as the quota preflight; persisted hashed in DO SQLite for hibernation.
+   */
+  ipDigest?: string;
 }
 
 export class BotAgent extends Think<Env> {
   private cachedManifest: BotManifest | null = null;
   private cachedGateway: GatewayCredentialRecord | null = null;
+  private cachedIpDigest: string | null = null;
 
   // B4: public bots may use only the manifest-allowlisted workflow tools.
   // Think's built-in workspace / MCP / fetch tools must not be callable; the
@@ -74,6 +81,18 @@ export class BotAgent extends Think<Env> {
     } else {
       this.ctx.storage.sql.exec("DELETE FROM bot_gateway WHERE id = 1");
     }
+    this.ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS bot_quota_identity (id INTEGER PRIMARY KEY CHECK (id = 1), ip_digest TEXT NOT NULL)",
+    );
+    this.cachedIpDigest = context?.ipDigest ?? null;
+    if (context?.ipDigest) {
+      this.ctx.storage.sql.exec(
+        "INSERT INTO bot_quota_identity (id, ip_digest) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET ip_digest = excluded.ip_digest",
+        context.ipDigest,
+      );
+    } else {
+      this.ctx.storage.sql.exec("DELETE FROM bot_quota_identity WHERE id = 1");
+    }
     if (context?.directoryName && context.conversationId) {
       this.ctx.storage.sql.exec(
         "CREATE TABLE IF NOT EXISTS bot_context (id INTEGER PRIMARY KEY CHECK (id = 1), dir_name TEXT NOT NULL, conversation_id TEXT NOT NULL)",
@@ -85,6 +104,24 @@ export class BotAgent extends Think<Env> {
       );
     }
     return { ok: true };
+  }
+
+  /** Hashed IP key for the shared per-IP quota bucket (never the raw address). */
+  private clientIpDigest(): string {
+    if (this.cachedIpDigest) return this.cachedIpDigest;
+    try {
+      const row = this.ctx.storage.sql.exec("SELECT ip_digest FROM bot_quota_identity WHERE id = 1").toArray()[0] as
+        | { ip_digest: string }
+        | undefined;
+      if (row?.ip_digest) {
+        this.cachedIpDigest = row.ip_digest;
+        return row.ip_digest;
+      }
+    } catch {
+      /* older DO or a direct test without setManifest */
+    }
+    // Fail closed into one shared bucket rather than silently skipping IP limits.
+    return "0".repeat(32);
   }
 
   /** Encrypted B4 credential envelope (survives DO hibernation; no plaintext at rest). */
@@ -165,6 +202,7 @@ export class BotAgent extends Think<Env> {
     await this.ctx.storage.deleteAll();
     this.cachedManifest = null;
     this.cachedGateway = null;
+    this.cachedIpDigest = null;
     return { ok: true };
   }
 
@@ -222,11 +260,27 @@ export class BotAgent extends Think<Env> {
     this.setConnectionVisible(connection, true);
   }
 
-  private sendLimitNotice(connection: unknown, message: string): void {
+  /**
+   * Tell the client why a frame was rejected AND settle the turn it belongs
+   * to. The custom frame drives the calm banner; the
+   * `cf_agent_use_chat_response` error frame is the protocol terminal that
+   * `useAgentChat` needs so its submitted/busy state cannot stick. (F1/R2)
+   */
+  private sendLimitNotice(connection: unknown, message: string, requestId?: string): void {
     try {
-      (connection as { send?: (data: string) => unknown }).send?.(
-        JSON.stringify({ type: "ptech:rate-limited", message }),
-      );
+      const send = (connection as { send?: (data: string) => unknown }).send?.bind(connection);
+      send?.(JSON.stringify({ type: "ptech:rate-limited", message, ...(requestId ? { requestId } : {}) }));
+      if (requestId) {
+        send?.(
+          JSON.stringify({
+            type: "cf_agent_use_chat_response",
+            id: requestId,
+            error: true,
+            done: true,
+            body: message,
+          }),
+        );
+      }
     } catch {
       /* the socket may already be gone */
     }
@@ -247,32 +301,48 @@ export class BotAgent extends Think<Env> {
         this.setConnectionVisible(connection, parsed.state === "visible");
         return;
       }
-      // B2R: a turn is only allowed through if it fits the message/context
-      // caps, the per-visitor burst gate and the global daily demo budget.
-      // The HTTP /quota preflight runs first for the UI; this is the gate an
-      // attacker talking straight to the WebSocket cannot skip.
+      // F1/R1: the HTTP /quota preflight only peeks the B2R turn buckets; the
+      // real WebSocket turn consumes the same per-visitor minute/day and
+      // per-IP minute buckets here (the earlier gap let a direct socket skip
+      // three of the five quota checks). A normal UI send is charged once.
       if (parsed?.type === "cf_agent_use_chat_request") {
+        const requestId = typeof parsed.id === "string" && parsed.id ? parsed.id : undefined;
         const isDemo = this.manifest().model.provider === "cloudflare-workers-ai";
         if (isDemo && demoDisabled(this.env)) {
-          this.sendLimitNotice(connection, LIMIT_MESSAGES.demoDisabled);
+          this.sendLimitNotice(connection, LIMIT_MESSAGES.demoDisabled, requestId);
           return;
         }
         const limitMessage = chatFrameLimit(parsed);
         if (limitMessage) {
-          this.sendLimitNotice(connection, limitMessage);
+          this.sendLimitNotice(connection, limitMessage, requestId);
           return;
         }
         const dirName = this.directoryName();
-        if (dirName) {
-          const burst = await this.env.BotDirectory.getByName(dirName).takeRate(
-            "turn-ws-burst",
-            LIMITS.turnBurst.limit,
-            LIMITS.turnBurst.windowMs,
-          );
-          if (!burst.allowed) {
-            this.sendLimitNotice(connection, LIMIT_MESSAGES.turnRate);
-            return;
-          }
+        if (!dirName) {
+          this.sendLimitNotice(connection, LIMIT_MESSAGES.turnRate, requestId);
+          return;
+        }
+        const dir = this.env.BotDirectory.getByName(dirName);
+        const minute = await dir.takeRate(TURN_BUCKETS.visitorMinute, LIMITS.turnPreflight.limit, LIMITS.turnPreflight.windowMs);
+        if (!minute.allowed) {
+          this.sendLimitNotice(connection, LIMIT_MESSAGES.turnRate, requestId);
+          return;
+        }
+        const ip = this.env.BotDirectory.getByName(`v1:ratelimit:${this.clientIpDigest()}`);
+        const ipMinute = await ip.takeRate(TURN_BUCKETS.ipMinute, LIMITS.turnPerIp.limit, LIMITS.turnPerIp.windowMs);
+        if (!ipMinute.allowed) {
+          this.sendLimitNotice(connection, LIMIT_MESSAGES.turnRate, requestId);
+          return;
+        }
+        const visitorDay = await dir.takeRate(TURN_BUCKETS.visitorDay, LIMITS.turnVisitorDay.limit, LIMITS.turnVisitorDay.windowMs);
+        if (!visitorDay.allowed) {
+          this.sendLimitNotice(connection, LIMIT_MESSAGES.turnRate, requestId);
+          return;
+        }
+        const burst = await dir.takeRate(TURN_BUCKETS.wsBurst, LIMITS.turnBurst.limit, LIMITS.turnBurst.windowMs);
+        if (!burst.allowed) {
+          this.sendLimitNotice(connection, LIMIT_MESSAGES.turnRate, requestId);
+          return;
         }
         if (isDemo) {
           // The global daily demo budget protects PTech-paid inference only;
@@ -284,7 +354,7 @@ export class BotAgent extends Think<Env> {
             24 * 60 * 60 * 1000,
           );
           if (!budget.allowed) {
-            this.sendLimitNotice(connection, LIMIT_MESSAGES.dailyBudget);
+            this.sendLimitNotice(connection, LIMIT_MESSAGES.dailyBudget, requestId);
             return;
           }
         }

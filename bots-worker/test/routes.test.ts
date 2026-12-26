@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { signVisitor, VISITOR_COOKIE } from "../src/visitor.ts";
-import { LIMITS, LIMIT_MESSAGES, chatFrameLimit, dailyTurnsLimit, demoDisabled, nextRateWindow, retryAfterSeconds, type RateValue } from "../src/limits.ts";
+import { LIMITS, LIMIT_MESSAGES, TURN_BUCKETS, chatFrameLimit, dailyTurnsLimit, demoDisabled, nextRateWindow, retryAfterSeconds, type RateValue } from "../src/limits.ts";
 import { encryptGatewayToken } from "../src/gateway.ts";
 
 const CF_STUB =
@@ -332,7 +332,7 @@ test("CSRF: cross-origin JSON posts and cross-origin chat WebSockets are refused
 });
 
 test("path traversal is refused and the get-messages preload is forwarded to Think after setManifest", async () => {
-  const { env, agentCalls } = makeEnv();
+  const { env, agentCalls, setManifestCalls } = makeEnv();
   const v = newVisitor();
   const conv = await createConversation(env, v);
   const bad = await call(env, v, `${BASE}/..%2fapi/config`);
@@ -344,6 +344,8 @@ test("path traversal is refused and the get-messages preload is forwarded to Thi
   const phases = agentCalls.map((c) => c.phase);
   assert.ok(phases.indexOf("setManifest") >= 0 && phases.indexOf("setManifest") < phases.indexOf("fetch"));
   assert.equal(agentCalls.at(-1)?.path, `/api/chat/${conv.id}/get-messages`);
+  const context = setManifestCalls.at(-1)?.[1] as { ipDigest?: string };
+  assert.match(context.ipDigest ?? "", /^[0-9a-f]{32}$/, "F1/R1: the hashed IP reaches the DO quota gate");
 });
 
 test("per-IP /api/session mint rate, conversation cap, turn quota, push caps and body caps answer 429/4xx", async () => {
@@ -358,7 +360,7 @@ test("per-IP /api/session mint rate, conversation cap, turn quota, push caps and
   assert.ok(Number(throttled.headers.get("retry-after")) > 0);
   assert.equal((await throttled.json() as { error: string }).error, "rate_limited");
 
-  const { env } = makeEnv();
+  const { env, directoryNames, stateFor } = makeEnv();
   const v = newVisitor();
   let first: { id: string } | null = null;
   for (let i = 0; i < LIMITS.maxConversations; i++) {
@@ -369,11 +371,16 @@ test("per-IP /api/session mint rate, conversation cap, turn quota, push caps and
   assert.equal((await overCap.json() as { error: string }).error, "conversation_limit");
   assert.ok(first);
 
-  // 2) turn quota: 20 per visitor minute → 21st 429 with the calm message.
-  for (let i = 0; i < LIMITS.turnPreflight.limit; i++) {
+  // 2) The quota preflight is a non-consuming peek now: BotAgent.onMessage
+  // charges the same buckets for the actual WebSocket turn (see
+  // test/f1-gates.test.ts). Calling it repeatedly must not eat the budget.
+  for (let i = 0; i < LIMITS.turnPreflight.limit + 2; i++) {
     const q = await call(env, v, `${BASE}/api/chat/${first!.id}/quota`, { method: "POST" });
-    assert.equal(q.status, 200, `quota ${i}: ${await q.clone().text()}`);
+    assert.equal(q.status, 200, `quota peek ${i}: ${await q.clone().text()}`);
   }
+  const visitorDir = [...new Set(directoryNames.filter((n) => n.endsWith(":dir")))].at(-1)!;
+  assert.ok(visitorDir, "the visitor directory is addressed by the Worker");
+  stateFor(visitorDir).rates.set(TURN_BUCKETS.visitorMinute, { windowStart: Date.now(), count: LIMITS.turnPreflight.limit });
   const overQuota = await call(env, v, `${BASE}/api/chat/${first!.id}/quota`, { method: "POST" });
   assert.equal(overQuota.status, 429);
   const quotaBody = await overQuota.json() as { message: string; retryAfter: number };
