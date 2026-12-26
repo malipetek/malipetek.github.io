@@ -187,20 +187,55 @@ export async function deliverPush(
   return outcome;
 }
 
-/** A finished, non-empty, normally-completed reply with no approval left pending. */
+const SETTLED_TOOL_STATES = new Set(["output-available", "output-error", "output-denied"]);
+
+/**
+ * True only for the terminal assistant message. B4 tools made Think's
+ * continuation turns reachable: an interim turn can be "completed" with some
+ * text followed by a server-tool call, then the auto-continuation appends the
+ * final text to the same message (same message id). Pushing on that interim
+ * message would claim the ledger and suppress the final notification.
+ *
+ * A message is terminal when there is text after its last tool part and every
+ * tool part is settled (no approval/open call waiting). No tool parts at all is
+ * the normal chat-only case and counts as terminal.
+ */
+export function isTerminalAssistantMessage(message: { parts?: readonly unknown[] } | null | undefined): boolean {
+  const parts = (message?.parts ?? []) as Array<{ type?: string; text?: string; state?: string }>;
+  let lastTool = -1;
+  for (let i = 0; i < parts.length; i++) {
+    const type = parts[i]?.type;
+    if (typeof type === "string" && (type === "dynamic-tool" || type.startsWith("tool-"))) lastTool = i;
+  }
+  const hasTextAfter = parts.slice(lastTool + 1).some((p) => p?.type === "text" && typeof p.text === "string" && p.text.trim().length > 0);
+  if (!hasTextAfter) return false;
+  for (let i = 0; i <= lastTool; i++) {
+    const part = parts[i];
+    const type = part?.type;
+    if (typeof type === "string" && (type === "dynamic-tool" || type.startsWith("tool-")) && !SETTLED_TOOL_STATES.has(part?.state ?? "")) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** A finished, non-empty, terminal reply with no approval left pending. */
 export function shouldSendReplyPush(input: {
   status: string;
   text: string;
   hasVisibleConnection: boolean;
   alreadySent: boolean;
   hasPendingApproval?: boolean;
+  /** When provided, false skips an interim assistant message (B4 tool continuation). */
+  terminal?: boolean;
 }): boolean {
   return (
     input.status === "completed" &&
     input.text.trim().length > 0 &&
     !input.hasVisibleConnection &&
     !input.alreadySent &&
-    !input.hasPendingApproval
+    !input.hasPendingApproval &&
+    input.terminal !== false
   );
 }
 

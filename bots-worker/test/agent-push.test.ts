@@ -135,6 +135,26 @@ test("hook ledger: one send across first turn + continuation + recovered replay 
   assert.equal(h.ledger.size, 1);
 });
 
+test("hook ledger: interim tool text does not claim/suppress the final continuation message", async () => {
+  const h = makeHarness();
+  let sent = 0;
+  h.setSender(async () => { sent++; });
+  const toolPart = { type: "dynamic-tool", toolName: "knowledge_search", toolCallId: "tool-1", state: "output-available", input: { query: "weekday hours" }, output: { matches: [{ title: "Cart hours", snippet: "Open weekdays 7-11." }], count: 1 } };
+  const interimMessage = { id: "assistant-tools-1", role: "assistant", parts: [{ type: "text", text: "Let me check the knowledge base." }, toolPart] };
+  await h.agent.onChatResponse(result({ message: interimMessage, requestId: "request-tools-1" }));
+  assert.equal(sent, 0, "interim text before a tool continuation must not send early");
+  assert.equal(h.ledger.size, 0, "interim turn must not claim its message id");
+
+  const finalMessage = { id: "assistant-tools-1", role: "assistant", parts: [{ type: "text", text: "Let me check the knowledge base." }, toolPart, { type: "text", text: "The cart is open 7:00 to 11:00 on weekdays." }] };
+  await h.agent.onChatResponse(result({ message: finalMessage, requestId: "request-tools-2", continuation: true }));
+  assert.equal(sent, 1, "the terminal comment with the final answer sends exactly one push");
+  assert.match(h.calls[0].payload.body, /The cart is open/);
+  assert.deepEqual([...h.ledger.keys()], ["message:assistant-tools-1"]);
+
+  await h.agent.onChatResponse(result({ message: finalMessage, requestId: "request-tools-3", recovered: true }));
+  assert.equal(sent, 1, "recovered replay of the final message does not send again");
+});
+
 test("hook ledger: a failed send releases the claim and a retry can deliver", async () => {
   const h = makeHarness();
   h.setSender(async () => { throw new Error("push service temporarily unavailable"); });

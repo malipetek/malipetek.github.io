@@ -198,7 +198,7 @@ production pointer forward/back is one D1 UPDATE (`promote` / `rollback`), verif
   about success. `navigator.permissions.query({name:"notifications"}).onchange` and a
   visibility-resync keep the bell honest.
 
-B3 unit tests were 30 at B3; after B2R + B3-review + B4 `pnpm test` is 65.
+B3 unit tests were 30 at B3; after B2R + B3-review + B4 `pnpm test` is 67.
 Deployed B3 E2E: `node test/notifications-e2e.mjs` — 74 checks / 20 screenshots, real Chrome +
 FCM; includes presence gating, multi-tab de-dupe, notificationclick + cold ?c=, deleted
 conversation, authz, state panels, error rows. Closed-tab probe `node test/notifications-closed-tab.mjs` — 6 checks. See PTechGroup/ptechsolutions `docs/bots/b3.md`.
@@ -237,7 +237,7 @@ conversation, authz, state panels, error rows. Closed-tab probe `node test/notif
   0071 triggers + `siteSlugFree`), build-hash and SW-behaviour tests. The previously silent
   conditional icon test now fails if the build fixture is absent; `worker-ci.yml` runs
   worker + bots-worker + sites-worker typecheck/tests and builds the Poppy fixture (Chromium
-  installed for the icon rasteriser). CI test counts: bots-worker 65, worker 710; builds Poppy and Waffle shells.
+  installed for the icon rasteriser). CI test counts: bots-worker 67, worker 710; builds Poppy and Waffle shells.
 - **Link policy (#9)** — `safeHref` rejects backslashes and `%5c` and validates relative hrefs
   via URL parsing against the app origin; vector test added.
 - **Deploy gate (#10)** — `/api/*` and chat require the channel pointer as well as state=ready;
@@ -268,6 +268,6 @@ conversation, authz, state panels, error rows. Closed-tab probe `node test/notif
 
 ## Checks (B2 result, 2026-12-26)
 
-- `pnpm typecheck` clean; `pnpm test` — 65 tests pass after B4 (B2 baseline was 15).
+- `pnpm typecheck` clean; `pnpm test` — 67 tests pass after B4 (B2 baseline was 15).
 - `worker`: `tsc --noEmit` clean; `node --test test/bots-routing.test.ts` — 12 routing/site tests pass.
 - `pnpm test:browser` — 54 checks, 13 screenshots, zero console errors/warnings against the deployed channels (B4 build); B3 notifications 74 checks / 20 shots + closed-tab 6 checks also pass.

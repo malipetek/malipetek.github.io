@@ -8,6 +8,7 @@ import {
   deliverPush,
   previewText,
   pushOptions,
+  isTerminalAssistantMessage,
   replyPushLedgerKey,
   replyPushPayload,
   shouldSendReplyPush,
@@ -103,6 +104,21 @@ test("gating: only completed, non-empty, foreground-free, not-already-sent repli
   assert.equal(shouldSendReplyPush({ ...base, text: "   \n" }), false);
   assert.equal(shouldSendReplyPush({ ...base, alreadySent: true }), false);
   assert.equal(shouldSendReplyPush({ ...base, hasPendingApproval: true }), false);
+  assert.equal(shouldSendReplyPush({ ...base, terminal: false }), false, "an interim tool turn must not push");
+});
+
+test("terminal-message gate: text before a tool call is interim; text after the last settled tool is final", () => {
+  const text = (t: string) => ({ type: "text", text: t });
+  const tool = (state = "output-available") => ({ type: "dynamic-tool", toolName: "knowledge_search", toolCallId: "t1", state, input: { query: "hours" }, output: { matches: [] } });
+  assert.equal(isTerminalAssistantMessage({ parts: [text("hello")] }), true);
+  assert.equal(isTerminalAssistantMessage({ parts: [text("Let me look"), tool()] }), false, "text before an open continuation is not terminal");
+  assert.equal(isTerminalAssistantMessage({ parts: [text("Let me look"), tool()] }), false);
+  assert.equal(isTerminalAssistantMessage({ parts: [text("Let me look"), tool(), text("The cart is open.")] }), true);
+  assert.equal(isTerminalAssistantMessage({ parts: [text("Let me look"), tool("input-available")] }), false);
+  assert.equal(isTerminalAssistantMessage({ parts: [tool(), text("The cart is open.")] }), true);
+  assert.equal(isTerminalAssistantMessage({ parts: [text("Let me look"), tool(), text("The cart is open."), tool("approval-requested")] }), false);
+  assert.equal(isTerminalAssistantMessage({ parts: [] }), false);
+  assert.equal(isTerminalAssistantMessage(null), false);
 });
 
 test("reply ledger identity is the assistant message id: a continuation turn cannot double-push", () => {

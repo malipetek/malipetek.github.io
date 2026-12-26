@@ -18,7 +18,7 @@ import type { CloudflareLanguageModelId } from "agents/models/ai-sdk";
 import type { UIMessage } from "ai";
 import type { Env } from "./env";
 import type { BotManifest } from "./manifest";
-import { deliverPush, replyPushLedgerKey, replyPushPayload, shouldSendReplyPush } from "./push";
+import { deliverPush, isTerminalAssistantMessage, replyPushLedgerKey, replyPushPayload, shouldSendReplyPush } from "./push";
 import { chatFrameLimit, LIMITS, LIMIT_MESSAGES, dailyTurnsLimit, demoDisabled } from "./limits";
 import {
   GatewayCredentialError,
@@ -340,6 +340,7 @@ export class BotAgent extends Think<Env> {
           hasVisibleConnection: this.hasVisibleConnection(),
           alreadySent: false,
           hasPendingApproval: pendingApproval,
+          terminal: result.message ? isTerminalAssistantMessage(result.message) : false,
         })
       ) {
         return;
