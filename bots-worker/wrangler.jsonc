@@ -1,0 +1,35 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  // ptechsolutions-bots: reached only over the BOTS service binding from
+  // malipetek-sites. No route and no workers.dev — both off on purpose.
+  "name": "ptechsolutions-bots",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-09-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [
+      { "name": "BotAgent", "class_name": "BotAgent" },
+      { "name": "BotDirectory", "class_name": "BotDirectory" }
+    ]
+  },
+  // Tag bots-v1 is the first deploy of this Worker. Append tags after it,
+  // never rewrite a deployed one.
+  "migrations": [
+    { "tag": "bots-v1", "new_sqlite_classes": ["BotAgent", "BotDirectory"] }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "malipetek-portal",
+      "database_id": "d659e9f0-75fb-4b7a-8611-ca10b0218189"
+    }
+  ],
+  // Same bucket as the site deploy store; bot assets live under bots/<slug>/…
+  "r2_buckets": [{ "binding": "SITES", "bucket_name": "malipetek-sites" }],
+  // B2 demo model path: PTech's Workers AI binding (manifest.model.provider
+  // "cloudflare-workers-ai"). Per-bot BYO gateway secrets are B4.
+  "ai": { "binding": "AI" },
+  "observability": { "enabled": true, "head_sampling_rate": 1 }
+}
