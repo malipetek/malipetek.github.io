@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { existsSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 
 const require = createRequire(import.meta.url);
@@ -33,7 +34,7 @@ test("the icon outputs are the B0 set (nine files + accent.css)", () => {
 });
 
 test("the built Poppy deploy contains the icon set at the contract dimensions", () => {
-  if (!existsSync(join(BUILD, "icons", "icon-512.png"))) return; // build with `node scripts/build.mjs poppy`
+  assert.equal(existsSync(join(BUILD, "icons", "icon-512.png")), true, "run `node scripts/build.mjs poppy` before pnpm test (the build is the test fixture)");
   const dims: Record<string, [number, number]> = {
     "favicon-16.png": [16, 16],
     "favicon-32.png": [32, 32],
@@ -53,9 +54,29 @@ test("the built Poppy deploy contains the icon set at the contract dimensions", 
   assert.equal(ico.readUInt16LE(4), 2);
   const html = readFileSync(join(BUILD, "index.html"), "utf8");
   assert.match(html, /rel="manifest"/);
-  assert.match(html, /href="\/accent\.css"/);
+  const css = html.match(/href="\/(app\.[0-9a-f]{8}\.css)"/);
+  const accent = html.match(/href="\/(accent\.[0-9a-f]{8}\.css)"/);
+  const js = html.match(/src="\/(app\.[0-9a-f]{8}\.js)"/);
+  assert.ok(css && accent && js, "index.html must link the content-hashed assets");
+  for (const name of [css![1], accent![1], js![1]]) {
+    assert.equal(existsSync(join(BUILD, name)), true, name);
+    const actual = createHash("sha256").update(readFileSync(join(BUILD, name))).digest("hex").slice(0, 8);
+    assert.equal(name.split(".")[1], actual, `${name} must be the sha256 prefix of its bytes`);
+  }
+
   const sw = readFileSync(join(BUILD, "sw.js"), "utf8");
-  assert.match(sw, /ptech-bot-/);
-  assert.match(sw, /"\/app\.js"/);
-  assert.equal(sw.includes("/api/"), true);
+  assert.match(sw, /const BUILD = '[0-9a-f]{12}';/);
+  const pre = JSON.parse(sw.match(/const PRECACHE = (\[[^\n]+\]);/)![1]);
+  for (const name of [css![1], accent![1], js![1]]) assert.ok(pre.includes(`/${name}`), `precache has /${name}`);
+  // The old fixed-name problem: /app.js and /app.css must not be emitted.
+  assert.equal(existsSync(join(BUILD, "app.js")), false);
+  assert.equal(existsSync(join(BUILD, "app.css")), false);
+});
+
+test("the SW build version is a content hash, not the wall-clock builtAt", () => {
+  const buildJson = JSON.parse(readFileSync(join(BUILD, "build.json"), "utf8"));
+  const sw = readFileSync(join(BUILD, "sw.js"), "utf8");
+  const version = sw.match(/const BUILD = '([0-9a-f]{12})';/)![1];
+  assert.ok(buildJson.builtAt);
+  assert.equal(version.includes(buildJson.builtAt), false);
 });

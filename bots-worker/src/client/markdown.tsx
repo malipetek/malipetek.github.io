@@ -14,17 +14,27 @@ interface SafeLink {
   external: boolean;
 }
 
+const RELATIVE_BASE = "https://same-app.invalid/";
+
 export function safeHref(raw: string): SafeLink | null {
   const value = raw.trim();
   if (!value) return null;
   if (/[\u0000-\u001f\u007f]/.test(value)) return null;
+  // Browsers treat `\` like `/` in URL paths; `[x](/\evil.example)` would
+  // resolve off-origin while merely looking like a relative link.
+  if (value.includes("\\") || /%5c/i.test(value)) return null;
   if (value.startsWith("//")) return null;
-  if (value.startsWith("/") || value.startsWith("./") || value.startsWith("#")) return { href: value, external: false };
   try {
-    const url = new URL(value);
-    if (url.protocol === "http:" || url.protocol === "https:") return { href: value, external: true };
-    if (url.protocol === "mailto:") return { href: value, external: false };
-    return null;
+    // Absolute http(s) is an explicit external link.
+    if (/^https?:/i.test(value)) {
+      const absolute = new URL(value);
+      return { href: value, external: true };
+    }
+    const relative = new URL(value, RELATIVE_BASE);
+    if (relative.protocol === "mailto:") return { href: value, external: false };
+    if (relative.protocol !== "http:" && relative.protocol !== "https:") return null;
+    if (relative.origin !== new URL(RELATIVE_BASE).origin) return null;
+    return { href: value, external: false };
   } catch {
     return null;
   }

@@ -10,8 +10,14 @@ export interface Env {
   BotDirectory: DurableObjectNamespace<BotDirectory>;
   /** Workers AI binding — the demo model path for Poppy (B2). */
   AI: Ai;
-  /** HMAC key for the signed visitor cookie and the DO name. */
+  /** HMAC key for the signed visitor cookie (rotation does not move DOs). */
   SESSION_SECRET: string;
+  /** Previous cookie-signing secret during a rotation window (optional). */
+  SESSION_SECRET_PREVIOUS?: string;
+  /** Global demo-inference budget per UTC day (default 500 in limits.ts). */
+  BOT_DAILY_TURNS?: string;
+  /** Set "1"/"true" to pause demo inference (kill switch). */
+  BOT_DEMO_DISABLED?: string;
   /** Web Push (B3 seam). Optional in B2. */
   VAPID_PUBLIC_KEY?: string;
   VAPID_PRIVATE_KEY?: string;

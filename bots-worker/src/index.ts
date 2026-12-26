@@ -19,12 +19,14 @@ import type { Env } from "./env";
 import type { BotManifest, BotRow, PublicBotConfig } from "./manifest";
 import { publicConfig, validateManifest } from "./manifest";
 import { deliverPush, testPushPayload } from "./push";
-import { doName, signVisitor, visitorCookie, visitorFromRequest } from "./visitor";
+import { doName, expireLegacyVisitorCookies, LEGACY_VISITOR_COOKIE, readCookieValues, signVisitor, visitorCookie, visitorCookieCount, visitorFromRequest } from "./visitor";
+import { cleanSlug } from "../../shared/slugs.ts";
+import { mutationError, isSameOriginWebSocket, readJsonBody } from "./csrf";
+import { LIMITS, LIMIT_MESSAGES, dailyTurnsLimit, demoDisabled } from "./limits";
 
 export { BotAgent, BotDirectory };
 
 const DOMAIN = "ptechsolutions.dev";
-const SLUG = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type Channel = "preview" | "production";
@@ -74,7 +76,7 @@ function stripPort(host: string): string {
 export function resolveBot(request: Request): BotRef | null {
   const headerSlug = request.headers.get("x-ptech-bot");
   if (headerSlug) {
-    if (!SLUG.test(headerSlug)) return null;
+    if (!cleanSlug(headerSlug)) return null;
     return { slug: headerSlug, channel: request.headers.get("x-ptech-bot-channel") === "preview" ? "preview" : "production" };
   }
   const host = stripPort(request.headers.get("host") ?? new URL(request.url).hostname);
@@ -82,11 +84,7 @@ export function resolveBot(request: Request): BotRef | null {
   const sub = host.slice(0, -(DOMAIN.length + 1));
   const preview = sub.endsWith("--preview");
   const slug = preview ? sub.slice(0, -"--preview".length) : sub;
-  return SLUG.test(slug) ? { slug, channel: preview ? "preview" : "production" } : null;
-}
-
-function isSecure(request: Request): boolean {
-  return new URL(request.url).protocol === "https:" || request.headers.get("x-forwarded-proto") === "https";
+  return cleanSlug(slug) ? { slug, channel: preview ? "preview" : "production" } : null;
 }
 
 function assetPath(urlPath: string): string | null {
@@ -121,15 +119,23 @@ interface DeployManifest {
   files: Record<string, { sha: string; size: number; type?: string }>;
 }
 
+const HASHED_ASSET = /^(?:app|accent)\.[0-9a-f]{8,}\.(?:js|css)$/;
+
 function headersFor(path: string, preview: boolean): Record<string, string> {
+  // B2R: app.<hash>.js / app.<hash>.css / accent.<hash>.css are immutable.
+  // The shell, SW and manifest are always revalidated so a pointer move is
+  // picked up on the next navigation.
+  const cacheControl = HASHED_ASSET.test(path)
+    ? "public, max-age=31536000, immutable"
+    : path === "index.html" || path === "sw.js" || path === "manifest.webmanifest" || path === "build.json"
+      ? "no-cache"
+      : "public, max-age=3600";
   return {
     "content-security-policy": CSP,
     "x-content-type-options": "nosniff",
     "referrer-policy": "strict-origin-when-cross-origin",
     ...(preview ? { "x-robots-tag": "noindex" } : {}),
-    "cache-control": path === "index.html" || path === "sw.js" || path === "manifest.webmanifest" || path === "accent.css"
-      ? "no-cache"
-      : "public, max-age=3600",
+    "cache-control": cacheControl,
   };
 }
 
@@ -170,9 +176,13 @@ function validSubscription(value: unknown): value is PushSubscriptionRecord {
   return (
     typeof v.endpoint === "string" &&
     /^https:\/\//.test(v.endpoint) &&
-    v.endpoint.length < 2048 &&
+    v.endpoint.length <= LIMITS.maxEndpointChars &&
     typeof v.keys?.p256dh === "string" &&
-    typeof v.keys?.auth === "string"
+    v.keys.p256dh.length > 0 &&
+    v.keys.p256dh.length <= LIMITS.maxP256dhChars &&
+    typeof v.keys?.auth === "string" &&
+    v.keys.auth.length > 0 &&
+    v.keys.auth.length <= LIMITS.maxAuthChars
   );
 }
 
@@ -185,6 +195,21 @@ function manifestOf(row: BotRow): BotManifest | null {
   }
 }
 
+async function takeIpRate(
+  env: Env,
+  request: Request,
+  bucket: string,
+  limit: number,
+  windowMs: number,
+): Promise<{ allowed: boolean; retryAfter: number }> {
+  const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
+  const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`ip:${ip}`)))]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("")
+    .slice(0, 32);
+  return env.BotDirectory.getByName(`v1:ratelimit:${digest}`).takeRate(bucket, limit, windowMs);
+}
+
 async function handleRequest(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const bot = resolveBot(request);
@@ -195,27 +220,50 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
     )
       .bind(bot.slug)
       .first<BotRow>();
-    if (!row || row.state !== "ready") return text("This bot is not available.", 404);
+    if (!row || row.state !== "ready") return text("This bot is not live yet.", 404);
 
     const manifest = manifestOf(row);
     if (!manifest) return text("This bot is not packaged correctly.", 500);
 
     const deploy = bot.channel === "preview" ? row.preview_deploy : row.production_deploy;
+    // State is not enough: seeded rows have no deploy yet. Gate the API and
+    // chat on the same ready state + channel pointer as the static shell.
+    if (!deploy) return text("This bot is not live yet.", 404);
 
     // ——— API —————————————————————————————————————————————————————
     if (url.pathname.startsWith("/api/")) {
+      const mutation = mutationError(request);
+      if (mutation) return json({ error: mutation.error }, mutation.status);
+
       if (url.pathname === "/api/config") {
         return json(publicConfig(manifest), 200, { "cache-control": "no-store" });
       }
 
       if (url.pathname === "/api/session") {
         if (request.method !== "GET" && request.method !== "POST") return json({ error: "method not allowed" }, 405);
-        const existing = await visitorFromRequest(env.SESSION_SECRET, request.headers.get("cookie"));
+        if (visitorCookieCount(request.headers.get("cookie")) > 1) {
+          return json({ error: "ambiguous visitor cookie" }, 400);
+        }
+        const existing = await visitorFromRequest(env.SESSION_SECRET, request.headers.get("cookie"), env.SESSION_SECRET_PREVIOUS);
+        if (!existing) {
+          // Minting a visitor creates DOs: bound it per client IP.
+          const gate = await takeIpRate(env, request, "session-create", LIMITS.sessionPerIp.limit, LIMITS.sessionPerIp.windowMs);
+          if (!gate.allowed) {
+            return json({ error: "rate_limited", message: "Too many new visitors from this address. Try again later." }, 429, {
+              "retry-after": String(gate.retryAfter),
+            });
+          }
+        }
         const visitorId = existing ?? crypto.randomUUID();
         const value = await signVisitor(env.SESSION_SECRET, visitorId);
-        const headers: Record<string, string> = {};
-        if (!existing) headers["set-cookie"] = visitorCookie(value, isSecure(request));
-        return json({ ok: true, visitor: existing ? "existing" : "new" }, 200, headers);
+        const response = json({ ok: true, visitor: existing ? "existing" : "new" });
+        // Always refresh the cookie: this also moves a rotation (old secret
+        // via SESSION_SECRET_PREVIOUS) onto the current signature.
+        response.headers.append("set-cookie", visitorCookie(value));
+        if (readCookieValues(request.headers.get("cookie"), LEGACY_VISITOR_COOKIE).length > 0) {
+          for (const header of expireLegacyVisitorCookies()) response.headers.append("set-cookie", header);
+        }
+        return response;
       }
 
       if (url.pathname === "/api/push/key") {
@@ -224,16 +272,33 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       }
 
       // Everything below needs the signed visitor cookie.
-      const visitorId = await visitorFromRequest(env.SESSION_SECRET, request.headers.get("cookie"));
+      const visitorId = await visitorFromRequest(env.SESSION_SECRET, request.headers.get("cookie"), env.SESSION_SECRET_PREVIOUS);
       if (!visitorId) return json({ error: "missing or invalid visitor cookie" }, 401);
 
-      const base = await doName(env.SESSION_SECRET, bot.slug, bot.channel, visitorId);
+      const base = await doName(bot.slug, bot.channel, visitorId);
       const dirStub = env.BotDirectory.getByName(`${base}:dir`);
 
       if (url.pathname === "/api/conversations") {
         if (request.method === "GET") return json({ conversations: await dirStub.list() });
         if (request.method === "POST") {
-          const body = (await request.json().catch(() => ({}))) as { title?: unknown };
+          if ((await dirStub.list()).length >= LIMITS.maxConversations) {
+            return json({ error: "conversation_limit", message: "You've reached the chat limit. Delete an old chat to start a new one." }, 429);
+          }
+          const gate = await dirStub.takeRate("conversation-create", LIMITS.conversationCreate.limit, LIMITS.conversationCreate.windowMs);
+          if (!gate.allowed) {
+            return json({ error: "rate_limited", message: "You're creating chats too quickly. Try again in a few minutes." }, 429, {
+              "retry-after": String(gate.retryAfter),
+            });
+          }
+          const ipGate = await takeIpRate(env, request, "conversation-create", LIMITS.conversationPerIp.limit, LIMITS.conversationPerIp.windowMs);
+          if (!ipGate.allowed) {
+            return json({ error: "rate_limited", message: "You're creating chats too quickly. Try again in a few minutes." }, 429, {
+              "retry-after": String(ipGate.retryAfter),
+            });
+          }
+          const parsed = await readJsonBody(request);
+          if (!parsed.ok) return json({ error: parsed.error }, parsed.status);
+          const body = (parsed.value ?? {}) as { title?: unknown };
           const title = typeof body.title === "string" ? body.title.slice(0, 200) : undefined;
           const id = crypto.randomUUID();
           return json(await dirStub.create(id, title), 201);
@@ -252,7 +317,9 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
           return json({ ok: true });
         }
         if (request.method === "PATCH") {
-          const body = (await request.json().catch(() => ({}))) as { title?: unknown };
+          const parsed = await readJsonBody(request);
+          if (!parsed.ok) return json({ error: parsed.error }, parsed.status);
+          const body = (parsed.value ?? {}) as { title?: unknown };
           if (typeof body.title !== "string") return json({ error: "title required" }, 400);
           const meta = await dirStub.rename(id, body.title);
           return meta ? json(meta) : json({ error: "not found" }, 404);
@@ -272,23 +339,73 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         const rest = chatMatch[2] ?? "";
         if (!UUID.test(id)) return json({ error: "not found" }, 404);
         if (!(await dirStub.get(id))) return json({ error: "not found" }, 404);
+        if (request.headers.get("upgrade")?.toLowerCase() === "websocket" && !isSameOriginWebSocket(request)) {
+          return json({ error: "cross-origin websocket refused" }, 403);
+        }
+        if (demoDisabled(env)) return json({ error: "demo_disabled", message: LIMIT_MESSAGES.demoDisabled }, 503);
+        if (rest === "/quota") {
+          if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+          const minute = await dirStub.takeRate("turn-preflight", LIMITS.turnPreflight.limit, LIMITS.turnPreflight.windowMs);
+          if (!minute.allowed) {
+            return json({ error: "rate_limited", message: LIMIT_MESSAGES.turnRate, retryAfter: minute.retryAfter }, 429, {
+              "retry-after": String(minute.retryAfter),
+            });
+          }
+          const minuteIp = await takeIpRate(env, request, "turn-preflight", LIMITS.turnPerIp.limit, LIMITS.turnPerIp.windowMs);
+          if (!minuteIp.allowed) {
+            return json({ error: "rate_limited", message: LIMIT_MESSAGES.turnRate, retryAfter: minuteIp.retryAfter }, 429, {
+              "retry-after": String(minuteIp.retryAfter),
+            });
+          }
+          const day = await dirStub.takeRate("turn-visitor-day", LIMITS.turnVisitorDay.limit, LIMITS.turnVisitorDay.windowMs);
+          if (!day.allowed) {
+            return json({ error: "rate_limited", message: LIMIT_MESSAGES.turnRate, retryAfter: day.retryAfter }, 429, {
+              "retry-after": String(day.retryAfter),
+            });
+          }
+          const globalBucket = `turn:${new Date().toISOString().slice(0, 10)}`;
+          const globalGate = await env.BotDirectory.getByName("v1:global:usage").peekRate(globalBucket, dailyTurnsLimit(env));
+          if (!globalGate.allowed) return json({ error: "daily_budget", message: LIMIT_MESSAGES.dailyBudget }, 429);
+          return json({ ok: true });
+        }
         const stub = env.BotAgent.getByName(`${base}:c:${id}`);
-        if (rest === "/get-messages") return json([]);
         await stub.setManifest(manifest, { directoryName: `${base}:dir`, conversationId: id });
         return stub.fetch(request);
       }
 
       if (url.pathname === "/api/push/subscribe") {
         if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
-        const subscription = await request.json().catch(() => null);
+        const parsed = await readJsonBody(request);
+        if (!parsed.ok) return json({ error: parsed.error }, parsed.status);
+        const subscription = parsed.value;
         if (!validSubscription(subscription)) return json({ error: "bad subscription" }, 400);
+        const already = await dirStub.hasPushSubscription(subscription.endpoint);
+        if (!already && (await dirStub.countPushSubscriptions()) >= LIMITS.maxSubscriptions) {
+          return json({ error: "subscription_limit", message: "This visitor has too many notification devices." }, 429);
+        }
+        const gate = await dirStub.takeRate("push-subscribe", LIMITS.pushSubscribe.limit, LIMITS.pushSubscribe.windowMs);
+        if (!gate.allowed) {
+          return json({ error: "rate_limited", message: "Too many notification changes. Try again later." }, 429, {
+            "retry-after": String(gate.retryAfter),
+          });
+        }
+        const ipGate = await takeIpRate(env, request, "push-subscribe", LIMITS.pushSubscribePerIp.limit, LIMITS.pushSubscribePerIp.windowMs);
+        if (!ipGate.allowed) {
+          return json({ error: "rate_limited", message: "Too many notification changes. Try again later." }, 429, {
+            "retry-after": String(ipGate.retryAfter),
+          });
+        }
         return json(await dirStub.addPushSubscription(subscription));
       }
 
       if (url.pathname === "/api/push/unsubscribe") {
         if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
-        const body = (await request.json().catch(() => null)) as { endpoint?: string } | null;
-        if (!body?.endpoint) return json({ error: "endpoint required" }, 400);
+        const parsed = await readJsonBody(request);
+        if (!parsed.ok) return json({ error: parsed.error }, parsed.status);
+        const body = (parsed.value ?? null) as { endpoint?: unknown } | null;
+        if (typeof body?.endpoint !== "string" || !body.endpoint || body.endpoint.length > LIMITS.maxEndpointChars) {
+          return json({ error: "endpoint required" }, 400);
+        }
         return json(await dirStub.removePushSubscription(body.endpoint));
       }
 
@@ -301,7 +418,20 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
 
       if (url.pathname === "/api/push/test") {
         if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
-        const subscriptions = await dirStub.listPushSubscriptions();
+        const gate = await dirStub.takeRate("push-test", LIMITS.pushTest.limit, LIMITS.pushTest.windowMs);
+        if (!gate.allowed) {
+          return json({ error: "rate_limited", message: "Too many test notifications. Try again later." }, 429, {
+            "retry-after": String(gate.retryAfter),
+          });
+        }
+        const parsed = await readJsonBody(request);
+        if (!parsed.ok) return json({ error: parsed.error }, parsed.status);
+        const wanted = (parsed.value ?? null) as { endpoint?: unknown } | null;
+        let subscriptions: PushSubscriptionRecord[] = await dirStub.listPushSubscriptions();
+        if (typeof wanted?.endpoint === "string") {
+          // "this device": the client sends its own PushManager endpoint.
+          subscriptions = subscriptions.filter((s) => s.endpoint === wanted.endpoint);
+        }
         if (subscriptions.length === 0) return json({ error: "no subscription on this device" }, 409);
         const outcome = await deliverPush(env, subscriptions, testPushPayload(manifest.name));
         for (const endpoint of outcome.gone) await dirStub.removePushSubscription(endpoint);
@@ -315,7 +445,6 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
     if (url.pathname.startsWith("/agents")) return text("not found", 404);
 
     // ——— static PWA assets from the active channel's immutable deploy ———
-    if (!deploy) return text("This bot is not live yet.", 404, bot.channel === "preview" ? { "x-robots-tag": "noindex" } : {});
     if (request.method !== "GET" && request.method !== "HEAD") return text("method not allowed", 405);
 
     const path = assetPath(url.pathname);

@@ -193,11 +193,22 @@ export function shouldSendReplyPush(input: {
   text: string;
   hasVisibleConnection: boolean;
   alreadySent: boolean;
+  hasPendingApproval?: boolean;
 }): boolean {
   return (
     input.status === "completed" &&
     input.text.trim().length > 0 &&
     !input.hasVisibleConnection &&
-    !input.alreadySent
+    !input.alreadySent &&
+    !input.hasPendingApproval
   );
+}
+
+/**
+ * The ledger identity for a reply. Think continuation turns get new request
+ * ids but keep the same assistant message id, so the message id is the sound
+ * identity; fall back to requestId only for a result without a message id.
+ */
+export function replyPushLedgerKey(result: { requestId: string; message?: { id?: string } }): string {
+  return result.message?.id ? `message:${result.message.id}` : `request:${result.requestId}`;
 }

@@ -8,6 +8,7 @@ import {
   deliverPush,
   previewText,
   pushOptions,
+  replyPushLedgerKey,
   replyPushPayload,
   shouldSendReplyPush,
   testPushPayload,
@@ -101,6 +102,31 @@ test("gating: only completed, non-empty, foreground-free, not-already-sent repli
   assert.equal(shouldSendReplyPush({ ...base, status: "error" }), false);
   assert.equal(shouldSendReplyPush({ ...base, text: "   \n" }), false);
   assert.equal(shouldSendReplyPush({ ...base, alreadySent: true }), false);
+  assert.equal(shouldSendReplyPush({ ...base, hasPendingApproval: true }), false);
+});
+
+test("reply ledger identity is the assistant message id: a continuation turn cannot double-push", () => {
+  const first = { requestId: "req-1", message: { id: "assistant-1" } };
+  const continuation = { requestId: "req-2", message: { id: "assistant-1" }, continuation: true };
+  assert.equal(replyPushLedgerKey(first), replyPushLedgerKey(continuation));
+  assert.equal(replyPushLedgerKey(first), "message:assistant-1");
+  assert.notEqual(replyPushLedgerKey(first), replyPushLedgerKey({ requestId: "req-3", message: { id: "assistant-2" } }));
+  // Simulate the real INSERT OR IGNORE ledger across first + continuation + recovery.
+  const claimed = new Set<string>();
+  const claim = (result: { requestId: string; message?: { id?: string } }) => {
+    const key = replyPushLedgerKey(result);
+    if (claimed.has(key)) return false;
+    claimed.add(key);
+    return true;
+  };
+  assert.equal(claim(first), true);
+  assert.equal(claim(continuation), false);
+  assert.equal(claim({ ...first, requestId: "recovered-replay" }), false);
+  // A failed send deletes the claim, so the recovered hook can claim it again.
+  claimed.delete(replyPushLedgerKey(first));
+  assert.equal(claim(continuation), true);
+  // A result without a message id falls back to its request id.
+  assert.equal(replyPushLedgerKey({ requestId: "only-request" }), "request:only-request");
 });
 
 test("options are TTL 24h, urgency normal, VAPID, and no Topic", () => {

@@ -148,6 +148,16 @@ try {
   await page.click('.sheet button:has-text("Not now")');
   await page.waitForSelector(".sheet", { state: "detached" });
 
+  console.log("• theme survives reload (B2R)");
+  await page.locator(".side-foot .seg button", { hasText: "Dark" }).click();
+  check("dark theme applies immediately", await page.evaluate(() => document.documentElement.dataset.theme === "dark"));
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForSelector("#composerInput", { timeout: 30000 });
+  await page.waitForFunction(() => document.documentElement.dataset.theme === "dark", null, { timeout: 8000 });
+  check("dark theme survives reload", await page.evaluate(() => localStorage.getItem("ptech:theme:poppy") === "dark" && document.documentElement.dataset.theme === "dark"));
+  await page.locator(".side-foot .seg button", { hasText: "System" }).click();
+  await page.waitForFunction(() => document.documentElement.dataset.theme !== "dark");
+
   console.log("• chat: send → stream → complete → reload");
   const answer = await sendAndCapture(page, "In one sentence, what does PTech do?", "03-chat-1280");
   check("reply is real model text (PTech)", /PTech/i.test(answer.bots) && answer.bots.length > 40);
@@ -159,6 +169,9 @@ try {
   await page.waitForSelector(".turn-bot .prose", { timeout: 30000 });
   const afterReload = await state(page);
   check("conversation persists across reload", afterReload.bots.trim() === firstText.trim() && (await page.locator(".hist-name").count()) === 1);
+  const convForPreload = await page.evaluate(async () => (await (await fetch("/api/conversations")).json()).conversations[0].id);
+  const preloaded = await page.evaluate(async (id) => (await fetch(`/api/chat/${id}/get-messages`)).json(), convForPreload);
+  check("get-messages HTTP preload returns the persisted transcript", Array.isArray(preloaded) && preloaded.length >= 2 && preloaded.some((m) => m.role === "assistant"));
   await page.waitForTimeout(800);
   await shot(page, "04-reloaded-1280.png");
 
@@ -249,10 +262,11 @@ try {
 
   console.log("• preview/production isolation with the same visitor cookie");
   const prodCookies = await browser.cookies(PROD);
-  const visitorCookie = prodCookies.find((cookie) => cookie.name === "pt_bot_vid");
-  check("visitor cookie is HttpOnly + Secure + Lax", !!visitorCookie && visitorCookie.httpOnly && visitorCookie.secure && visitorCookie.sameSite === "Lax");
+  const visitorCookie = prodCookies.find((cookie) => cookie.name === "__Host-pt_bot_vid");
+  check("visitor cookie is the __Host- form, HttpOnly + Secure + Lax, host-only", !!visitorCookie && visitorCookie.httpOnly && visitorCookie.secure && visitorCookie.sameSite === "Lax" && !visitorCookie.domain.startsWith(".") && visitorCookie.path === "/");
+  check("the pre-B2R cookie name is gone", prodCookies.some((cookie) => cookie.name === "pt_bot_vid") === false);
   const prodConvCount = (await page.locator(".hist-name").count());
-  await browser.addCookies([{ name: "pt_bot_vid", value: visitorCookie.value, domain: new URL(PREVIEW).hostname, path: "/", httpOnly: true, secure: true, sameSite: "Lax" }]);
+  await browser.addCookies([{ name: "__Host-pt_bot_vid", value: visitorCookie.value, domain: new URL(PREVIEW).hostname, path: "/", httpOnly: true, secure: true, sameSite: "Lax" }]);
   await page.goto(`${PREVIEW}/`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector("#composerInput");
   await page.waitForFunction(() => document.body.innerText.includes("What should we look at?"));
@@ -281,7 +295,7 @@ try {
   await anonPage.waitForFunction(() => document.body.innerText.includes("No conversations yet"));
   const anonConversations = await anonPage.evaluate(async () => (await fetch("/api/conversations")).json());
   check("second visitor starts with no conversations", anonConversations.conversations.length === 0);
-  const secondCookie = (await anonContext.cookies(PROD)).find((cookie) => cookie.name === "pt_bot_vid");
+  const secondCookie = (await anonContext.cookies(PROD)).find((cookie) => cookie.name === "__Host-pt_bot_vid");
   check("second visitor got a different visitor id", secondCookie.value.split(".")[0] !== visitorCookie.value.split(".")[0]);
   await shot(anonPage, "12-second-visitor-1280.png");
 

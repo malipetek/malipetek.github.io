@@ -28,13 +28,39 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: worker/pnpm-lock.yaml
+          cache-dependency-path: |
+            worker/pnpm-lock.yaml
+            bots-worker/pnpm-lock.yaml
+            sites-worker/pnpm-lock.yaml
 
-      - name: Install
+      - name: Install worker
         run: pnpm --dir worker install --frozen-lockfile --ignore-workspace
 
-      - name: Typecheck
+      - name: Install bots-worker
+        run: pnpm --dir bots-worker install --frozen-lockfile --ignore-workspace
+
+      - name: Install sites-worker
+        run: pnpm --dir sites-worker install --frozen-lockfile --ignore-workspace
+
+      # The icon/shell test fixture is a real build. Chromium is only needed
+      # for its Playwright icon rasterisation; the suite itself is headless.
+      - name: Install Chromium for the bots-worker build fixture
+        run: pnpm --dir bots-worker exec playwright-core install chromium
+
+      - name: Build Poppy shell fixture
+        run: node bots-worker/scripts/build.mjs poppy
+
+      - name: Typecheck worker
         run: pnpm --dir worker run typecheck
 
-      - name: Unit tests
+      - name: Unit tests (worker)
         run: pnpm --dir worker run test:unit
+
+      - name: Typecheck bots-worker
+        run: pnpm --dir bots-worker run typecheck
+
+      - name: Unit tests (bots-worker)
+        run: pnpm --dir bots-worker run test
+
+      - name: Typecheck sites-worker
+        run: pnpm --dir sites-worker run typecheck
