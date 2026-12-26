@@ -34,6 +34,7 @@ browser ── *.ptechsolutions.dev ──▶ malipetek-sites ──BOTS──�
 | `worker/test/bots-routing.test.ts` | sites-worker routing + site regression tests |
 | `test/browser-e2e.mjs` | B2 deployed acceptance: chat, reload, installability, isolation, offline, 404 |
 | `test/notifications-e2e.mjs` | B3 deployed acceptance (real FCM push, presence gate, click, cold link, states) |
+| `test/notifications-closed-tab.mjs` | B3 closed-tab probe: reply push arrives after the last page is closed (6 checks) |
 | `test/push.test.ts`, `sw-b3.test.ts`, `push-auth.test.ts` | preview/payload/gating/pruning, service-worker handlers, push API authz |
 
 ## Data
@@ -142,7 +143,7 @@ production pointer forward/back is one D1 UPDATE (`promote` / `rollback`), verif
 B3 unit tests: 30 in `pnpm test` (adds `push.test.ts` 7, `sw-b3.test.ts` 5, `push-auth.test.ts` 3).
 Deployed B3 E2E: `node test/notifications-e2e.mjs` — 73 checks / 20 screenshots, real Chrome +
 FCM; includes presence gating, multi-tab de-dupe, notificationclick + cold ?c=, deleted
-conversation, authz, state panels, error rows. See PTechGroup/ptechsolutions `docs/bots/b3.md`.
+conversation, authz, state panels, error rows. Closed-tab probe `node test/notifications-closed-tab.mjs` — 6 checks. See PTechGroup/ptechsolutions `docs/bots/b3.md`.
 
 ## Deliberate B2 scope
 
