@@ -1,0 +1,12 @@
+{
+  // A fixture that mirrors malipetek-sites' *shape*: it owns the wildcard host,
+  // serves sites exactly as today (GET/HEAD only), and adds one branch that
+  // forwards a bot host to the bots Worker through a service binding.
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "malipetek-sites-spike",
+  "main": "index.ts",
+  "compatibility_date": "2026-09-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "services": [{ "binding": "BOTS", "service": "ptechsolutions-bots-spike" }],
+  "vars": { "BOT_SLUGS": "spike" }
+}
