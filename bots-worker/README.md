@@ -149,8 +149,8 @@ production pointer forward/back is one D1 UPDATE (`promote` / `rollback`), verif
   about success. `navigator.permissions.query({name:"notifications"}).onchange` and a
   visibility-resync keep the bell honest.
 
-B3 unit tests were 30 at B3; after B2R `pnpm test` is 49.
-Deployed B3 E2E: `node test/notifications-e2e.mjs` — 73 checks / 20 screenshots, real Chrome +
+B3 unit tests were 30 at B3; after B2R + the B3-review follow-up `pnpm test` is 55.
+Deployed B3 E2E: `node test/notifications-e2e.mjs` — 74 checks / 20 screenshots, real Chrome +
 FCM; includes presence gating, multi-tab de-dupe, notificationclick + cold ?c=, deleted
 conversation, authz, state panels, error rows. Closed-tab probe `node test/notifications-closed-tab.mjs` — 6 checks. See PTechGroup/ptechsolutions `docs/bots/b3.md`.
 
@@ -188,7 +188,7 @@ conversation, authz, state panels, error rows. Closed-tab probe `node test/notif
   0071 triggers + `siteSlugFree`), build-hash and SW-behaviour tests. The previously silent
   conditional icon test now fails if the build fixture is absent; `worker-ci.yml` runs
   worker + bots-worker + sites-worker typecheck/tests and builds the Poppy fixture (Chromium
-  installed for the icon rasteriser). CI test counts: bots-worker 49, worker 710.
+  installed for the icon rasteriser). CI test counts: bots-worker 55, worker 710.
 - **Link policy (#9)** — `safeHref` rejects backslashes and `%5c` and validates relative hrefs
   via URL parsing against the app origin; vector test added.
 - **Deploy gate (#10)** — `/api/*` and chat require the channel pointer as well as state=ready;
@@ -198,8 +198,13 @@ conversation, authz, state panels, error rows. Closed-tab probe `node test/notif
 - **Deploy integrity/docs (#12/#13)** — deploy id = 32-hex hash recomputed on deploy/promote,
   slug + every blob presence verified; README DO-name and copy drift fixed; this README uses
   the actual `v2:` name and not-live copy.
-- **B3 preserved** — B2 browser E2E 53 checks + B3 notifications E2E 73 checks / 20 shots and
-  the 6-check closed-tab probe pass on the B2R build. No pricing/paywall/billing changes.
+- **B3 review follow-up** — continuation ledger keyed by assistant message id (hook-level test in
+  `test/agent-push.test.ts`), claim release on failure, stale-list refetch after notificationclick,
+  single click postMessage, per-device test push, permission re-read on visibility/focus,
+  20s presence heartbeat + 90s TTL, SW same-origin URL/icon checks, non-vacuous granted-copy E2E
+  and a tab-trap check. **B3 preserved** — B2 browser E2E 54 checks + B3 notifications E2E 74
+  checks / 20 shots and the 6-check closed-tab probe pass on the B2R build. No pricing/paywall/
+  billing changes.
 
 ## Deliberate B2 scope
 
@@ -214,6 +219,6 @@ conversation, authz, state panels, error rows. Closed-tab probe `node test/notif
 
 ## Checks (B2 result, 2026-12-26)
 
-- `pnpm typecheck` clean; `pnpm test` — 49 tests pass after B2R (B2 baseline was 15).
+- `pnpm typecheck` clean; `pnpm test` — 55 tests pass after B2R (B2 baseline was 15).
 - `worker`: `tsc --noEmit` clean; `node --test test/bots-routing.test.ts` — 12 routing/site tests pass.
 - `pnpm test:browser` — 50 checks, 13 screenshots, zero console errors/warnings against the deployed channels.

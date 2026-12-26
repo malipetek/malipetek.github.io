@@ -405,8 +405,17 @@ try {
       waitUntil() {},
     });
   });
-  await page.waitForTimeout(600);
-  check("a deleted conversation falls back to the newest chat", (await activeTitle()) === "Another conversation");
+  let deletedFallback = false;
+  try {
+    await page.waitForFunction(async () => {
+      const list = (await (await fetch("/api/conversations")).json()).conversations;
+      const active = document.querySelector(".hist-row.is-active .hist-open")?.textContent?.trim();
+      return list.length > 0 && active === list[0].title;
+    }, null, { timeout: 5000 });
+    deletedFallback = true;
+  } catch {}
+  if (!deletedFallback) console.log("  deleted fallback state:", await activeTitle(), (await conversationsOf(page)).map((c) => c.title));
+  check("a deleted conversation falls back to the newest chat (fresh list)", deletedFallback);
   check("a deleted conversation announces politely", (await page.locator("#a11y-polite").innerText()).includes("That conversation is no longer available."));
 
   await page.goto(`${BASE}/?c=${conv1.id}`, { waitUntil: "domcontentloaded" });
