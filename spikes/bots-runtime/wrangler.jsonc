@@ -1,0 +1,21 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  // B1 spike only. Not deployed and not routed: malipetek-sites reaches this
+  // Worker through a service binding (see fixtures/sites-worker).
+  "name": "ptechsolutions-bots-spike",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-09-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [{ "name": "BotAgent", "class_name": "BotAgent" }]
+  },
+  "migrations": [{ "tag": "bots-spike-v1", "new_sqlite_classes": ["BotAgent"] }],
+  "assets": {
+    "directory": "./public",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/agents/*"]
+  },
+  // Local e2e only: the mock model streams without an account. Set
+  // SPIKE_MODEL=gateway plus BYO_* in .dev.vars to use a real gateway.
+  "vars": { "SPIKE_MODEL": "mock" }
+}

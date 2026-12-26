@@ -1,0 +1,14 @@
+# Local-only values for `wrangler dev` (the real .dev.vars is gitignored).
+# Generate VAPID with: node -e "import('web-push').then(m=>console.log(m.generateVAPIDKeys()))"
+SESSION_SECRET=<32 random bytes, base64url>
+VAPID_PUBLIC_KEY=<from generateVAPIDKeys()>
+VAPID_PRIVATE_KEY=<from generateVAPIDKeys()>
+VAPID_SUBJECT=mailto:spike@ptechsolutions.dev
+SPIKE_MODEL=mock
+
+# Optional: a real BYO AI Gateway round trip (set SPIKE_MODEL=gateway).
+# Per-bot secret in production; never committed.
+# BYO_ACCOUNT_ID=<customer account id>
+# BYO_API_TOKEN=<gateway-scoped token: Individual AI Gateway Run>
+# BYO_GATEWAY=<gateway id>
+# BYO_MODEL=@cf/zai-org/glm-4.7-flash

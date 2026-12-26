@@ -1,0 +1,7 @@
+{
+  "name": "PTech Bot — B1 runtime spike",
+  "short_name": "Bot spike",
+  "start_url": "/",
+  "display": "standalone",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
