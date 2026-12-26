@@ -74,3 +74,59 @@ export async function r2Exists(key) {
   await response.arrayBuffer(); // release the body; we only need existence here
   return true;
 }
+
+/** Render one SQLite literal for the no-parameter multi-statement D1 API path. */
+export function sqlLiteral(value) {
+  if (value === null || value === undefined) return "NULL";
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw new Error("D1 batch: non-finite number parameter");
+    return String(value);
+  }
+  if (typeof value === "boolean") return value ? "1" : "0";
+  if (typeof value === "string") return `'${value.replaceAll("'", "''")}'`;
+  throw new Error(`D1 batch: unsupported parameter type ${typeof value}`);
+}
+
+/**
+ * D1's REST query endpoint accepts multiple SQL statements only without bound
+ * parameters (code 7400 otherwise). Render the statements safely and send them
+ * as one request; D1 runs them sequentially in one SQLite transaction, so a
+ * failing assertion rolls every earlier write back.
+ */
+export function renderSqlBatch(statements) {
+  const parts = statements.map((statement, statementIndex) => {
+    const params = statement.params ?? [];
+    let index = 0;
+    let inString = false;
+    let out = "";
+    for (let pos = 0; pos < statement.sql.length; pos += 1) {
+      const ch = statement.sql[pos];
+      if (ch === "'") {
+        if (inString && statement.sql[pos + 1] === "'") { out += "''"; pos += 1; continue; }
+        inString = !inString;
+        out += ch;
+        continue;
+      }
+      if (ch === "?" && !inString) {
+        if (index >= params.length) throw new Error(`D1 batch: too few parameters for statement ${statementIndex + 1}`);
+        out += sqlLiteral(params[index++]);
+      } else out += ch;
+    }
+    if (index !== params.length) throw new Error(`D1 batch: ${params.length} parameters for ${index} placeholders in statement ${statementIndex + 1}`);
+    return out;
+  });
+  return `${parts.join(";\n")};`;
+}
+
+/** Execute multiple statements in one D1 transaction (D1 REST multi-statement path). */
+export async function d1Batch(statements) {
+  if (!Array.isArray(statements) || statements.length === 0) return [];
+  const body = await api(`/accounts/${ACCOUNT}/d1/database/${D1_ID}/query`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ sql: renderSqlBatch(statements) }),
+  });
+  const results = body.result ?? [];
+  if (results.length !== statements.length) throw new Error(`D1 batch returned ${results.length} results for ${statements.length} statements`);
+  return results;
+}

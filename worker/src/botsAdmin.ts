@@ -617,10 +617,45 @@ function modelWriteLock(row: BotRowFull, active: BuildRow | null): never | null 
   return null;
 }
 
+/* B5R — every optimistic route batch ends/guards with a CHECK-constrained row.
+   An UPDATE/DELETE that matched zero rows leaves changes()===0, the guard INSERT
+   violates b5_write_guard_changed, and D1 rolls the whole batch back. */
+function writeGuard(db: any) {
+  return db.prepare('INSERT INTO _b5_write_guards (ok) SELECT CASE WHEN changes() = 1 THEN 1 ELSE 0 END');
+}
+function clearWriteGuards(db: any) {
+  return db.prepare('DELETE FROM _b5_write_guards');
+}
+function isWriteGuardAbort(error: unknown): boolean {
+  return /b5_write_guard_changed|_b5_write_guards/i.test(String((error as { message?: string })?.message ?? error));
+}
+
+/** After a guarded D1 batch rolled back, re-read the row and return the real 409. */
+async function failGuardedConflict(env: any, projectId: string, slug: string, baseRev: number, expectedCredentialVersion: number | null): Promise<never> {
+  const fresh = await botRowOf(env, projectId, slug);
+  if (await activeBuildOf(env, slug)) fail(409, 'build_active', LOCK_BUILD);
+  if (fresh.manifest_rev !== baseRev) fail(409, 'revision_conflict', 'This bot changed while you were editing. Reload and try again.');
+  const credential = await getGatewayCredential(env.DB, slug);
+  if ((credential?.version ?? null) !== expectedCredentialVersion) {
+    fail(409, 'credential_changed', 'The stored credential changed while this dialog was open. Close it, reload, and check the current version.');
+  }
+  if (fresh.state === 'archived') fail(409, 'state_not_editable', `Restore ${fresh.name} to paused to change its model connection.`);
+  if (fresh.state === 'failed') fail(409, 'state_not_editable', `Reactivate ${fresh.name} to change its model connection.`);
+  fail(409, 'state_changed', 'This bot changed while this dialog was open. Close it, reload, and check the current connection.');
+}
+
 /* —————————————————————————————— routes —————————————————————————————— */
 
 const BOT_JSON_LIMIT = 40 * 1024;
 const GATEWAY_JSON_LIMIT = 16 * 1024;
+const MANIFEST_BYTES_LIMIT = 32 * 1024;
+
+/** One UTF-8 byte cap for create and save (not UTF-16 code units). */
+function manifestBytesError(value: unknown): string | null {
+  return new TextEncoder().encode(JSON.stringify(value ?? null)).length > MANIFEST_BYTES_LIMIT
+    ? 'Keep the manifest to 32 KB or less.'
+    : null;
+}
 
 type RouteHandler = (c: Context<any>) => Promise<Response>;
 const route = (fn: RouteHandler) => async (c: Context<any>) => {
@@ -673,7 +708,8 @@ export function registerBotAdminRoutes(app: Hono<any>) {
     const slug = typeof body.slug === 'string' ? body.slug.trim() : body.slug;
     const slugMessage = slugError(slug);
     if (slugMessage) fail(422, 'validation_failed', 'Check the fields and try again.', { slug: slugMessage });
-    if (typeof body.manifest === 'object' && body.manifest && JSON.stringify(body.manifest).length > 32768) fail(422, 'validation_failed', 'Manifest is too large.', { manifest: 'Keep the manifest to 32 KB or less.' });
+    const postSizeError = manifestBytesError(body.manifest);
+    if (postSizeError) fail(422, 'validation_failed', 'Manifest is too large.', { manifest: postSizeError });
     const normalized = normalizeDraftManifest(body.manifest, slug as string, null, true);
     if (Object.keys(normalized.fields).length) fail(422, 'validation_failed', 'Check the fields and try again.', normalized.fields);
     const taken = await c.env.DB.prepare('SELECT 1 AS one FROM bots WHERE slug = ? UNION ALL SELECT 1 AS one FROM sites WHERE slug = ? LIMIT 1').bind(slug, slug).first();
@@ -710,6 +746,8 @@ export function registerBotAdminRoutes(app: Hono<any>) {
     if (active) fail(409, 'build_active', LOCK_BUILD);
     if (row.state === 'archived' || row.state === 'failed') fail(409, 'state_not_editable', row.state === 'archived' ? `Restore ${row.name} to paused before editing.` : `Reactivate ${row.name} before editing.`);
     const body = await readJson(c, BOT_JSON_LIMIT);
+    const putSizeError = manifestBytesError(body.manifest);
+    if (putSizeError) fail(422, 'validation_failed', 'Manifest is too large.', { manifest: putSizeError });
     if (typeof body.baseRev !== 'number' || !Number.isInteger(body.baseRev)) fail(422, 'validation_failed', 'Check the fields and try again.', { baseRev: 'Reload the bot and try again.' });
     if (body.baseRev !== row.manifest_rev) fail(409, 'revision_conflict', 'This bot changed while you were editing. Reload and try again.');
     const old = manifestFromText(row.manifest);
@@ -741,19 +779,32 @@ export function registerBotAdminRoutes(app: Hono<any>) {
     const actor = actorOf(c);
     const id = crypto.randomUUID();
     const manifestSha = await sha256Hex(row.manifest);
+    let batchResults: any[] = [];
     try {
-      await c.env.DB.batch([
+      batchResults = await c.env.DB.batch([
         c.env.DB.prepare(
           `INSERT INTO bot_builds (id, slug, status, manifest, manifest_sha, deploy_id, error, requested_by, requested_at, started_at, finished_at)
-           VALUES (?, ?, 'queued', ?, ?, NULL, NULL, ?, ?, NULL, NULL)`,
-        ).bind(id, row.slug, row.manifest, manifestSha, actor.email ?? actor.id, now),
+           SELECT ?, ?, 'queued', ?, ?, NULL, NULL, ?, ?, NULL, NULL
+            WHERE EXISTS (SELECT 1 FROM bots WHERE slug = ? AND project_id = ? AND state = 'ready')
+              AND NOT EXISTS (SELECT 1 FROM bot_builds WHERE slug = ? AND status IN ('queued', 'building'))`,
+        ).bind(id, row.slug, row.manifest, manifestSha, actor.email ?? actor.id, now, row.slug, project.id, row.slug),
         c.env.DB.prepare(
-          'INSERT INTO bot_events (slug, project_id, action, actor, actor_role, via, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        ).bind(row.slug, project.id, 'build_requested', actor.email ?? actor.id, actor.role, actor.via, JSON.stringify({ buildId: id, manifestSha }), now),
+          `INSERT INTO bot_events (slug, project_id, action, actor, actor_role, via, detail, created_at)
+           SELECT ?, ?, 'build_requested', ?, ?, ?, ?, ?
+            WHERE changes() = 1`,
+        ).bind(row.slug, project.id, actor.email ?? actor.id, actor.role, actor.via, JSON.stringify({ buildId: id, manifestSha }), now),
       ]);
     } catch (error) {
       if (/UNIQUE|bot_builds_one_active/i.test(String((error as Error)?.message ?? ''))) fail(409, 'build_active', LOCK_BUILD);
       throw error;
+    }
+    if (!batchResults[0]?.meta?.changes) {
+      if (await activeBuildOf(c.env, row.slug)) fail(409, 'build_active', LOCK_BUILD);
+      const fresh = await botRowOf(c.env, project.id, row.slug);
+      if (fresh.state !== 'ready') {
+        fail(409, 'bot_not_ready', fresh.state === 'paused' ? `Resume ${fresh.name} to build and test a preview.` : fresh.state === 'archived' ? `Restore ${fresh.name} to paused before building a preview.` : 'This bot is not ready to build.');
+      }
+      fail(409, 'build_active', LOCK_BUILD);
     }
     return detailResponse(c, c.env, project, row.slug, 202);
   }));
@@ -772,9 +823,13 @@ export function registerBotAdminRoutes(app: Hono<any>) {
     const nextPreview = row.production_deploy;
     const nextManifest = nextPreview ? row.production_manifest : null;
     const result = await c.env.DB.prepare(
-      `UPDATE bots SET preview_deploy = ?, preview_manifest = ?, updated_at = ? WHERE slug = ? AND project_id = ? AND preview_deploy = ? AND state = 'ready'`,
-    ).bind(nextPreview, nextManifest, Date.now(), row.slug, project.id, row.preview_deploy).run();
-    if (!result.meta.changes) fail(409, 'preview_changed', 'The preview changed while you were looking at it. Reload and try again.');
+      `UPDATE bots SET preview_deploy = ?, preview_manifest = ?, updated_at = ? WHERE slug = ? AND project_id = ? AND preview_deploy = ? AND state = 'ready'
+         AND NOT EXISTS (SELECT 1 FROM bot_builds WHERE slug = ? AND status IN ('queued', 'building'))`,
+    ).bind(nextPreview, nextManifest, Date.now(), row.slug, project.id, row.preview_deploy, row.slug).run();
+    if (!result.meta.changes) {
+      if (await activeBuildOf(c.env, row.slug)) fail(409, 'build_active', LOCK_BUILD);
+      fail(409, 'preview_changed', 'The preview changed while you were looking at it. Reload and try again.');
+    }
     await recordEvent(c.env, row, 'discard_preview', actorOf(c), { from: row.preview_deploy, to: nextPreview });
     return detailResponse(c, c.env, project, row.slug);
   }));
@@ -800,9 +855,13 @@ export function registerBotAdminRoutes(app: Hono<any>) {
     const now = Date.now();
     const result = await c.env.DB.prepare(
       `UPDATE bots SET production_deploy = preview_deploy, production_manifest = preview_manifest, updated_at = ?
-        WHERE slug = ? AND project_id = ? AND state = 'ready' AND preview_deploy = ?`,
-    ).bind(now, row.slug, project.id, body.deployId).run();
-    if (!result.meta.changes) fail(409, 'state_changed', 'This bot changed while you were looking at it. Reload to see its current state.');
+        WHERE slug = ? AND project_id = ? AND state = 'ready' AND preview_deploy = ?
+          AND NOT EXISTS (SELECT 1 FROM bot_builds WHERE slug = ? AND status IN ('queued', 'building'))`,
+    ).bind(now, row.slug, project.id, body.deployId, row.slug).run();
+    if (!result.meta.changes) {
+      if (await activeBuildOf(c.env, row.slug)) fail(409, 'build_active', LOCK_BUILD);
+      fail(409, 'state_changed', 'This bot changed while you were looking at it. Reload to see its current state.');
+    }
     await recordEvent(c.env, row, 'publish', actorOf(c), { from: row.production_deploy, to: row.preview_deploy });
     return detailResponse(c, c.env, project, row.slug);
   }));
@@ -820,9 +879,13 @@ export function registerBotAdminRoutes(app: Hono<any>) {
     if (!deploy.manifest || !(await deployAvailability(c.env, row.slug, deploy))) fail(409, 'deploy_unavailable', 'This deploy can’t be rolled back safely because its manifest snapshot or files are missing.');
     const now = Date.now();
     const result = await c.env.DB.prepare(
-      `UPDATE bots SET production_deploy = ?, production_manifest = ?, updated_at = ? WHERE slug = ? AND project_id = ? AND state = 'ready'`,
-    ).bind(deploy.id, deploy.manifest, now, row.slug, project.id).run();
-    if (!result.meta.changes) fail(409, 'state_changed', 'This bot changed while you were looking at it. Reload to see its current state.');
+      `UPDATE bots SET production_deploy = ?, production_manifest = ?, updated_at = ? WHERE slug = ? AND project_id = ? AND state = 'ready'
+         AND NOT EXISTS (SELECT 1 FROM bot_builds WHERE slug = ? AND status IN ('queued', 'building'))`,
+    ).bind(deploy.id, deploy.manifest, now, row.slug, project.id, row.slug).run();
+    if (!result.meta.changes) {
+      if (await activeBuildOf(c.env, row.slug)) fail(409, 'build_active', LOCK_BUILD);
+      fail(409, 'state_changed', 'This bot changed while you were looking at it. Reload to see its current state.');
+    }
     await recordEvent(c.env, row, 'rollback', actorOf(c), { from: row.production_deploy, to: deploy.id });
     return detailResponse(c, c.env, project, row.slug);
   }));
@@ -836,8 +899,12 @@ export function registerBotAdminRoutes(app: Hono<any>) {
     if (body.expectState !== row.state) fail(409, 'state_changed', 'This bot changed while you were looking at it. Reload to see its current state.');
     if (row.state !== 'ready') fail(409, 'state_invalid', 'Only a ready bot with a deploy can be paused.');
     if (!row.preview_deploy && !row.production_deploy) fail(409, 'state_invalid', 'Build a preview before pausing this bot.');
-    const result = await c.env.DB.prepare(`UPDATE bots SET state = 'paused', updated_at = ? WHERE slug = ? AND project_id = ? AND state = 'ready'`).bind(Date.now(), row.slug, project.id).run();
-    if (!result.meta.changes) fail(409, 'state_changed', 'This bot changed while you were looking at it. Reload to see its current state.');
+    const result = await c.env.DB.prepare(`UPDATE bots SET state = 'paused', updated_at = ? WHERE slug = ? AND project_id = ? AND state = 'ready'
+      AND NOT EXISTS (SELECT 1 FROM bot_builds WHERE slug = ? AND status IN ('queued', 'building'))`).bind(Date.now(), row.slug, project.id, row.slug).run();
+    if (!result.meta.changes) {
+      if (await activeBuildOf(c.env, row.slug)) fail(409, 'build_active', LOCK_BUILD);
+      fail(409, 'state_changed', 'This bot changed while you were looking at it. Reload to see its current state.');
+    }
     await recordEvent(c.env, row, 'pause', actorOf(c));
     return detailResponse(c, c.env, project, row.slug);
   }));
@@ -850,8 +917,12 @@ export function registerBotAdminRoutes(app: Hono<any>) {
     if (await activeBuildOf(c.env, row.slug)) fail(409, 'build_active', LOCK_BUILD);
     if (body.expectState !== row.state) fail(409, 'state_changed', 'This bot changed while you were looking at it. Reload to see its current state.');
     if (row.state !== 'paused' && row.state !== 'failed') fail(409, 'state_invalid', 'Only a paused or unavailable bot can be resumed.');
-    const result = await c.env.DB.prepare(`UPDATE bots SET state = 'ready', updated_at = ? WHERE slug = ? AND project_id = ? AND state = ?`).bind(Date.now(), row.slug, project.id, row.state).run();
-    if (!result.meta.changes) fail(409, 'state_changed', 'This bot changed while you were looking at it. Reload to see its current state.');
+    const result = await c.env.DB.prepare(`UPDATE bots SET state = 'ready', updated_at = ? WHERE slug = ? AND project_id = ? AND state = ?
+      AND NOT EXISTS (SELECT 1 FROM bot_builds WHERE slug = ? AND status IN ('queued', 'building'))`).bind(Date.now(), row.slug, project.id, row.state, row.slug).run();
+    if (!result.meta.changes) {
+      if (await activeBuildOf(c.env, row.slug)) fail(409, 'build_active', LOCK_BUILD);
+      fail(409, 'state_changed', 'This bot changed while you were looking at it. Reload to see its current state.');
+    }
     await recordEvent(c.env, row, 'resume', actorOf(c));
     return detailResponse(c, c.env, project, row.slug);
   }));
@@ -865,8 +936,12 @@ export function registerBotAdminRoutes(app: Hono<any>) {
     if (body.expectState !== row.state) fail(409, 'state_changed', 'This bot changed while you were looking at it. Reload to see its current state.');
     if (row.state === 'archived') fail(409, 'state_invalid', 'This bot is already archived.');
     if (!['ready', 'paused', 'failed'].includes(row.state)) fail(409, 'state_invalid', 'This bot cannot be archived.');
-    const result = await c.env.DB.prepare(`UPDATE bots SET state = 'archived', updated_at = ? WHERE slug = ? AND project_id = ? AND state = ?`).bind(Date.now(), row.slug, project.id, row.state).run();
-    if (!result.meta.changes) fail(409, 'state_changed', 'This bot changed while you were looking at it. Reload to see its current state.');
+    const result = await c.env.DB.prepare(`UPDATE bots SET state = 'archived', updated_at = ? WHERE slug = ? AND project_id = ? AND state = ?
+      AND NOT EXISTS (SELECT 1 FROM bot_builds WHERE slug = ? AND status IN ('queued', 'building'))`).bind(Date.now(), row.slug, project.id, row.state, row.slug).run();
+    if (!result.meta.changes) {
+      if (await activeBuildOf(c.env, row.slug)) fail(409, 'build_active', LOCK_BUILD);
+      fail(409, 'state_changed', 'This bot changed while you were looking at it. Reload to see its current state.');
+    }
     await recordEvent(c.env, row, 'archive', actorOf(c));
     return detailResponse(c, c.env, project, row.slug);
   }));
@@ -878,8 +953,12 @@ export function registerBotAdminRoutes(app: Hono<any>) {
     if (typeof body.expectState !== 'string') fail(422, 'validation_failed', 'Reload the bot and try again.', { expectState: 'Reload the bot and try again.' });
     if (body.expectState !== row.state) fail(409, 'state_changed', 'This bot changed while you were looking at it. Reload to see its current state.');
     if (row.state !== 'archived') fail(409, 'state_invalid', 'Only an archived bot can be restored.');
-    const result = await c.env.DB.prepare(`UPDATE bots SET state = 'paused', updated_at = ? WHERE slug = ? AND project_id = ? AND state = 'archived'`).bind(Date.now(), row.slug, project.id).run();
-    if (!result.meta.changes) fail(409, 'state_changed', 'This bot changed while you were looking at it. Reload to see its current state.');
+    const result = await c.env.DB.prepare(`UPDATE bots SET state = 'paused', updated_at = ? WHERE slug = ? AND project_id = ? AND state = 'archived'
+      AND NOT EXISTS (SELECT 1 FROM bot_builds WHERE slug = ? AND status IN ('queued', 'building'))`).bind(Date.now(), row.slug, project.id, row.slug).run();
+    if (!result.meta.changes) {
+      if (await activeBuildOf(c.env, row.slug)) fail(409, 'build_active', LOCK_BUILD);
+      fail(409, 'state_changed', 'This bot changed while you were looking at it. Reload to see its current state.');
+    }
     await recordEvent(c.env, row, 'restore', actorOf(c));
     return detailResponse(c, c.env, project, row.slug);
   }));
@@ -933,6 +1012,7 @@ export function registerBotAdminRoutes(app: Hono<any>) {
           WHERE slug = ? AND project_id = ? AND manifest_rev = ? AND state IN ('ready', 'paused')
             AND NOT EXISTS (SELECT 1 FROM bot_builds WHERE slug = ? AND status IN ('queued', 'building'))`,
       ).bind(JSON.stringify(next), next.name, nextRev, now, now, row.slug, project.id, body.baseRev, row.slug),
+      writeGuard(c.env.DB),
     ];
     if (existing) {
       statements.push(c.env.DB.prepare(
@@ -945,12 +1025,17 @@ export function registerBotAdminRoutes(app: Hono<any>) {
          VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
       ).bind(row.slug, accountId, gateway, model, apiTokenRef, encrypted.ciphertext, encrypted.iv, now, now));
     }
+    statements.push(writeGuard(c.env.DB));
     statements.push(c.env.DB.prepare(
       'INSERT INTO bot_events (slug, project_id, action, actor, actor_role, via, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     ).bind(row.slug, project.id, 'gateway_saved', actor.email ?? actor.id, actor.role, actor.via, JSON.stringify({ accountId, gateway, model, apiTokenRef, version: nextVersion }), now));
-    const results = await c.env.DB.batch(statements);
-    if (!results[0]?.meta?.changes) fail(409, 'revision_conflict', 'This bot changed while you edited. Reload the bot and try again.');
-    if (results[1] && !results[1].meta?.changes) fail(409, 'credential_changed', 'The stored credential changed while this dialog was open. Close it, reload, and check the current version.');
+    statements.push(clearWriteGuards(c.env.DB));
+    try {
+      await c.env.DB.batch(statements);
+    } catch (error) {
+      if (!isWriteGuardAbort(error)) throw error;
+      return await failGuardedConflict(c.env, project.id, row.slug, body.baseRev, body.expectedCredentialVersion);
+    }
     return detailResponse(c, c.env, project, row.slug);
   }));
 
@@ -980,9 +1065,13 @@ export function registerBotAdminRoutes(app: Hono<any>) {
     const now = Date.now();
     const result = await c.env.DB.prepare(
       `UPDATE bot_gateway_credentials SET token_ciphertext = ?, token_iv = ?, version = version + 1, updated_at = ?
-        WHERE slug = ? AND version = ? AND account_id = ? AND gateway_id = ? AND model_id = ? AND token_ref = ?`,
-    ).bind(encrypted.ciphertext, encrypted.iv, now, row.slug, body.expectedVersion, record.accountId, record.gateway, record.model, record.apiTokenRef).run();
-    if (!result.meta.changes) fail(409, 'credential_changed', 'The stored credential changed while this dialog was open. Close it, reload, and check the current version.');
+        WHERE slug = ? AND version = ? AND account_id = ? AND gateway_id = ? AND model_id = ? AND token_ref = ?
+          AND NOT EXISTS (SELECT 1 FROM bot_builds WHERE slug = ? AND status IN ('queued', 'building'))`,
+    ).bind(encrypted.ciphertext, encrypted.iv, now, row.slug, body.expectedVersion, record.accountId, record.gateway, record.model, record.apiTokenRef, row.slug).run();
+    if (!result.meta.changes) {
+      if (await activeBuildOf(c.env, row.slug)) fail(409, 'build_active', LOCK_BUILD);
+      fail(409, 'credential_changed', 'The stored credential changed while this dialog was open. Close it, reload, and check the current version.');
+    }
     const actor = actorOf(c);
     await recordEvent(c.env, row, 'gateway_token_rotated', actor, {
       accountId: record.accountId, gateway: record.gateway, model: record.model, apiTokenRef: record.apiTokenRef, version: body.expectedVersion + 1,
@@ -1004,8 +1093,11 @@ export function registerBotAdminRoutes(app: Hono<any>) {
     const record = await getGatewayCredential(c.env.DB, row.slug);
     if (!record) fail(409, 'not_configured', 'There is no stored gateway credential to clear. Reload the bot to see its current connection.');
     if (record.version !== body.expectedVersion) fail(409, 'credential_changed', 'The stored credential changed while this dialog was open. Close it, reload, and check the current version.');
-    const result = await c.env.DB.prepare('DELETE FROM bot_gateway_credentials WHERE slug = ? AND version = ?').bind(row.slug, body.expectedVersion).run();
-    if (!result.meta.changes) fail(409, 'credential_changed', 'The stored credential changed while this dialog was open. Close it, reload, and check the current version.');
+    const result = await c.env.DB.prepare('DELETE FROM bot_gateway_credentials WHERE slug = ? AND version = ? AND NOT EXISTS (SELECT 1 FROM bot_builds WHERE slug = ? AND status IN (\'queued\', \'building\'))').bind(row.slug, body.expectedVersion, row.slug).run();
+    if (!result.meta.changes) {
+      if (await activeBuildOf(c.env, row.slug)) fail(409, 'build_active', LOCK_BUILD);
+      fail(409, 'credential_changed', 'The stored credential changed while this dialog was open. Close it, reload, and check the current version.');
+    }
     await recordEvent(c.env, row, 'gateway_credential_cleared', actorOf(c), {
       accountId: record.accountId, gateway: record.gateway, model: record.model, apiTokenRef: record.apiTokenRef, version: record.version,
     });
@@ -1031,18 +1123,28 @@ export function registerBotAdminRoutes(app: Hono<any>) {
     if (!validateManifest(next)) fail(422, 'validation_failed', 'Check the fields and try again.', { model: 'That model binding is not valid.' });
     const now = Date.now();
     const actor = actorOf(c);
-    const results = await c.env.DB.batch([
+    const statements = [
       c.env.DB.prepare(
         `UPDATE bots SET manifest = ?, name = ?, manifest_rev = manifest_rev + 1, manifest_updated_at = ?, updated_at = ?
           WHERE slug = ? AND project_id = ? AND manifest_rev = ? AND state IN ('ready', 'paused')
             AND NOT EXISTS (SELECT 1 FROM bot_builds WHERE slug = ? AND status IN ('queued', 'building'))`,
       ).bind(JSON.stringify(next), next.name, now, now, row.slug, project.id, body.baseRev, row.slug),
-      c.env.DB.prepare('DELETE FROM bot_gateway_credentials WHERE slug = ?').bind(row.slug),
+      writeGuard(c.env.DB),
+      existing
+        ? c.env.DB.prepare('DELETE FROM bot_gateway_credentials WHERE slug = ? AND version = ?').bind(row.slug, existing.version)
+        : c.env.DB.prepare('DELETE FROM bot_gateway_credentials WHERE slug = ?').bind(row.slug),
+      c.env.DB.prepare('INSERT INTO _b5_write_guards (ok) SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM bot_gateway_credentials WHERE slug = ?) THEN 1 ELSE 0 END').bind(row.slug),
       c.env.DB.prepare(
         'INSERT INTO bot_events (slug, project_id, action, actor, actor_role, via, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       ).bind(row.slug, project.id, 'model_switched_demo', actor.email ?? actor.id, actor.role, actor.via, JSON.stringify({ provider: 'demo', model: DEMO_MODEL.model }), now),
-    ]);
-    if (!results[0]?.meta?.changes) fail(409, 'revision_conflict', 'This bot changed while you were editing. Reload and try again.');
+      clearWriteGuards(c.env.DB),
+    ];
+    try {
+      await c.env.DB.batch(statements);
+    } catch (error) {
+      if (!isWriteGuardAbort(error)) throw error;
+      return await failGuardedConflict(c.env, project.id, row.slug, body.baseRev, body.expectedCredentialVersion);
+    }
     return detailResponse(c, c.env, project, row.slug);
   }));
 }

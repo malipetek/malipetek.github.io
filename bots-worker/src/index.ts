@@ -234,15 +234,16 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
     // B5: content is served only from the channel's applied immutable snapshot.
     // The model connection is the one shared current value from the saved
     // working manifest (B4 addendum §15.4); it is never frozen into a deploy.
+    const deploy = bot.channel === "preview" ? row.preview_deploy : row.production_deploy;
+    // State is not enough: a new Admin-created draft has no pointer (and no
+    // snapshot) — it is simply not live. A pointer with a missing snapshot is
+    // the different, corrupt case below (500).
+    if (!deploy) return text("This bot is not live yet.", 404);
+
     const savedManifest = manifestOf(row);
     const snapshot = manifestFromText(bot.channel === "preview" ? row.preview_manifest : row.production_manifest);
     const manifest = savedManifest && snapshot ? effectiveChannelManifest(snapshot, savedManifest) : null;
     if (!manifest) return text("This bot is not packaged correctly.", 500);
-
-    const deploy = bot.channel === "preview" ? row.preview_deploy : row.production_deploy;
-    // State is not enough: seeded rows have no deploy yet. Gate the API and
-    // chat on the same ready state + channel pointer as the static shell.
-    if (!deploy) return text("This bot is not live yet.", 404);
 
     // ——— API —————————————————————————————————————————————————————
     if (url.pathname.startsWith("/api/")) {
