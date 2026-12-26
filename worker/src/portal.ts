@@ -151,7 +151,7 @@ import { INTEGRATION_DEEP_LINKS } from './onboarding.ts';
 import { listNativeOAuthProviders, startNativeOAuth } from './nativeOAuth.ts';
 import { accessRequestMail, agentLinks, googleIdentityEmail, inviteAgentPrompt, inviteFields, keyAgentPrompt } from './invite.ts';
 import { registerProjectCollaborationRoutes } from './projectCollaboration.ts';
-import { registerBotAdminRoutes } from './botsAdmin.ts';
+import { portalBotsFor, registerBotAdminRoutes, type PortalBotView } from './botsAdmin.ts';
 import { ensureRepo, useClientRepo, installationToken, verifyProjectGitHub } from './ghapp.ts';
 import { accessFor, authorizeWorkbenchRoute, canWorkProject, isSuperAdmin, ownsProject, projectScope, sealProjectSecret, openProjectSecret } from './projectAccess.ts';
 import { hasVaultKey } from './vault.ts';
@@ -2067,6 +2067,11 @@ portal.get('/portal/me', async (c) => {
   const floors = new Map((publishes.results ?? []).map((row) => [row.site_id, Math.max(0, row.floors)]));
   const identityShots = await latestShotsByProject(env, projectIds, siteUrl(env));
 
+  // B5: the active portal reads its project cards from /portal/me, so the
+  // read-only bot summary must ship in this payload too (not only /app).
+  const botsByProject = new Map<string, PortalBotView[]>();
+  await Promise.all(projectIds.map(async (id) => { botsByProject.set(id, await portalBotsFor(env, id)); }));
+
   // The month's AI spend per project that caps it, so the client sees the
   // meter next to the cap they set.
   const monthlySpend = new Map<string, number>();
@@ -2149,6 +2154,7 @@ portal.get('/portal/me', async (c) => {
           : null,
         site,
         sites: rows.map((row) => siteView(row, settings.sitesDomain)),
+        bots: botsByProject.get(project.id) ?? [],
         setup: setupFor({
           kind,
           brief: parseBrief(project.brief),
