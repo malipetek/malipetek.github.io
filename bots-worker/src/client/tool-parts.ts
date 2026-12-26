@@ -23,14 +23,22 @@ export interface ToolKnowledgeMatch {
 }
 
 export function messageToolParts(parts: unknown[] | undefined): ToolPartLike[] {
-  return (parts ?? []).filter(
+  if (!Array.isArray(parts)) return [];
+  return parts.filter(
     (part): part is ToolPartLike => !!part && typeof part === "object" && typeof (part as ToolPartLike).type === "string" &&
       ((part as ToolPartLike).type === "dynamic-tool" || (part as ToolPartLike).type.startsWith("tool-")),
   );
 }
 
 export function toolNameOf(part: ToolPartLike): string {
-  return part.toolName ?? part.type.replace(/^tool-/, "");
+  // Persisted UIMessages can come from older/corrupt storage. A bad toolName
+  // (e.g. a number) must not reach toolNameLabel().replace() and break the
+  // whole assistant render; fall back to the static tool-<name> type or a
+  // visible "unknown" placeholder.
+  const named = typeof part.toolName === "string" ? part.toolName.trim() : "";
+  if (named) return named.slice(0, 80);
+  if (part.type.startsWith("tool-") && part.type.length > 5) return part.type.slice(5).slice(0, 80);
+  return "unknown";
 }
 
 export function toolInputQuery(part: ToolPartLike): string | null {
@@ -39,18 +47,26 @@ export function toolInputQuery(part: ToolPartLike): string | null {
 }
 
 export function toolNameLabel(name: string): string {
-  if (name === "knowledge_search") return "Knowledge search";
-  return name.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  const safe = typeof name === "string" && name.trim() ? name : "unknown";
+  if (safe === "knowledge_search") return "Knowledge search";
+  return safe.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 export function toolKnowledgeMatches(part: ToolPartLike): ToolKnowledgeMatch[] | null {
   if (part.state !== "output-available" || toolNameOf(part) !== "knowledge_search") return null;
   const output = part.output as { matches?: unknown } | null | undefined;
   if (!output || typeof output !== "object" || !Array.isArray(output.matches)) return null;
-  return output.matches.slice(0, 3).map((match) => {
+  const valid: ToolKnowledgeMatch[] = [];
+  for (const match of output.matches) {
+    if (valid.length >= 3) break;
+    // Skip null/primitive/array entries rather than dereferencing .title on a
+    // malformed persisted match. An object with a bad title still renders a
+    // safe placeholder.
+    if (!match || typeof match !== "object" || Array.isArray(match)) continue;
     const m = match as { title?: unknown; snippet?: unknown };
-    return { title: typeof m.title === "string" ? m.title : "Untitled", snippet: typeof m.snippet === "string" ? m.snippet : "" };
-  });
+    valid.push({ title: typeof m.title === "string" ? m.title : "Untitled", snippet: typeof m.snippet === "string" ? m.snippet : "" });
+  }
+  return valid;
 }
 
 export interface ToolActivityView {
@@ -68,7 +84,7 @@ export interface ToolActivityView {
 export function toolActivityOf(part: ToolPartLike): ToolActivityView {
   const name = toolNameOf(part);
   const label = toolNameLabel(name);
-  const state = part.state ?? "";
+  const state = typeof part.state === "string" ? part.state : "";
   const done = state === "output-available";
   const failed = state === "output-error" || state === "output-denied";
   const query = toolInputQuery(part);

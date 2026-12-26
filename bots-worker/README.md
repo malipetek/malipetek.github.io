@@ -101,8 +101,11 @@ node scripts/bots.mjs rollback poppy <deployId>         # same: move the product
 node scripts/bots.mjs status poppy
 node scripts/build.mjs waffle          # second manifest fixture (gateway + knowledge_search)
 node scripts/bots.mjs gateway status poppy
-BOT_GATEWAY_TOKEN=... node scripts/bots.mjs gateway set poppy     # token never via argv
-node scripts/bots.mjs gateway rotate poppy < token.txt
+# safe token entry: hidden read, never typed on the command line (no history/ps e leak)
+read -rs BOT_GATEWAY_TOKEN && export BOT_GATEWAY_TOKEN
+node scripts/bots.mjs gateway set poppy
+unset BOT_GATEWAY_TOKEN
+node scripts/bots.mjs gateway rotate poppy < token.txt   # content on stdin, not argv
 node scripts/bots.mjs gateway clear poppy
 pnpm test:browser                      # deployed acceptance; needs Chrome + network
 ```
@@ -111,7 +114,12 @@ pnpm test:browser                      # deployed acceptance; needs Chrome + net
 `CF_ACCOUNT_ID` defaults to the account in `wrangler.jsonc`. `scripts/build.mjs` uses Playwright's
 installed Chrome (`CHROME_PATH` to override) to rasterise the generated SVGs; no browser download.
 B4 gateway CLI needs the same `BOT_SECRET_KEY` as the Worker plus a token from
-`BOT_GATEWAY_TOKEN` or stdin (never argv).
+`BOT_GATEWAY_TOKEN` or stdin (never argv). Never write `BOT_GATEWAY_TOKEN=<value> node …` or put
+the token on a command line: shell history and `ps e` can see it. Use the hidden `read -s` form
+above (or stdin), then `unset` it. `gateway clear` only removes this Worker's copy; to actually
+revoke credentials, delete the token at Cloudflare **AI Gateway → Settings → Authenticated
+Gateway** too (and likewise delete an old token after a rotate). B4R/P1 applies rotation/clear to
+already-open conversations before their next turn.
 
 ### Deploy order (B2)
 
@@ -159,8 +167,36 @@ production pointer forward/back is one D1 UPDATE (`promote` / `rollback`), verif
   with query and bounded snippet details; no invented reasoning.
 - **Fixture** — `manifest/waffle.json` is a second bot (own persona/starters/icon seed,
   gateway binding + two knowledge entries). CI builds both Poppy and Waffle shells.
-- **Docs/runbook** — site repo `docs/bots/b4.md`; tests in `test/gateway.test.ts` and
+- **Docs/runbook** — site repo `docs/bots/b4.md` (B4R amendments in `docs/bots/b4r.md`); tests
+  in `test/gateway.test.ts`, `test/b4r-credentials.test.ts`, `test/agent-push.test.ts` and
   `test/tool-parts.test.ts`. Live Poppy is still the demo provider.
+
+## B4R — B4 review fixes (shipped 2026-12-26)
+
+- **P1 live credential/manifest generation** — `/api/chat/:id/quota` now calls
+  `setManifest` before its early return (and clears the sealed record on a missing/mismatched
+  credential 503). More importantly, `BotAgent.onMessage` re-reads the D1 `bots` row + current
+  gateway credential **before every turn**, adopts the current manifest/provider/sealed record
+  or refuses, and clears a stale `bot_gateway` row on missing/mismatch/wrong-key. An already
+  open socket can no longer use a rotated credential, a cleared credential, a demo fallback or
+  an old provider. `gatewayForManifest` is the one shared validation used by Worker and DO.
+  Tests: `test/b4r-credentials.test.ts` (same DO v1 → v2 headers/token, clear rejects with no
+  old-token call, demo↔gateway switch, BOT_SECRET_KEY rotation + re-set), plus the route test
+  asserting quota refreshes the DO.
+- **P2 push finality** — `isTerminalAssistantMessage` part-order heuristic is removed. BotAgent
+  records Think/AI SDK `StepResult.finishReason` in `onStepEnd`; a `tool-calls` step is not
+  terminal, any other finish reason is. The ledger claim happens only after that. New
+  hook-level `[tool, text]` interim → continuation-final test proves exactly one push for the
+  final reply and none for the interim; single-turn, stopped, failed, recovered and approval
+  cases remain passing.
+- **P3 malformed tool parts** — `toolNameOf` falls back to the static tool name or "unknown"
+  for non-string `toolName`; state is normalized; `output.matches` skips null/primitive/array
+  entries and placeholders bad titles; `messageToolParts` handles non-array input. No
+  persisted UIMessage shape can crash `ToolActivity`. Regression tests in `test/tool-parts.test.ts`.
+- **P4 token docs** — README and site `docs/bots/b4.md` now use hidden `read -s`/stdin token
+  entry (no inline `BOT_GATEWAY_TOKEN=… node …`), and state that local `gateway clear` does not
+  revoke the token at Cloudflare AI Gateway. See the revised runbook in `docs/bots/b4.md`.
+- **Deployment / no schema change:** runtime code only; no new migration or Worker secret.
 
 ## B3 — reply Web Push (shipped 2026-12-26)
 
@@ -199,7 +235,7 @@ production pointer forward/back is one D1 UPDATE (`promote` / `rollback`), verif
   about success. `navigator.permissions.query({name:"notifications"}).onchange` and a
   visibility-resync keep the bell honest.
 
-B3 unit tests were 30 at B3; after B2R + B3-review + B4 + F1 `pnpm test` is 74.
+B3 unit tests were 30 at B3; after B2R + B3-review + B4 + F1 + B4R `pnpm test` is 80.
 Deployed B3 E2E: `node test/notifications-e2e.mjs` — 74 checks / 20 screenshots, real Chrome +
 FCM; includes presence gating, multi-tab de-dupe, notificationclick + cold ?c=, deleted
 conversation, authz, state panels, error rows. Closed-tab probe `node test/notifications-closed-tab.mjs` — 6 checks. See PTechGroup/ptechsolutions `docs/bots/b3.md`.
@@ -238,7 +274,7 @@ conversation, authz, state panels, error rows. Closed-tab probe `node test/notif
   0071 triggers + `siteSlugFree`), build-hash and SW-behaviour tests. The previously silent
   conditional icon test now fails if the build fixture is absent; `worker-ci.yml` runs
   worker + bots-worker + sites-worker typecheck/tests and builds the Poppy fixture (Chromium
-  installed for the icon rasteriser). CI test counts: bots-worker 74, worker 710; builds Poppy and Waffle shells.
+  installed for the icon rasteriser). CI test counts: bots-worker 80, worker 710; builds Poppy and Waffle shells.
 - **Link policy (#9)** — `safeHref` rejects backslashes and `%5c` and validates relative hrefs
   via URL parsing against the app origin; vector test added.
 - **Deploy gate (#10)** — `/api/*` and chat require the channel pointer as well as state=ready;
@@ -298,14 +334,14 @@ conversation, authz, state panels, error rows. Closed-tab probe `node test/notif
   deferral:** the tiny conversation list→create race can overshoot the soft 25 cap by a few;
   it is not a security/tenant boundary and the creation rate limits still bound it — a
   DO-atomic `createCapped` is a follow-up.
-- R3 (interim continuation push) remains covered by B4's `isTerminalAssistantMessage` gate
-  and its hook tests; F1 leaves that behaviour in place.
+- R3 (interim continuation push) stayed covered by B4's gate and tests; B4R/P2 replaced the
+  part-order heuristic with the Think step finishReason signal (see the B4R section).
 
-Evidence: `pnpm typecheck` clean; `pnpm test` 74/74; deployed B2 54 / B3 74 / closed-tab 6
+Evidence: `pnpm typecheck` clean; `pnpm test` 80/80 after B4R; B2 54 / B3 74 / closed-tab 6
 still pass; F1 E2E 14/14; docs `docs/bots/f1.md` (site repo).
 
 ## Checks (B2 result, 2026-12-26)
 
-- `pnpm typecheck` clean; `pnpm test` — 74 tests pass after F1 (B2 baseline was 15).
+- `pnpm typecheck` clean; `pnpm test` — 80 tests pass after B4R (B2 baseline was 15).
 - `worker`: `tsc --noEmit` clean; `node --test test/bots-routing.test.ts` — 12 routing/site tests pass.
 - `pnpm test:browser` — 54 checks, 13 screenshots, zero console errors/warnings against the deployed channels (B4 build); B3 notifications 74 checks / 20 shots + closed-tab 6 checks also pass.

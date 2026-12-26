@@ -141,11 +141,14 @@ test("hook ledger: interim tool text does not claim/suppress the final continuat
   h.setSender(async () => { sent++; });
   const toolPart = { type: "dynamic-tool", toolName: "knowledge_search", toolCallId: "tool-1", state: "output-available", input: { query: "weekday hours" }, output: { matches: [{ title: "Cart hours", snippet: "Open weekdays 7-11." }], count: 1 } };
   const interimMessage = { id: "assistant-tools-1", role: "assistant", parts: [{ type: "text", text: "Let me check the knowledge base." }, toolPart] };
+  // The native Think/AI SDK terminality signal: this step ended in tool-calls.
+  h.agent.onStepEnd({ finishReason: "tool-calls" });
   await h.agent.onChatResponse(result({ message: interimMessage, requestId: "request-tools-1" }));
   assert.equal(sent, 0, "interim text before a tool continuation must not send early");
   assert.equal(h.ledger.size, 0, "interim turn must not claim its message id");
 
   const finalMessage = { id: "assistant-tools-1", role: "assistant", parts: [{ type: "text", text: "Let me check the knowledge base." }, toolPart, { type: "text", text: "The cart is open 7:00 to 11:00 on weekdays." }] };
+  h.agent.onStepEnd({ finishReason: "stop" });
   await h.agent.onChatResponse(result({ message: finalMessage, requestId: "request-tools-2", continuation: true }));
   assert.equal(sent, 1, "the terminal comment with the final answer sends exactly one push");
   assert.match(h.calls[0].payload.body, /The cart is open/);
@@ -153,6 +156,42 @@ test("hook ledger: interim tool text does not claim/suppress the final continuat
 
   await h.agent.onChatResponse(result({ message: finalMessage, requestId: "request-tools-3", recovered: true }));
   assert.equal(sent, 1, "recovered replay of the final message does not send again");
+});
+
+test("hook ledger: [tool, text] interim step does not push; only the continuation final does", async () => {
+  const h = makeHarness();
+  let sent = 0;
+  h.setSender(async () => { sent++; });
+  const toolPart = { type: "dynamic-tool", toolName: "knowledge_search", toolCallId: "tool-2", state: "output-available", input: { query: "hours" }, output: { matches: [{ title: "Cart hours", snippet: "Open weekdays 7-11." }], count: 1 } };
+  // The exact B4 review counterexample: settled tool + trailing text looks
+  // "terminal" by part order, but Think's step signal says it will continue.
+  const interimMessage = { id: "assistant-tools-2", role: "assistant", parts: [toolPart, { type: "text", text: "One moment, checking that." }] };
+  h.agent.onStepEnd({ finishReason: "tool-calls" });
+  await h.agent.onChatResponse(result({ message: interimMessage, requestId: "request-tools-interim" }));
+  assert.equal(sent, 0, "the [tool, text] interim step must not push");
+  assert.equal(h.ledger.size, 0, "the interim step must not claim the message ledger");
+
+  const finalMessage = { id: "assistant-tools-2", role: "assistant", parts: [...interimMessage.parts, { type: "text", text: "The cart is open weekdays 7:00 to 11:00." }] };
+  h.agent.onStepEnd({ finishReason: "stop" });
+  await h.agent.onChatResponse(result({ message: finalMessage, requestId: "request-tools-final", continuation: true }));
+  assert.equal(sent, 1, "the continuation final sends exactly one push");
+  assert.match(h.calls[0].payload.body, /weekdays 7:00 to 11:00/);
+  assert.deepEqual([...h.ledger.keys()], ["message:assistant-tools-2"]);
+
+  await h.agent.onChatResponse(result({ message: finalMessage, requestId: "request-tools-recovered", recovered: true }));
+  assert.equal(sent, 1, "a recovered replay of the final message must not push again");
+});
+
+test("hook gate: single-turn tool reply pushes once when the terminal step is stop", async () => {
+  const h = makeHarness();
+  let sent = 0;
+  h.setSender(async () => { sent++; });
+  const toolPart = { type: "dynamic-tool", toolName: "knowledge_search", toolCallId: "tool-3", state: "output-available", input: { query: "hours" }, output: { matches: [] } };
+  const finalMessage = { id: "assistant-tools-3", role: "assistant", parts: [toolPart, { type: "text", text: "The cart is open weekdays." }] };
+  h.agent.onStepEnd({ finishReason: "stop" });
+  await h.agent.onChatResponse(result({ message: finalMessage, requestId: "request-tools-single" }));
+  assert.equal(sent, 1);
+  assert.deepEqual([...h.ledger.keys()], ["message:assistant-tools-3"]);
 });
 
 test("hook ledger: a failed send releases the claim and a retry can deliver", async () => {

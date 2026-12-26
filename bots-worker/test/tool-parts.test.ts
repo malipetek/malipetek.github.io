@@ -65,3 +65,38 @@ test("tool activity bounds rendering to three matches and 200-char query", () =>
   assert.equal(toolActivityOf({ ...dynamic, input: { query: "q".repeat(500) } }).query?.length, 200);
   assert.equal(toolActivityOf({ type: "tool-unknown", state: "output-available", input: {} }).summary, "Unknown finished");
 });
+
+test("B4R P3: malformed persisted tool parts never crash ToolActivity; placeholders/skips are safe", () => {
+  const badName = { type: "dynamic-tool", toolName: 42, state: "output-available" } as any;
+  assert.equal(toolNameOf(badName), "unknown");
+  const badNameView = toolActivityOf(badName);
+  assert.equal(badNameView.name, "unknown");
+  assert.equal(badNameView.label, "Unknown");
+  assert.equal(badNameView.done, true);
+  assert.equal(badNameView.summary, "Unknown finished");
+
+  // matches: [null] used to throw "reading 'title'" during render.
+  const nullMatch = { ...dynamic, output: { matches: [null, { title: "Kept", snippet: "safe" }, 7, ["x"]] } };
+  assert.deepEqual(toolKnowledgeMatches(nullMatch), [{ title: "Kept", snippet: "safe" }]);
+  assert.match(toolActivityOf(nullMatch).summary, /1 match/);
+  const onlyNull = { ...dynamic, output: { matches: [null] } };
+  assert.deepEqual(toolKnowledgeMatches(onlyNull), []);
+  assert.match(toolActivityOf(onlyNull).summary, /no match/);
+
+  // Bad state/input/output shapes: normalize to a truthful not-complete view,
+  // never throw. An object entry with a non-string title renders a placeholder.
+  const badShapes = { type: "dynamic-tool", toolName: "knowledge_search", state: 42, input: ["query"], output: { matches: "not-an-array" } } as any;
+  const badView = toolActivityOf(badShapes);
+  assert.equal(badView.state, "");
+  assert.equal(badView.query, null);
+  assert.equal(badView.matches, null);
+  assert.equal(badView.done, false);
+  assert.equal(badView.summary, "Searching the knowledge base…");
+
+  const badTitle = { ...dynamic, output: { matches: [{ title: 42, snippet: null }] } } as any;
+  assert.deepEqual(toolKnowledgeMatches(badTitle), [{ title: "Untitled", snippet: "" }]);
+
+  assert.deepEqual(messageToolParts(undefined), []);
+  assert.deepEqual(messageToolParts(null as any), []);
+  assert.deepEqual(messageToolParts("bad" as any), []);
+});

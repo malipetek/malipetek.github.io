@@ -18,12 +18,14 @@ import type { CloudflareLanguageModelId } from "agents/models/ai-sdk";
 import type { UIMessage } from "ai";
 import type { Env } from "./env";
 import type { BotManifest } from "./manifest";
-import { deliverPush, isTerminalAssistantMessage, replyPushLedgerKey, replyPushPayload, shouldSendReplyPush } from "./push";
+import { validateManifest } from "./manifest";
+import { deliverPush, replyPushLedgerKey, replyPushPayload, shouldSendReplyPush, stepFinishAllowsReplyPush } from "./push";
 import { chatFrameLimit, LIMITS, LIMIT_MESSAGES, TURN_BUCKETS, dailyTurnsLimit, demoDisabled } from "./limits";
 import {
   GatewayCredentialError,
   GATEWAY_ERRORS,
   decryptGatewayToken,
+  gatewayForManifest,
   gatewayRecordMatchesManifest,
   type GatewayCredentialRecord,
 } from "./gateway";
@@ -31,6 +33,10 @@ import { workflowOf, workflowTools } from "./workflow";
 
 /** A Think WebSocket connection's state (hibernation-safe attachment). */
 type PresenceState = { ptech?: { visible?: boolean; at?: number } } & Record<string, unknown>;
+
+/** B4R/P1 safe copy when a live socket's bot row/manifest can no longer be trusted. */
+const BOT_SETUP_CHANGED_MESSAGE = "This bot's setup changed. Reload the page and try again.";
+const BOT_NOT_READY_MESSAGE = "This bot isn't available right now. Try again later.";
 
 export interface AgentManifestContext {
   directoryName?: string;
@@ -52,6 +58,8 @@ export class BotAgent extends Think<Env> {
   private cachedManifest: BotManifest | null = null;
   private cachedGateway: GatewayCredentialRecord | null = null;
   private cachedIpDigest: string | null = null;
+  /** B4R/P2: Think StepResult.finishReason of the latest model step in this turn. */
+  private turnFinishReason: string | null = null;
 
   // B4: public bots may use only the manifest-allowlisted workflow tools.
   // Think's built-in workspace / MCP / fetch tools must not be callable; the
@@ -61,26 +69,7 @@ export class BotAgent extends Think<Env> {
 
   /** Called by the Worker before it forwards a chat request to this object. */
   async setManifest(manifest: BotManifest, context?: AgentManifestContext): Promise<{ ok: true }> {
-    this.cachedManifest = manifest;
-    this.ctx.storage.sql.exec(
-      "CREATE TABLE IF NOT EXISTS bot_manifest (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL)",
-    );
-    this.ctx.storage.sql.exec(
-      "INSERT INTO bot_manifest (id, json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json",
-      JSON.stringify(manifest),
-    );
-    this.ctx.storage.sql.exec(
-      "CREATE TABLE IF NOT EXISTS bot_gateway (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL)",
-    );
-    this.cachedGateway = context?.gateway ?? null;
-    if (context?.gateway) {
-      this.ctx.storage.sql.exec(
-        "INSERT INTO bot_gateway (id, json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json",
-        JSON.stringify(context.gateway),
-      );
-    } else {
-      this.ctx.storage.sql.exec("DELETE FROM bot_gateway WHERE id = 1");
-    }
+    this.applyManifestState(manifest, context?.gateway ?? null);
     this.ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS bot_quota_identity (id INTEGER PRIMARY KEY CHECK (id = 1), ip_digest TEXT NOT NULL)",
     );
@@ -102,6 +91,91 @@ export class BotAgent extends Think<Env> {
         context.directoryName,
         context.conversationId,
       );
+    }
+    return { ok: true };
+  }
+
+  /** Write the manifest and its sealed (or absent) gateway record to DO state. */
+  private applyManifestState(manifest: BotManifest, gateway: GatewayCredentialRecord | null): void {
+    this.cachedManifest = manifest;
+    this.ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS bot_manifest (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL)",
+    );
+    this.ctx.storage.sql.exec(
+      "INSERT INTO bot_manifest (id, json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json",
+      JSON.stringify(manifest),
+    );
+    this.ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS bot_gateway (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL)",
+    );
+    this.cachedGateway = gateway;
+    if (gateway) {
+      this.ctx.storage.sql.exec(
+        "INSERT INTO bot_gateway (id, json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json",
+        JSON.stringify(gateway),
+      );
+    } else {
+      this.ctx.storage.sql.exec("DELETE FROM bot_gateway WHERE id = 1");
+    }
+  }
+
+  /** Drop a stale sealed credential from memory and DO storage (rotate/clear/mismatch). */
+  private clearStaleGateway(): void {
+    this.cachedGateway = null;
+    try {
+      this.ctx.storage.sql.exec("DELETE FROM bot_gateway WHERE id = 1");
+    } catch {
+      /* an older DO may not have the table yet */
+    }
+  }
+
+  /**
+   * B4R/P1: re-read the live bots row + credential from D1 before a turn.
+   * The Worker refreshes setManifest on chat HTTP entry (including /quota),
+   * but a WebSocket opened earlier can bypass that path. This DO-side check
+   * is the authoritative one: it adopts the current manifest, provider and
+   * sealed credential (or refuses and clears a stale gateway record). The
+   * token decrypt check stays server-side; nothing secret is returned.
+   */
+  private async syncTurnContextFromD1(): Promise<{ ok: true } | { ok: false; message: string }> {
+    let slug: string;
+    try {
+      slug = this.manifest().slug;
+    } catch {
+      return { ok: false, message: BOT_SETUP_CHANGED_MESSAGE };
+    }
+    let row: { manifest: string; state: string } | null;
+    try {
+      row = await this.env.DB.prepare("SELECT manifest, state FROM bots WHERE slug = ?")
+        .bind(slug)
+        .first<{ manifest: string; state: string }>();
+    } catch {
+      this.clearStaleGateway();
+      return { ok: false, message: GATEWAY_ERRORS.unavailable };
+    }
+    if (!row || row.state !== "ready") {
+      this.clearStaleGateway();
+      return { ok: false, message: BOT_NOT_READY_MESSAGE };
+    }
+    let next: BotManifest;
+    try {
+      const parsed = JSON.parse(row.manifest) as unknown;
+      if (!validateManifest(parsed) || parsed.slug !== slug) throw new Error("bad manifest");
+      next = parsed;
+    } catch {
+      this.clearStaleGateway();
+      return { ok: false, message: BOT_SETUP_CHANGED_MESSAGE };
+    }
+    const gateway = await gatewayForManifest(this.env.DB, this.env.BOT_SECRET_KEY, next);
+    if (gateway && !gateway.ok) {
+      this.clearStaleGateway();
+      return { ok: false, message: gateway.message };
+    }
+    try {
+      this.applyManifestState(next, gateway?.ok ? gateway.record : null);
+    } catch {
+      this.clearStaleGateway();
+      return { ok: false, message: BOT_SETUP_CHANGED_MESSAGE };
     }
     return { ok: true };
   }
@@ -194,7 +268,46 @@ export class BotAgent extends Think<Env> {
   }
 
   beforeTurn() {
+    // A new turn; its last model-step finishReason is recorded by onStepEnd.
+    this.turnFinishReason = null;
     return { activeTools: workflowOf(this.manifest()).tools };
+  }
+
+  /** B4R/P2: AI SDK's terminality signal for the just-finished model step. */
+  onStepEnd(ctx: { finishReason?: string }): void {
+    this.turnFinishReason = ctx.finishReason ?? null;
+    let requestId: string | undefined;
+    try {
+      requestId = this.activeTurn?.requestId;
+    } catch {
+      /* a bare test object has no Think private state; memory is enough there */
+    }
+    if (!requestId) return;
+    try {
+      this.ctx.storage.sql.exec(
+        "CREATE TABLE IF NOT EXISTS turn_step_signal (request_id TEXT PRIMARY KEY, finish_reason TEXT NOT NULL)",
+      );
+      this.ctx.storage.sql.exec(
+        "INSERT INTO turn_step_signal (request_id, finish_reason) VALUES (?, ?) ON CONFLICT(request_id) DO UPDATE SET finish_reason = excluded.finish_reason",
+        requestId,
+        this.turnFinishReason ?? "",
+      );
+    } catch {
+      /* in-memory signal remains the fallback */
+    }
+  }
+
+  /** The step finishReason for a turn, including a recovered hook after hibernation. */
+  private stepFinishSignal(requestId: string): string | null {
+    if (this.turnFinishReason !== null) return this.turnFinishReason;
+    try {
+      const row = this.ctx.storage.sql.exec("SELECT finish_reason FROM turn_step_signal WHERE request_id = ?", requestId).toArray()[0] as
+        | { finish_reason?: string }
+        | undefined;
+      return row?.finish_reason ? row.finish_reason : null;
+    } catch {
+      return null;
+    }
   }
 
   /** Delete this conversation's object storage (called after the directory drops it). */
@@ -203,6 +316,7 @@ export class BotAgent extends Think<Env> {
     this.cachedManifest = null;
     this.cachedGateway = null;
     this.cachedIpDigest = null;
+    this.turnFinishReason = null;
     return { ok: true };
   }
 
@@ -307,14 +421,22 @@ export class BotAgent extends Think<Env> {
       // three of the five quota checks). A normal UI send is charged once.
       if (parsed?.type === "cf_agent_use_chat_request") {
         const requestId = typeof parsed.id === "string" && parsed.id ? parsed.id : undefined;
-        const isDemo = this.manifest().model.provider === "cloudflare-workers-ai";
-        if (isDemo && demoDisabled(this.env)) {
-          this.sendLimitNotice(connection, LIMIT_MESSAGES.demoDisabled, requestId);
-          return;
-        }
         const limitMessage = chatFrameLimit(parsed);
         if (limitMessage) {
           this.sendLimitNotice(connection, limitMessage, requestId);
+          return;
+        }
+        // B4R/P1: even an already-open socket must use the live D1 manifest,
+        // provider and credential generation. This runs before demo/limits
+        // so a stale provider or cleared credential never reaches getModel.
+        const live = await this.syncTurnContextFromD1();
+        if (!live.ok) {
+          this.sendLimitNotice(connection, live.message, requestId);
+          return;
+        }
+        const isDemo = this.manifest().model.provider === "cloudflare-workers-ai";
+        if (isDemo && demoDisabled(this.env)) {
+          this.sendLimitNotice(connection, LIMIT_MESSAGES.demoDisabled, requestId);
           return;
         }
         const dirName = this.directoryName();
@@ -410,7 +532,7 @@ export class BotAgent extends Think<Env> {
           hasVisibleConnection: this.hasVisibleConnection(),
           alreadySent: false,
           hasPendingApproval: pendingApproval,
-          terminal: result.message ? isTerminalAssistantMessage(result.message) : false,
+          terminal: stepFinishAllowsReplyPush(this.stepFinishSignal(result.requestId)),
         })
       ) {
         return;

@@ -462,7 +462,13 @@ test("B4 gateway path: missing credential is a safe 503; a valid record is forwa
     headers: { upgrade: "websocket", connection: "Upgrade", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", "sec-websocket-version": "13" },
   });
   assert.equal(upgrade.status, 503);
-  assert.equal(noCred.setManifestCalls.length, 0, "an uncredentialed gateway bot never forwards a chat turn");
+  // B4R/P1: the 503 paths refresh/clear the DO's stale sealed record instead
+  // of leaving it for an open socket, but never forward a chat turn.
+  assert.equal(noCred.setManifestCalls.length, 2);
+  for (const call of noCred.setManifestCalls) {
+    assert.equal((call[1] as { gateway?: unknown }).gateway ?? null, null, "the stale gateway record is cleared");
+  }
+  assert.equal(noCred.agentCalls.some((call) => call.phase === "fetch"), false, "an uncredentialed gateway bot never forwards a chat turn");
 
   const TOKEN = "cfut_route_fixture_secret_token_zzzzzz";
   const record = await gatewayRecord(WAFFLE, TOKEN);
@@ -470,10 +476,11 @@ test("B4 gateway path: missing credential is a safe 503; a valid record is forwa
   const conv2 = await createConversation(withCred.env, v, WAFFLE_BASE);
   const validQuota = await call(withCred.env, v, `${WAFFLE_BASE}/api/chat/${conv2.id}/quota`, { method: "POST" });
   assert.equal(validQuota.status, 200, await validQuota.clone().text());
+  assert.equal(withCred.setManifestCalls.length, 1, "the quota preflight now refreshes the live DO manifest/credential");
   const forwarded = await call(withCred.env, v, `${WAFFLE_BASE}/api/chat/${conv2.id}`);
   assert.equal(forwarded.status, 200);
-  assert.equal(withCred.setManifestCalls.length, 1);
-  const context = withCred.setManifestCalls[0][1] as { gateway?: { ciphertext?: string; apiToken?: string } };
+  assert.equal(withCred.setManifestCalls.length, 2);
+  const context = withCred.setManifestCalls.at(-1)![1] as { gateway?: { ciphertext?: string; apiToken?: string } };
   assert.ok(context.gateway && typeof context.gateway.ciphertext === "string");
   assert.equal("apiToken" in context.gateway!, false);
   for (const text of [JSON.stringify(context), await forwarded.text(), JSON.stringify(record)]) {
