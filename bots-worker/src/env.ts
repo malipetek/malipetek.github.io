@@ -22,6 +22,9 @@ export interface Env {
   VAPID_PUBLIC_KEY?: string;
   VAPID_PRIVATE_KEY?: string;
   VAPID_SUBJECT?: string;
-  /** Optional B4 groom: a PTech-owned gateway secret for the demo path. */
-  BYO_API_TOKEN?: string;
+  /**
+   * B4: Worker secret used to derive the AES-256-GCM key for per-bot gateway
+   * tokens at rest. Never reuse SESSION_SECRET; never put it in a manifest.
+   */
+  BOT_SECRET_KEY?: string;
 }

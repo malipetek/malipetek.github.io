@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { signVisitor, VISITOR_COOKIE } from "../src/visitor.ts";
 import { LIMITS, LIMIT_MESSAGES, chatFrameLimit, dailyTurnsLimit, demoDisabled, nextRateWindow, retryAfterSeconds, type RateValue } from "../src/limits.ts";
+import { encryptGatewayToken } from "../src/gateway.ts";
 
 const CF_STUB =
   "class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }\n" +
@@ -43,20 +44,41 @@ const worker = (await import(pathToFileURL(tmp).href)).default as {
 try { unlinkSync(tmp); } catch { /* already gone */ }
 
 const SECRET = "b2r-route-secret";
+const GATEWAY_SECRET = "b4-route-gateway-secret-0123456789abcdef-0123456789abcdef";
 const MANIFEST = readFileSync(new URL("../manifest/poppy.json", import.meta.url), "utf8");
+const WAFFLE_MANIFEST = readFileSync(new URL("../manifest/waffle.json", import.meta.url), "utf8");
+const WAFFLE = JSON.parse(WAFFLE_MANIFEST);
 const BASE = "https://poppy.ptechsolutions.dev";
 const PREVIEW = "https://poppy--preview.ptechsolutions.dev";
+const WAFFLE_BASE = "https://waffle.ptechsolutions.dev";
+
+async function gatewayRecord(manifest: any, token: string) {
+  const sealed = await encryptGatewayToken(GATEWAY_SECRET, manifest.slug, token);
+  return {
+    slug: manifest.slug,
+    accountId: manifest.model.accountId,
+    gateway: manifest.model.gateway,
+    model: manifest.model.model,
+    apiTokenRef: manifest.model.apiTokenRef,
+    ciphertext: sealed.ciphertext,
+    iv: sealed.iv,
+    version: 1,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+}
 
 interface Conv { id: string; title: string; createdAt: number; updatedAt: number }
 interface Sub { endpoint: string; keys: { p256dh: string; auth: string } }
 interface DirState { convs: Map<string, Conv>; subs: Map<string, Sub>; rates: Map<string, RateValue> }
 
-function makeEnv(options: { row?: Record<string, unknown> | null; extra?: Record<string, unknown> } = {}) {
+function makeEnv(options: { row?: Record<string, unknown> | null; extra?: Record<string, unknown>; gateway?: Record<string, any> | null } = {}) {
   const baseRow = { slug: "poppy", name: "Poppy", manifest: MANIFEST, state: "ready", preview_deploy: "dep", production_deploy: "dep" };
   const row = options.row === undefined ? baseRow : options.row === null ? null : { ...baseRow, ...options.row };
   const dirs = new Map<string, DirState>();
   const directoryNames: string[] = [];
   const agentCalls: Array<{ name: string; phase: string; path?: string }> = [];
+  const setManifestCalls: unknown[][] = [];
 
   function stateFor(name: string): DirState {
     let state = dirs.get(name);
@@ -114,7 +136,7 @@ function makeEnv(options: { row?: Record<string, unknown> | null; extra?: Record
 
   function agent(name: string) {
     return {
-      async setManifest(_m: unknown, _ctx: unknown) { agentCalls.push({ name, phase: "setManifest" }); return { ok: true }; },
+      async setManifest(...args: unknown[]) { agentCalls.push({ name, phase: "setManifest" }); setManifestCalls.push(args); return { ok: true }; },
       async fetch(request: Request) {
         agentCalls.push({ name, phase: "fetch", path: new URL(request.url).pathname });
         return new Response(JSON.stringify({ forwarded: true }), { status: 200, headers: { "content-type": "application/json" } });
@@ -131,6 +153,22 @@ function makeEnv(options: { row?: Record<string, unknown> | null; extra?: Record
             return {
               async first() {
                 if (sql.includes("FROM bots")) return row && values[0] === row.slug ? row : null;
+                if (sql.includes("FROM bot_gateway_credentials")) {
+                  const g = options.gateway;
+                  if (!g || !row || values[0] !== row.slug) return null;
+                  return {
+                    slug: g.slug,
+                    account_id: g.accountId,
+                    gateway_id: g.gateway,
+                    model_id: g.model,
+                    token_ref: g.apiTokenRef,
+                    token_ciphertext: g.ciphertext,
+                    token_iv: g.iv,
+                    version: g.version,
+                    created_at: g.createdAt,
+                    updated_at: g.updatedAt,
+                  };
+                }
                 return null;
               },
             };
@@ -142,13 +180,14 @@ function makeEnv(options: { row?: Record<string, unknown> | null; extra?: Record
     BotDirectory: { getByName(name: string) { return directory(name); } },
     BotAgent: { getByName(name: string) { return agent(name); } },
     SESSION_SECRET: SECRET,
+    BOT_SECRET_KEY: GATEWAY_SECRET,
     VAPID_PUBLIC_KEY: "test-public-key",
     VAPID_PRIVATE_KEY: "test-private-key",
     VAPID_SUBJECT: "mailto:hello@ptechsolutions.net",
     AI: {},
     ...options.extra,
   };
-  return { env, dirs, directoryNames, agentCalls, row, stateFor };
+  return { env, dirs, directoryNames, agentCalls, setManifestCalls, row, stateFor };
 }
 
 let visitorCount = 0;
@@ -399,4 +438,50 @@ test("chat frame caps: 4000-char message, 200-message / 80k-char context, 256KB 
   assert.equal(chatFrameLimit(frameOf(Array.from({ length: 30 }, () => msg("x".repeat(3000))))), LIMIT_MESSAGES.contextTooLarge);
   assert.equal(chatFrameLimit(frameOf([msg("hi")], "y".repeat(LIMITS.maxChatFrameBytes))), LIMIT_MESSAGES.contextTooLarge);
   assert.equal(chatFrameLimit({ type: "cf_agent_use_chat_request", id: "r", init: { body: "not json" } }), LIMIT_MESSAGES.contextTooLarge);
+});
+
+test("B4 gateway path: missing credential is a safe 503; a valid record is forwarded sealed to the agent, never exposed", async () => {
+  const v = newVisitor();
+  const waffleRow = { slug: "waffle", name: "Waffle", manifest: WAFFLE_MANIFEST, preview_deploy: "dep", production_deploy: "dep" };
+  const noCred = makeEnv({ row: waffleRow });
+  const conv = await createConversation(noCred.env, v, WAFFLE_BASE);
+  const missing = await call(noCred.env, v, `${WAFFLE_BASE}/api/chat/${conv.id}/quota`, { method: "POST" });
+  assert.equal(missing.status, 503);
+  const missingBody = (await missing.json()) as { error: string; message: string };
+  assert.equal(missingBody.error, "gateway_not_configured");
+  assert.match(missingBody.message, /credential is not configured/i);
+  assert.equal((await call(noCred.env, v, `${WAFFLE_BASE}/api/config`).then((r) => r.text())).includes(WAFFLE.model.accountId), false);
+  const upgrade = await call(noCred.env, v, `${WAFFLE_BASE}/api/chat/${conv.id}`, {
+    headers: { upgrade: "websocket", connection: "Upgrade", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", "sec-websocket-version": "13" },
+  });
+  assert.equal(upgrade.status, 503);
+  assert.equal(noCred.setManifestCalls.length, 0, "an uncredentialed gateway bot never forwards a chat turn");
+
+  const TOKEN = "cfut_route_fixture_secret_token_zzzzzz";
+  const record = await gatewayRecord(WAFFLE, TOKEN);
+  const withCred = makeEnv({ row: waffleRow, gateway: record });
+  const conv2 = await createConversation(withCred.env, v, WAFFLE_BASE);
+  const validQuota = await call(withCred.env, v, `${WAFFLE_BASE}/api/chat/${conv2.id}/quota`, { method: "POST" });
+  assert.equal(validQuota.status, 200, await validQuota.clone().text());
+  const forwarded = await call(withCred.env, v, `${WAFFLE_BASE}/api/chat/${conv2.id}`);
+  assert.equal(forwarded.status, 200);
+  assert.equal(withCred.setManifestCalls.length, 1);
+  const context = withCred.setManifestCalls[0][1] as { gateway?: { ciphertext?: string; apiToken?: string } };
+  assert.ok(context.gateway && typeof context.gateway.ciphertext === "string");
+  assert.equal("apiToken" in context.gateway!, false);
+  for (const text of [JSON.stringify(context), await forwarded.text(), JSON.stringify(record)]) {
+    assert.equal(text.includes(TOKEN), false);
+  }
+  // Public config cannot even see the gateway binding.
+  const configText = await call(withCred.env, v, `${WAFFLE_BASE}/api/config`).then((r) => r.text());
+  for (const needle of [WAFFLE.model.accountId, WAFFLE.model.gateway, WAFFLE.model.apiTokenRef, TOKEN]) assert.equal(configText.includes(needle), false);
+
+  // The B2R global free-demo budget / demo kill switch must not block a BYO
+  // gateway bot. Its per-visitor / burst limits still apply.
+  withCred.env.BOT_DAILY_TURNS = "1";
+  withCred.env.BOT_DEMO_DISABLED = "1";
+  const bucket = `turn:${new Date().toISOString().slice(0, 10)}`;
+  withCred.stateFor("v1:global:usage").rates.set(bucket, { windowStart: Date.now(), count: 999 });
+  const stillOk = await call(withCred.env, v, `${WAFFLE_BASE}/api/chat/${conv2.id}/quota`, { method: "POST" });
+  assert.equal(stillOk.status, 200, await stillOk.clone().text());
 });

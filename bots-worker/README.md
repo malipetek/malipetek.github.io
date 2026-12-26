@@ -1,4 +1,4 @@
-# ptechsolutions-bots — B2 walking skeleton + B3 reply notifications
+# ptechsolutions-bots — B2 walking skeleton + B3 reply notifications + B4 BYO gateway + workflow v1
 
 The bot runtime for `<slug>.ptechsolutions.dev` and `<slug>--preview.ptechsolutions.dev`.
 It has **no route and no workers.dev URL**: `malipetek-sites` owns the wildcard and
@@ -18,23 +18,28 @@ browser ── *.ptechsolutions.dev ──▶ malipetek-sites ──BOTS──�
 | Path | What |
 | --- | --- |
 | `src/index.ts` | Worker fetch: `/api/*`, static shell from R2, chat WebSocket handoff to a Think DO |
-| `src/agent.ts` | `BotAgent extends Think<Env>` — one conversation; `setManifest`, `getModel`, `getSystemPrompt`, `wipe` |
+| `src/agent.ts` | `BotAgent extends Think<Env>` — one conversation; `setManifest`, `getModel` (demo or per-bot gateway), `getSystemPrompt`, `getTools`, `beforeTurn`, `wipe` |
 | `src/directory.ts` | `BotDirectory` DO — conversation list, per-visitor push subscriptions, rate buckets |
 | `src/push.ts` | B3 preview text, §3.4 payload, VAPID options, delivery + 404/410 pruning |
 | `src/visitor.ts` | `__Host-pt_bot_vid` signed cookie, secret-independent DO names, rotation support |
 | `src/csrf.ts` | same-origin/`Sec-Fetch-Site` + JSON content-type checks and bounded JSON reads |
 | `src/limits.ts` | B2R abuse/daily limits, message/context caps and chat-frame validation |
 | `../../shared/slugs.ts` | one slug rule set for sites + bots (min 3, no `--`, reserved labels) |
-| `src/manifest.ts` | `BotManifest` shape, lighter validation, `publicConfig` (no prompt/model) |
-| `manifest/poppy.json` | the first bot; manifest v1 |
+| `src/manifest.ts` | `BotManifest` shape incl. B4 gateway binding + workflow, validation, `publicConfig` (no prompt/model/workflow) |
+| `src/gateway.ts` | B4 per-bot gateway credential store: AES-256-GCM encrypt/decrypt, status, set/rotate/delete helpers |
+| `src/workflow.ts` | B4 bounded workflow v1: validate `workflow.tools`/`knowledge`, `knowledge_search` search + `workflowTools` |
+| `src/client/tool-parts.ts` | pure UIMessage tool-part views for the truthful tool-step UI |
+| `manifest/poppy.json` | the first bot; manifest v1 (demo, chat-only) |
+| `manifest/waffle.json` | B4 test fixture: different output/seed, gateway binding + knowledge_search (never seeded in production) |
 | `template/` | `index.html` (%%tokens%%), `app.css` (B0 mock styles), `sw.js` (app-shell cache), fonts |
 | `src/client/` | React 19 chat UI: `useAgentChat`, safe GFM markdown, install sheet, theme, history |
 | `src/client/notifications.tsx` | B3 bell panel: default / granted / paused / denied / unsupported / needs-install |
 | `scripts/build.mjs` | manifest → `build/<slug>/site` + deploy manifest; icons via the B0 Sigil generator |
-| `scripts/bots.mjs` | `seed`, `build`, `deploy`, `promote`, `rollback`, `status` (recomputes deploy ids, checks slug + blobs before promote/rollback) |
+| `scripts/bots.mjs` | `seed`, `build`, `deploy`, `promote`, `rollback`, `status`; B4 `gateway set/rotate/status/clear` (token from env/stdin only) |
 | `scripts/deploy-integrity.mjs` | deploy-id recompute/verify + blob-presence helpers |
 | `scripts/sigil.cjs` | copy of the B0 Familiar icon generator (docs/bots/mock/sigil.js) |
 | `worker/migrations/0071_bots.sql` | `bots`, `bot_deploys`, slug-collision triggers with `sites` |
+| `worker/migrations/0072_bot_gateway_credentials.sql` | B4 encrypted per-bot gateway credential binding (keyed by bot slug) |
 | `worker/test/bots-routing.test.ts` | sites-worker routing + site regression tests |
 | `test/browser-e2e.mjs` | B2 deployed acceptance: chat, reload, installability, isolation, offline, 404 |
 | `test/notifications-e2e.mjs` | B3 deployed acceptance (real FCM push, presence gate, click, cold link, states) |
@@ -42,11 +47,14 @@ browser ── *.ptechsolutions.dev ──▶ malipetek-sites ──BOTS──�
 | `test/push.test.ts`, `sw-b3.test.ts`, `push-auth.test.ts` | preview/payload/gating/pruning, service-worker handlers, push API authz |
 | `test/routes.test.ts` | full HTTP route tests: authz, CSRF, preview split, traversal, deploy gate, limits, quota |
 | `test/slugs.test.ts`, `deploy-integrity.test.ts`, `sw-b2r.test.ts` | shared slug rules, deploy verification, SW install/fetch behavior |
+| `test/gateway.test.ts` | B4 encryption/lifecycle, workflow validation + knowledge_search, two-bot gateway URLs/auth, no-leak checks |
+| `test/tool-parts.test.ts` | Think tool-part wire shapes (`tool-<name>` + `dynamic-tool`) and truthful states |
 
 ## Data
 
 - D1 `bots`: slug, name, manifest JSON, state `ready|paused|failed`, `preview_deploy`, `production_deploy`.
 - D1 `bot_deploys`: immutable deploy ledger (`id` = first 32 hex of sha256(manifest.json); B2/B3 16-hex ids remain promotable).
+- D1 `bot_gateway_credentials` (0072): one row per bot — binding fields + `token_ciphertext`/`token_iv` (AES-256-GCM, fresh IV, AAD binds slug), version, timestamps. Never a plaintext token.
 - R2 (same bucket as sites, **only** `bots/`): `bots/<slug>/deploys/<id>/manifest.json` and `bots/<slug>/blobs/<sha256>`.
   We never read or write `sites/` keys.
 - Slugs share one namespace with sites: four SQLite triggers reject a collision in either direction (`0071_bots.sql`).
@@ -68,10 +76,16 @@ browser ── *.ptechsolutions.dev ──▶ malipetek-sites ──BOTS──�
 - `/agents/*` → 404. Anything else → the active channel's immutable deploy (HTML SPA fallback for navigation paths).
 - Preview (`--preview`) responses carry `x-robots-tag: noindex`; unknown or not-live bots are a plain 404.
 
-Chat is a `BotAgent` holding one Think conversation. Its model is the **demo** path:
-`env.AI` Workers AI binding (`@cf/zai-org/glm-4.7-flash`) per `manifest.model.provider: "cloudflare-workers-ai"`.
-The B1-verified BYO gateway branch (`createAI({accountId, apiToken, gateway})`) is kept for B4,
-which supplies a real per-bot gateway credential; `manifest.model.apiTokenRef` is only a secret name.
+Chat is a `BotAgent` holding one Think conversation. Model routing is per manifest:
+**demo** (`provider: "cloudflare-workers-ai"`, `mode: "demo"`) uses PTech's `env.AI` Workers AI
+binding for Poppy; **BYO** (`provider: "cloudflare-ai-gateway"`) uses the per-bot credential row
+and `createAI({accountId, apiToken, gateway})(model)`, resolved on each request from the
+encrypted record. A missing/bad/mismatched credential is an honest safe error — there is **no
+fallback** to PTech's AI binding. The token is decrypted only server-side at the model call and
+never appears in `/api/config`, manifests, logs or built assets. `manifest.model.apiTokenRef`
+is only a symbolic reference. `/api/chat/:id/quota` returns 503 with safe copy when the gateway
+credential is not ready; the global demo daily budget / `BOT_DEMO_DISABLED` apply only to the
+demo provider (per-visitor/IP/burst limits still apply to all).
 
 ## Commands
 
@@ -85,12 +99,19 @@ node scripts/bots.mjs deploy poppy --channel preview   # upload immutable blobs/
 node scripts/bots.mjs promote poppy <deployId> --channel production
 node scripts/bots.mjs rollback poppy <deployId>         # same: move the production pointer only
 node scripts/bots.mjs status poppy
+node scripts/build.mjs waffle          # second manifest fixture (gateway + knowledge_search)
+node scripts/bots.mjs gateway status poppy
+BOT_GATEWAY_TOKEN=... node scripts/bots.mjs gateway set poppy     # token never via argv
+node scripts/bots.mjs gateway rotate poppy < token.txt
+node scripts/bots.mjs gateway clear poppy
 pnpm test:browser                      # deployed acceptance; needs Chrome + network
 ```
 
 `CF_API_TOKEN` (or `CLOUDFLARE_API_TOKEN`) needs D1 Edit + R2 write for the deploy scripts.
 `CF_ACCOUNT_ID` defaults to the account in `wrangler.jsonc`. `scripts/build.mjs` uses Playwright's
 installed Chrome (`CHROME_PATH` to override) to rasterise the generated SVGs; no browser download.
+B4 gateway CLI needs the same `BOT_SECRET_KEY` as the Worker plus a token from
+`BOT_GATEWAY_TOKEN` or stdin (never argv).
 
 ### Deploy order (B2)
 
@@ -102,7 +123,8 @@ installed Chrome (`CHROME_PATH` to override) to rasterise the generated SVGs; no
 5. `promote … --channel production` after checking the preview.
 
 Secrets are Worker secrets (`wrangler secret bulk`): `SESSION_SECRET`, `VAPID_PUBLIC_KEY`,
-`VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` (the last three are only used by the B3 push seam).
+`VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `BOT_SECRET_KEY` (B4 at-rest key; >=32 chars random,
+never reuse SESSION_SECRET). The FCM/VAPID three are only used by the B3 push seam.
 B2's deploy is a local `wrangler deploy` from a clean worktree — there is still no Workers Builds
 entry for `ptechsolutions-bots` (owner follow-up).
 
@@ -112,6 +134,33 @@ Every build gets a new manifest sha → new deploy id; old manifests/blobs stay 
 production pointer forward/back is one D1 UPDATE (`promote` / `rollback`), verified in B2:
 `b36224f04e928e1f` → `a95a97c85c3ceadd` (rollback) → back; later builds `4f05c00bbd869b48` →
 `199a1b51db2d1c12` etc. The `bots` row's pointers are the single source of truth for each channel.
+
+## B4 — BYO Cloudflare AI Gateway + manifest workflow slots (shipped 2026-12-26)
+
+- **Credential store** — D1 `bot_gateway_credentials` (0072): slug-keyed accountId, gateway,
+  model, apiTokenRef, AES-256-GCM ciphertext + per-write random 96-bit IV (AAD binds slug),
+  version, timestamps. Key = SHA-256 of dedicated Worker secret `BOT_SECRET_KEY` (>=32 chars).
+  `set`/`rotate` bump version; `clear` deletes. CLI `gateway set|rotate|status|clear <slug>`
+  reads the token from `BOT_GATEWAY_TOKEN` or stdin only and prints safe status only.
+- **Per-bot runtime** — manifest `model.provider: "cloudflare-ai-gateway"` requires
+  `accountId`, `gateway`, `model`, `apiTokenRef`. `index.ts` checks the credential against
+  the manifest and decrypts (server side) for readiness; the DO stores only the encrypted
+  envelope; `BotAgent.getModel()` decrypts per call and calls
+  `createAI({accountId, apiToken, gateway})(model)`. Two bots' account/gateway/model/token
+  never mix; no fallback to `env.AI`. Missing/mismatch/wrong-key/gateway failure → safe error.
+- **Workflow v1** — `workflow.tools` allowlist only `knowledge_search`;
+  `workflow.knowledge` ≤20 entries, title ≤120, text ≤1200, total ≤12000 chars; schedules
+  must be absent/[]; unknown tools/shape rejected by manifest + build/seed. Entries
+  are **never** in the system prompt; only `knowledge_search` returns up to 3 bounded
+  snippets. `getTools()` exposes it only when listed; `beforeTurn()` sets `activeTools` to
+  the manifest allowlist and Think's MCP/fetch/workspace built-ins stay unusable.
+- **UI** — `src/client/tool-parts.ts` + `ToolActivity` render Think's `tool-<name>` and
+  `dynamic-tool` UIMessage parts truthfully: searching → matches count/no match → failed,
+  with query and bounded snippet details; no invented reasoning.
+- **Fixture** — `manifest/waffle.json` is a second bot (own persona/starters/icon seed,
+  gateway binding + two knowledge entries). CI builds both Poppy and Waffle shells.
+- **Docs/runbook** — site repo `docs/bots/b4.md`; tests in `test/gateway.test.ts` and
+  `test/tool-parts.test.ts`. Live Poppy is still the demo provider.
 
 ## B3 — reply Web Push (shipped 2026-12-26)
 
@@ -149,7 +198,7 @@ production pointer forward/back is one D1 UPDATE (`promote` / `rollback`), verif
   about success. `navigator.permissions.query({name:"notifications"}).onchange` and a
   visibility-resync keep the bell honest.
 
-B3 unit tests were 30 at B3; after B2R + the B3-review follow-up `pnpm test` is 55.
+B3 unit tests were 30 at B3; after B2R + B3-review + B4 `pnpm test` is 67.
 Deployed B3 E2E: `node test/notifications-e2e.mjs` — 74 checks / 20 screenshots, real Chrome +
 FCM; includes presence gating, multi-tab de-dupe, notificationclick + cold ?c=, deleted
 conversation, authz, state panels, error rows. Closed-tab probe `node test/notifications-closed-tab.mjs` — 6 checks. See PTechGroup/ptechsolutions `docs/bots/b3.md`.
@@ -188,7 +237,7 @@ conversation, authz, state panels, error rows. Closed-tab probe `node test/notif
   0071 triggers + `siteSlugFree`), build-hash and SW-behaviour tests. The previously silent
   conditional icon test now fails if the build fixture is absent; `worker-ci.yml` runs
   worker + bots-worker + sites-worker typecheck/tests and builds the Poppy fixture (Chromium
-  installed for the icon rasteriser). CI test counts: bots-worker 55, worker 710.
+  installed for the icon rasteriser). CI test counts: bots-worker 67, worker 710; builds Poppy and Waffle shells.
 - **Link policy (#9)** — `safeHref` rejects backslashes and `%5c` and validates relative hrefs
   via URL parsing against the app origin; vector test added.
 - **Deploy gate (#10)** — `/api/*` and chat require the channel pointer as well as state=ready;
@@ -215,10 +264,10 @@ conversation, authz, state panels, error rows. Closed-tab probe `node test/notif
 - The template's markdown renderer is a standalone safe GFM renderer in `src/client/markdown.tsx`.
   The B0 design asks to extend `packages/ui/markdown.jsx`; that package lives in the site repo and
   cannot be imported across repos, so this is recorded as a deliberate deviation in docs/bots/b2.md.
-- Demo model = PTech's Workers AI binding. The manifest model shape is ready for the B4 gateway path.
+- Demo model = PTech's Workers AI binding. B4 adds the opt-in per-bot Cloudflare AI Gateway path (credentials encrypted in D1; no demo fallback).
 
 ## Checks (B2 result, 2026-12-26)
 
-- `pnpm typecheck` clean; `pnpm test` — 55 tests pass after B2R (B2 baseline was 15).
+- `pnpm typecheck` clean; `pnpm test` — 67 tests pass after B4 (B2 baseline was 15).
 - `worker`: `tsc --noEmit` clean; `node --test test/bots-routing.test.ts` — 12 routing/site tests pass.
-- `pnpm test:browser` — 50 checks, 13 screenshots, zero console errors/warnings against the deployed channels.
+- `pnpm test:browser` — 54 checks, 13 screenshots, zero console errors/warnings against the deployed channels (B4 build); B3 notifications 74 checks / 20 shots + closed-tab 6 checks also pass.

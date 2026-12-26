@@ -8,6 +8,14 @@
  *   node scripts/bots.mjs promote poppy <deployId> --channel production
  *   node scripts/bots.mjs rollback poppy <deployId>        # production pointer
  *   node scripts/bots.mjs status poppy
+ *   node scripts/bots.mjs gateway status poppy
+ *   BOT_GATEWAY_TOKEN=... node scripts/bots.mjs gateway set poppy
+ *   node scripts/bots.mjs gateway rotate poppy < token.txt
+ *   node scripts/bots.mjs gateway clear poppy
+ *
+ * B4 credential CLI reads the token ONLY from BOT_GATEWAY_TOKEN or stdin (never
+ * argv) and the at-rest key from BOT_SECRET_KEY. It prints only the safe
+ * status (account/gateway/model/version), never the token or ciphertext.
  *
  * Needs CF_API_TOKEN (D1 Edit + R2 write) and optionally CF_ACCOUNT_ID.
  * Deploys are immutable in R2: bots/<slug>/deploys/<id>/manifest.json and
@@ -20,6 +28,15 @@ import { fileURLToPath } from "node:url";
 import { d1, r2Exists, r2GetText, r2Put } from "./cf.mjs";
 import { assertManifest, buildBot, loadManifest, ROOT } from "./build.mjs";
 import { blobKey, deployIdFor, verifyDeployManifest } from "./deploy-integrity.mjs";
+import { validateManifest } from "../src/manifest.ts";
+import {
+  deleteGatewayCredential,
+  gatewayStatus,
+  getGatewayCredential,
+  gatewayRecordMatchesManifest,
+  rotateGatewayCredential,
+  setGatewayCredential,
+} from "../src/gateway.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -101,6 +118,114 @@ async function promote(slug, deployId, channel) {
   console.log(`moved ${slug} ${channel} → ${deployId}`);
 }
 
+/**
+ * Adapter so the same gateway credential functions the Worker uses (source of
+ * truth) can run over the D1 REST helper. Never logs bind values.
+ */
+function restDb() {
+  return {
+    prepare(sql) {
+      let params = [];
+      const statement = {
+        bind(...values) {
+          params = values;
+          return statement;
+        },
+        async first() {
+          const result = await d1(sql, params);
+          return result.results[0] ?? null;
+        },
+        async all() {
+          const result = await d1(sql, params);
+          return { success: true, results: result.results, meta: result.meta };
+        },
+        async run() {
+          const result = await d1(sql, params);
+          return { success: true, meta: result.meta };
+        },
+      };
+      return statement;
+    },
+  };
+}
+
+async function readGatewayToken() {
+  const fromEnv = process.env.BOT_GATEWAY_TOKEN;
+  if (fromEnv) return fromEnv;
+  if (!process.stdin.isTTY) {
+    const chunks = [];
+    for await (const chunk of process.stdin) chunks.push(chunk);
+    const value = Buffer.concat(chunks).toString("utf8").trim();
+    if (value) return value;
+  }
+  throw new Error(
+    "no gateway token: set BOT_GATEWAY_TOKEN or pipe the token on stdin (the CLI never reads a token from argv)",
+  );
+}
+
+async function botManifestFromD1(slug) {
+  const row = (await d1("SELECT manifest FROM bots WHERE slug = ?", [slug])).results[0];
+  if (!row) throw new Error(`no bots row for ${slug} — seed it first`);
+  let manifest;
+  try {
+    manifest = JSON.parse(row.manifest);
+  } catch {
+    throw new Error(`bots.manifest for ${slug} is not valid JSON`);
+  }
+  if (!validateManifest(manifest)) throw new Error(`bots.manifest for ${slug} is not a valid B4 manifest`);
+  return manifest;
+}
+
+function gatewayBindingFromManifest(manifest, slug) {
+  if (manifest.model.provider !== "cloudflare-ai-gateway") {
+    throw new Error(`manifest/${slug}.json model.provider is not "cloudflare-ai-gateway" — change the manifest and redeploy first`);
+  }
+  return {
+    accountId: manifest.model.accountId,
+    gateway: manifest.model.gateway,
+    model: manifest.model.model,
+    apiTokenRef: manifest.model.apiTokenRef,
+  };
+}
+
+async function gatewayCommand(action, slug) {
+  if (!action || !slug) throw new Error("usage: node scripts/bots.mjs gateway <set|rotate|status|clear> <slug>");
+  if (action === "status") {
+    const status = await gatewayStatus(restDb(), slug);
+    if (status.configured) {
+      try {
+        const manifest = await botManifestFromD1(slug);
+        const record = await getGatewayCredential(restDb(), slug);
+        if (manifest.model.provider === "cloudflare-ai-gateway" && record) {
+          status.manifestMatches = gatewayRecordMatchesManifest(record, manifest.model);
+        }
+      } catch {
+        status.manifestMatches = false;
+      }
+    }
+    console.log(JSON.stringify(status, null, 2));
+    return;
+  }
+  if (action === "clear") {
+    const status = await deleteGatewayCredential(restDb(), slug);
+    console.log(JSON.stringify(status, null, 2));
+    return;
+  }
+  if (action === "set" || action === "rotate") {
+    const manifest = await botManifestFromD1(slug);
+    const binding = gatewayBindingFromManifest(manifest, slug);
+    const token = await readGatewayToken();
+    const input = { ...binding, token };
+    const status = action === "rotate"
+      ? await rotateGatewayCredential(restDb(), slug, input, process.env.BOT_SECRET_KEY)
+      : await setGatewayCredential(restDb(), slug, input, process.env.BOT_SECRET_KEY);
+    console.log(JSON.stringify(status, null, 2));
+    console.log(`gateway ${action === "rotate" ? "rotated" : "set"} for ${slug}; the token is not printed.`);
+    return;
+  }
+  throw new Error("usage: node scripts/bots.mjs gateway <set|rotate|status|clear> <slug>");
+}
+
 async function status(slug) {
   const row = await d1("SELECT slug, name, state, preview_deploy, production_deploy, updated_at FROM bots WHERE slug = ?", [slug]);
   if (row.results.length === 0) throw new Error(`no bots row for ${slug}`);
@@ -110,10 +235,13 @@ async function status(slug) {
 }
 
 const [command, slug, third] = process.argv.slice(2).filter((a, i, all) => !a.startsWith("--") && !(i > 0 && all[i - 1].startsWith("--")));
-const usage = `usage: node scripts/bots.mjs <seed|build|deploy|promote|rollback|status> <slug> [deployId] [--channel preview|production]`;
+const usage = `usage: node scripts/bots.mjs <seed|build|deploy|promote|rollback|status|gateway> ...\n       node scripts/bots.mjs gateway <set|rotate|status|clear> <slug>`;
 
 try {
   switch (command) {
+    case "gateway":
+      await gatewayCommand(slug, third);
+      break;
     case "seed":
       await seed(slug);
       break;

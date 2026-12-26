@@ -17,6 +17,8 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, r
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cleanSlug } from "../../shared/slugs.ts";
+import { validateWorkflow } from "../src/workflow.ts";
+import { firstSecretField, validateManifest } from "../src/manifest.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const ROOT = resolve(here, "..");
@@ -45,7 +47,11 @@ export function assertManifest(manifest, slug) {
   if (typeof manifest.features?.attachments !== "boolean") fail("features.attachments must be boolean");
   if (!manifest.model?.provider || !manifest.model?.model) fail("model.provider and model.model required");
   if (manifest.access !== "link") fail('access must be "link" in v1');
-  if (JSON.stringify(manifest).includes("apiToken") || JSON.stringify(manifest).includes("api_token")) fail("a manifest must not carry a secret; use apiTokenRef");
+  const secretField = firstSecretField(manifest);
+  if (secretField) fail(`a manifest must not carry a secret (${secretField}); use apiTokenRef`);
+  if (!validateManifest(manifest)) fail("manifest model binding or workflow is invalid (see src/manifest.ts)");
+  const workflowError = validateWorkflow(manifest.workflow);
+  if (workflowError) fail(`workflow: ${workflowError}`);
 }
 
 function htmlEscape(value) {

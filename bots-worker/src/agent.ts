@@ -6,9 +6,10 @@
  * object from the visitor cookie; the client never names an object.
  *
  * Model: the B2 demo uses PTech's Workers AI binding (manifest.model.provider
- * "cloudflare-workers-ai"). The gateway branch is the B1-verified
- * createAI({ accountId, apiToken, gateway }) path, kept for B4's per-bot
- * gateway secret.
+ * "cloudflare-workers-ai", mode "demo"). A B4 bot can instead use its own
+ * Cloudflare AI Gateway via createAI({ accountId, apiToken, gateway }); its
+ * token is decrypted from the per-bot encrypted credential at call time and is
+ * never written back to storage as plaintext.
  */
 import { Think } from "@cloudflare/think";
 import type { ChatResponseResult } from "@cloudflare/think";
@@ -17,17 +18,42 @@ import type { CloudflareLanguageModelId } from "agents/models/ai-sdk";
 import type { UIMessage } from "ai";
 import type { Env } from "./env";
 import type { BotManifest } from "./manifest";
-import { deliverPush, replyPushLedgerKey, replyPushPayload, shouldSendReplyPush } from "./push";
+import { deliverPush, isTerminalAssistantMessage, replyPushLedgerKey, replyPushPayload, shouldSendReplyPush } from "./push";
 import { chatFrameLimit, LIMITS, LIMIT_MESSAGES, dailyTurnsLimit, demoDisabled } from "./limits";
+import {
+  GatewayCredentialError,
+  GATEWAY_ERRORS,
+  decryptGatewayToken,
+  gatewayRecordMatchesManifest,
+  type GatewayCredentialRecord,
+} from "./gateway";
+import { workflowOf, workflowTools } from "./workflow";
 
 /** A Think WebSocket connection's state (hibernation-safe attachment). */
 type PresenceState = { ptech?: { visible?: boolean; at?: number } } & Record<string, unknown>;
 
+export interface AgentManifestContext {
+  directoryName?: string;
+  conversationId?: string;
+  /**
+   * The sealed B4 credential record (ciphertext + IV; never the plaintext
+   * token). Pass null/omit to clear a previous record for this conversation.
+   */
+  gateway?: GatewayCredentialRecord | null;
+}
+
 export class BotAgent extends Think<Env> {
   private cachedManifest: BotManifest | null = null;
+  private cachedGateway: GatewayCredentialRecord | null = null;
+
+  // B4: public bots may use only the manifest-allowlisted workflow tools.
+  // Think's built-in workspace / MCP / fetch tools must not be callable; the
+  // beforeTurn activeTools allowlist below is the enforcement point.
+  includeMcpTools = false;
+  fetchTools = false as const;
 
   /** Called by the Worker before it forwards a chat request to this object. */
-  async setManifest(manifest: BotManifest, context?: { directoryName?: string; conversationId?: string }): Promise<{ ok: true }> {
+  async setManifest(manifest: BotManifest, context?: AgentManifestContext): Promise<{ ok: true }> {
     this.cachedManifest = manifest;
     this.ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS bot_manifest (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL)",
@@ -36,6 +62,18 @@ export class BotAgent extends Think<Env> {
       "INSERT INTO bot_manifest (id, json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json",
       JSON.stringify(manifest),
     );
+    this.ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS bot_gateway (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL)",
+    );
+    this.cachedGateway = context?.gateway ?? null;
+    if (context?.gateway) {
+      this.ctx.storage.sql.exec(
+        "INSERT INTO bot_gateway (id, json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json",
+        JSON.stringify(context.gateway),
+      );
+    } else {
+      this.ctx.storage.sql.exec("DELETE FROM bot_gateway WHERE id = 1");
+    }
     if (context?.directoryName && context.conversationId) {
       this.ctx.storage.sql.exec(
         "CREATE TABLE IF NOT EXISTS bot_context (id INTEGER PRIMARY KEY CHECK (id = 1), dir_name TEXT NOT NULL, conversation_id TEXT NOT NULL)",
@@ -49,6 +87,20 @@ export class BotAgent extends Think<Env> {
     return { ok: true };
   }
 
+  /** Encrypted B4 credential envelope (survives DO hibernation; no plaintext at rest). */
+  private gatewayRecord(): GatewayCredentialRecord | null {
+    if (this.cachedGateway) return this.cachedGateway;
+    try {
+      const row = this.ctx.storage.sql.exec("SELECT json FROM bot_gateway WHERE id = 1").toArray()[0] as
+        | { json: string }
+        | undefined;
+      if (row) this.cachedGateway = JSON.parse(row.json) as GatewayCredentialRecord;
+    } catch {
+      /* no gateway row yet */
+    }
+    return this.cachedGateway;
+  }
+
   /** Synchronous read for Think hooks (getModel/getSystemPrompt cannot await). */
   manifest(): BotManifest {
     if (this.cachedManifest) return this.cachedManifest;
@@ -60,34 +112,59 @@ export class BotAgent extends Think<Env> {
     return this.cachedManifest;
   }
 
-  getModel() {
+  getModel(): any {
     const manifest = this.manifest();
     if (manifest.model.provider === "cloudflare-ai-gateway") {
-      // B4: per-bot gateway secret; B2 never selects this branch for Poppy.
-      if (!this.env.BYO_API_TOKEN || !manifest.model.accountId || !manifest.model.gateway) {
-        throw new Error("This bot's gateway credential is not configured.");
-      }
-      const ai = createAI({
-        accountId: manifest.model.accountId,
-        apiToken: this.env.BYO_API_TOKEN,
-        gateway: manifest.model.gateway,
-      });
-      return ai(manifest.model.model as CloudflareLanguageModelId);
+      // Think awaits getModel() in every actual call site (0.26.1); an async
+      // result is required because WebCrypto decryption is async.
+      return this.gatewayModel(manifest);
     }
-    // Demo path (B2): PTech's own Workers AI binding. Swap to the gateway
-    // branch in B4 once a per-bot gateway token exists.
+    // Demo path (B2): PTech's own Workers AI binding, rate-limited in
+    // runLimits/onMessage. Never a fallback for a BYO/customer bot.
     const ai = createAI({ binding: this.env.AI });
     return ai(manifest.model.model as CloudflareLanguageModelId);
   }
 
+  private async gatewayModel(manifest: BotManifest): Promise<unknown> {
+    const binding = manifest.model;
+    if (binding.provider !== "cloudflare-ai-gateway") throw new Error("Not a gateway bot.");
+    const record = this.gatewayRecord();
+    if (!record) throw new GatewayCredentialError("gateway_not_configured", GATEWAY_ERRORS.notConfigured);
+    if (record.slug !== manifest.slug || !gatewayRecordMatchesManifest(record, binding)) {
+      throw new GatewayCredentialError("gateway_mismatch", GATEWAY_ERRORS.mismatch);
+    }
+    // Server-side, per call. The plaintext token is a local variable only; it
+    // is never stored in D1, DO storage, a client payload, manifest or log.
+    const apiToken = await decryptGatewayToken(this.env.BOT_SECRET_KEY, manifest.slug, record.ciphertext, record.iv);
+    const ai = createAI({ accountId: record.accountId, apiToken, gateway: record.gateway });
+    return ai(binding.model as CloudflareLanguageModelId);
+  }
+
   getSystemPrompt(): string {
-    return this.manifest().persona.systemPrompt;
+    const manifest = this.manifest();
+    const workflow = workflowOf(manifest);
+    if (workflow.tools.includes("knowledge_search") && workflow.knowledge.length > 0) {
+      // Only a usage hint is appended. The actual knowledge entries never
+      // enter the system prompt; they are reachable solely through the tool.
+      return `${manifest.persona.systemPrompt}\n\nYou have a knowledge_search tool for this bot's own curated knowledge. Use it for questions it may cover. If it returns no matches, say plainly that you don't know instead of guessing.`;
+    }
+    return manifest.persona.systemPrompt;
+  }
+
+  /** B4: only manifest-allowlisted workflow tools; Think's extra built-ins are filtered in beforeTurn. */
+  getTools() {
+    return workflowTools(workflowOf(this.manifest()));
+  }
+
+  beforeTurn() {
+    return { activeTools: workflowOf(this.manifest()).tools };
   }
 
   /** Delete this conversation's object storage (called after the directory drops it). */
   async wipe(): Promise<{ ok: true }> {
     await this.ctx.storage.deleteAll();
     this.cachedManifest = null;
+    this.cachedGateway = null;
     return { ok: true };
   }
 
@@ -175,7 +252,8 @@ export class BotAgent extends Think<Env> {
       // The HTTP /quota preflight runs first for the UI; this is the gate an
       // attacker talking straight to the WebSocket cannot skip.
       if (parsed?.type === "cf_agent_use_chat_request") {
-        if (demoDisabled(this.env)) {
+        const isDemo = this.manifest().model.provider === "cloudflare-workers-ai";
+        if (isDemo && demoDisabled(this.env)) {
           this.sendLimitNotice(connection, LIMIT_MESSAGES.demoDisabled);
           return;
         }
@@ -196,15 +274,19 @@ export class BotAgent extends Think<Env> {
             return;
           }
         }
-        const day = new Date().toISOString().slice(0, 10);
-        const budget = await this.env.BotDirectory.getByName("v1:global:usage").takeRate(
-          `turn:${day}`,
-          dailyTurnsLimit(this.env),
-          24 * 60 * 60 * 1000,
-        );
-        if (!budget.allowed) {
-          this.sendLimitNotice(connection, LIMIT_MESSAGES.dailyBudget);
-          return;
+        if (isDemo) {
+          // The global daily demo budget protects PTech-paid inference only;
+          // a BYO gateway bot still has its per-visitor / burst limits.
+          const day = new Date().toISOString().slice(0, 10);
+          const budget = await this.env.BotDirectory.getByName("v1:global:usage").takeRate(
+            `turn:${day}`,
+            dailyTurnsLimit(this.env),
+            24 * 60 * 60 * 1000,
+          );
+          if (!budget.allowed) {
+            this.sendLimitNotice(connection, LIMIT_MESSAGES.dailyBudget);
+            return;
+          }
         }
       }
     }
@@ -258,6 +340,7 @@ export class BotAgent extends Think<Env> {
           hasVisibleConnection: this.hasVisibleConnection(),
           alreadySent: false,
           hasPendingApproval: pendingApproval,
+          terminal: result.message ? isTerminalAssistantMessage(result.message) : false,
         })
       ) {
         return;

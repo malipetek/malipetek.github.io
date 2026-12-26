@@ -23,6 +23,7 @@ import { doName, expireLegacyVisitorCookies, LEGACY_VISITOR_COOKIE, readCookieVa
 import { cleanSlug } from "../../shared/slugs.ts";
 import { mutationError, isSameOriginWebSocket, readJsonBody } from "./csrf";
 import { LIMITS, LIMIT_MESSAGES, dailyTurnsLimit, demoDisabled } from "./limits";
+import { GATEWAY_ERRORS, gatewayRecordMatchesManifest, getGatewayCredential, decryptGatewayToken, type GatewayCredentialRecord } from "./gateway";
 
 export { BotAgent, BotDirectory };
 
@@ -195,6 +196,37 @@ function manifestOf(row: BotRow): BotManifest | null {
   }
 }
 
+type GatewayLookup =
+  | { ok: true; record: GatewayCredentialRecord }
+  | { ok: false; code: string; message: string };
+
+/**
+ * B4: load the per-bot credential for a chat request. This validates the
+ * non-secret binding against the manifest and proves the stored ciphertext
+ * decrypts (server-side only) before the quota preflight says yes. It never
+ * logs or returns ciphertext or token.
+ */
+async function gatewayForChat(env: Env, manifest: BotManifest): Promise<GatewayLookup | null> {
+  if (manifest.model.provider !== "cloudflare-ai-gateway") return null;
+  let record: GatewayCredentialRecord | null;
+  try {
+    record = await getGatewayCredential(env.DB, manifest.slug);
+  } catch {
+    return { ok: false, code: "gateway_unavailable", message: GATEWAY_ERRORS.unavailable };
+  }
+  if (!record) return { ok: false, code: "gateway_not_configured", message: GATEWAY_ERRORS.notConfigured };
+  if (record.slug !== manifest.slug || !gatewayRecordMatchesManifest(record, manifest.model)) {
+    return { ok: false, code: "gateway_mismatch", message: GATEWAY_ERRORS.mismatch };
+  }
+  if (!env.BOT_SECRET_KEY) return { ok: false, code: "gateway_unavailable", message: GATEWAY_ERRORS.unavailable };
+  try {
+    await decryptGatewayToken(env.BOT_SECRET_KEY, manifest.slug, record.ciphertext, record.iv);
+  } catch {
+    return { ok: false, code: "gateway_unavailable", message: GATEWAY_ERRORS.unavailable };
+  }
+  return { ok: true, record };
+}
+
 async function takeIpRate(
   env: Env,
   request: Request,
@@ -342,7 +374,13 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         if (request.headers.get("upgrade")?.toLowerCase() === "websocket" && !isSameOriginWebSocket(request)) {
           return json({ error: "cross-origin websocket refused" }, 403);
         }
-        if (demoDisabled(env)) return json({ error: "demo_disabled", message: LIMIT_MESSAGES.demoDisabled }, 503);
+        const isDemo = manifest.model.provider === "cloudflare-workers-ai";
+        if (isDemo && demoDisabled(env)) return json({ error: "demo_disabled", message: LIMIT_MESSAGES.demoDisabled }, 503);
+        const gateway = await gatewayForChat(env, manifest);
+        const isUpgrade = request.headers.get("upgrade")?.toLowerCase() === "websocket";
+        if (gateway && !gateway.ok && (rest === "/quota" || isUpgrade)) {
+          return json({ error: gateway.code, message: gateway.message }, 503);
+        }
         if (rest === "/quota") {
           if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
           const minute = await dirStub.takeRate("turn-preflight", LIMITS.turnPreflight.limit, LIMITS.turnPreflight.windowMs);
@@ -363,13 +401,20 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
               "retry-after": String(day.retryAfter),
             });
           }
-          const globalBucket = `turn:${new Date().toISOString().slice(0, 10)}`;
-          const globalGate = await env.BotDirectory.getByName("v1:global:usage").peekRate(globalBucket, dailyTurnsLimit(env));
-          if (!globalGate.allowed) return json({ error: "daily_budget", message: LIMIT_MESSAGES.dailyBudget }, 429);
+          if (isDemo) {
+            // B2R's global free-demo budget is for PTech-paid inference only.
+            const globalBucket = `turn:${new Date().toISOString().slice(0, 10)}`;
+            const globalGate = await env.BotDirectory.getByName("v1:global:usage").peekRate(globalBucket, dailyTurnsLimit(env));
+            if (!globalGate.allowed) return json({ error: "daily_budget", message: LIMIT_MESSAGES.dailyBudget }, 429);
+          }
           return json({ ok: true });
         }
         const stub = env.BotAgent.getByName(`${base}:c:${id}`);
-        await stub.setManifest(manifest, { directoryName: `${base}:dir`, conversationId: id });
+        await stub.setManifest(manifest, {
+          directoryName: `${base}:dir`,
+          conversationId: id,
+          gateway: gateway?.ok ? gateway.record : null,
+        });
         return stub.fetch(request);
       }
 

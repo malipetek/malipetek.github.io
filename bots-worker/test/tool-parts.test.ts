@@ -1,0 +1,67 @@
+// B4: cite Think 0.26.1's persistence format — both `tool-<name>` and
+// `dynamic-tool` UIMessage parts exist, each with state/input/output. The
+// client renders only those parts and never invents a reasoning step.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { messageToolParts, toolActivityOf, toolKnowledgeMatches, toolNameOf } from "../src/client/tool-parts.ts";
+
+const dynamic = {
+  type: "dynamic-tool",
+  toolName: "knowledge_search",
+  toolCallId: "call-1",
+  state: "output-available",
+  input: { query: "allergens" },
+  output: { query: "allergens", matches: [{ title: "Allergens", snippet: "Waffles contain wheat and egg." }], count: 1 },
+};
+const staticPart = {
+  type: "tool-knowledge_search",
+  toolCallId: "call-2",
+  state: "input-available",
+  input: { query: "cart hours" },
+};
+
+test("Think tool wire format: both tool-<name> and dynamic-tool are rendered; plain text is not a tool step", () => {
+  const parts = messageToolParts([
+    { type: "text", text: "Hello" },
+    dynamic,
+    staticPart,
+    { type: "reasoning", text: "not shown" },
+    { type: "dynamic-tool", toolName: "knowledge_search", state: "input-streaming", input: {} },
+  ]);
+  assert.equal(parts.length, 3);
+  assert.equal(toolNameOf(dynamic), "knowledge_search");
+  assert.equal(toolNameOf(staticPart), "knowledge_search");
+  assert.equal(toolNameOf({ type: "tool-something_else" }), "something_else");
+  assert.equal(messageToolParts(undefined).length, 0);
+});
+
+test("tool activity is truthful: searching, found matches, no match, failed", () => {
+  const found = toolActivityOf(dynamic);
+  assert.equal(found.done, true);
+  assert.equal(found.failed, false);
+  assert.equal(found.query, "allergens");
+  assert.equal(found.matches?.length, 1);
+  assert.match(found.summary, /^Searched the knowledge base — 1 match$/);
+  assert.deepEqual(toolKnowledgeMatches(dynamic)?.map((m) => m.title), ["Allergens"]);
+
+  const searching = toolActivityOf(staticPart);
+  assert.equal(searching.done, false);
+  assert.equal(searching.failed, false);
+  assert.equal(searching.summary, "Searching the knowledge base…");
+
+  const noMatch = toolActivityOf({ ...dynamic, output: { matches: [], count: 0 } });
+  assert.match(noMatch.summary, /no match/);
+  assert.deepEqual(noMatch.matches, []);
+
+  const failed = toolActivityOf({ ...dynamic, state: "output-error", errorText: "nope", output: undefined });
+  assert.equal(failed.failed, true);
+  assert.equal(failed.summary, "Knowledge search failed");
+  assert.equal(failed.matches, null, "a failed call never shows old matches");
+});
+
+test("tool activity bounds rendering to three matches and 200-char query", () => {
+  const many = Array.from({ length: 8 }, (_, i) => ({ title: `T${i}`, snippet: "x" }));
+  assert.equal(toolKnowledgeMatches({ ...dynamic, output: { matches: many } })?.length, 3);
+  assert.equal(toolActivityOf({ ...dynamic, input: { query: "q".repeat(500) } }).query?.length, 200);
+  assert.equal(toolActivityOf({ type: "tool-unknown", state: "output-available", input: {} }).summary, "Unknown finished");
+});
