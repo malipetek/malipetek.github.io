@@ -18,6 +18,7 @@ import type { ConversationMeta, PushSubscriptionRecord } from "./directory";
 import type { Env } from "./env";
 import type { BotManifest, BotRow, PublicBotConfig } from "./manifest";
 import { publicConfig, validateManifest } from "./manifest";
+import { deliverPush, testPushPayload } from "./push";
 import { doName, signVisitor, visitorCookie, visitorFromRequest } from "./visitor";
 
 export { BotAgent, BotDirectory };
@@ -273,7 +274,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         if (!(await dirStub.get(id))) return json({ error: "not found" }, 404);
         const stub = env.BotAgent.getByName(`${base}:c:${id}`);
         if (rest === "/get-messages") return json([]);
-        await stub.setManifest(manifest);
+        await stub.setManifest(manifest, { directoryName: `${base}:dir`, conversationId: id });
         return stub.fetch(request);
       }
 
@@ -292,7 +293,20 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       }
 
       if (url.pathname === "/api/push/status") {
-        return json({ subscriptions: await dirStub.countPushSubscriptions() });
+        const endpoint = url.searchParams.get("endpoint");
+        const subscriptions = await dirStub.countPushSubscriptions();
+        if (endpoint) return json({ subscriptions, subscribed: await dirStub.hasPushSubscription(endpoint) });
+        return json({ subscriptions });
+      }
+
+      if (url.pathname === "/api/push/test") {
+        if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+        const subscriptions = await dirStub.listPushSubscriptions();
+        if (subscriptions.length === 0) return json({ error: "no subscription on this device" }, 409);
+        const outcome = await deliverPush(env, subscriptions, testPushPayload(manifest.name));
+        for (const endpoint of outcome.gone) await dirStub.removePushSubscription(endpoint);
+        if (outcome.sent === 0) return json({ error: "push service rejected the test", failed: outcome.failed }, 502);
+        return json({ ok: true, sent: outcome.sent, pruned: outcome.gone.length });
       }
 
       return json({ error: "not found" }, 404);

@@ -4,3 +4,5 @@ node_modules/
 build/
 test/artifacts/
 test/.tmp-markdown.mjs
+test/.tmp-*.mjs
+test/artifacts-b3/

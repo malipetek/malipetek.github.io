@@ -14,6 +14,7 @@ import type { UIMessage } from "ai";
 import { Icon, Sigil } from "./icons";
 import { Markdown } from "./markdown";
 import { announce } from "./a11y";
+import { NotificationPanel, bellMeta, type NotifBusy, type NotifError, type NotifUiState } from "./notifications";
 
 export interface BotConfig {
   slug: string;
@@ -222,11 +223,15 @@ function TopBar(props: {
   config: BotConfig;
   status: { kind: StatusKind; label: string };
   installMode: "none" | "chromium" | "ios";
+  notifState: NotifUiState;
+  notifOpen: boolean;
   onInstall: () => void;
+  onNotif: () => void;
   onMenu: () => void;
   onNewChat: () => void;
 }) {
-  const { config, status, installMode, onInstall, onMenu, onNewChat } = props;
+  const { config, status, installMode, notifState, notifOpen, onInstall, onNotif, onMenu, onNewChat } = props;
+  const bell = bellMeta(notifState);
   return (
     <header className="topbar">
       <button className="iconbtn only-narrow" type="button" aria-label="Open chat history" aria-controls="sidebar" id="menuBtn" onClick={onMenu}>
@@ -249,6 +254,23 @@ function TopBar(props: {
             <span>Install app</span>
           </button>
         )}
+        {/* install always before the bell; the bell always before New chat on phones */}
+        <button
+          className="iconbtn bell"
+          id="notifBtn"
+          type="button"
+          data-notif={notifState}
+          aria-label={bell.aria}
+          aria-haspopup="dialog"
+          aria-expanded={notifOpen}
+          onClick={onNotif}
+        >
+          <span className="bell-ico">
+            <Icon name={bell.icon} />
+            <i className="bell-dot" />
+          </span>
+          <span className="top-label">{bell.label}</span>
+        </button>
         <button className="iconbtn only-narrow" type="button" aria-label="New chat" onClick={onNewChat}>
           <Icon name="squarePlus" />
         </button>
@@ -722,6 +744,7 @@ function ChatPane({ config, conversation, pendingText, onPendingSent, onStatus, 
   });
   const chat = useAgentChat({ agent });
   const { messages } = chat;
+  usePresence(agent as unknown as PresenceSocket, conversation.id);
   const online = useOnline();
   const [stopped, setStopped] = useState(false);
   const [draft, setDraft] = useState(() => sessionStorage.getItem(`ptech:draft:${config.slug}:${conversation.id}`) ?? "");
@@ -730,6 +753,7 @@ function ChatPane({ config, conversation, pendingText, onPendingSent, onStatus, 
   const timesRef = useRef(new Map<string, number>());
   const pendingSentRef = useRef(false);
   const announcedRef = useRef<string | null>(null);
+  const skippedInitialAnnounceRef = useRef(false);
 
   const busy = chat.status === "streaming" || chat.status === "submitted";
   const status: { kind: StatusKind; label: string } = !online
@@ -783,6 +807,13 @@ function ChatPane({ config, conversation, pendingText, onPendingSent, onStatus, 
   useEffect(() => {
     const last = messages[messages.length - 1];
     if (!last) return;
+    // A reloaded transcript is not a fresh reply: seed the marker from it so
+    // the polite live region is free for cold-link notices.
+    if (!skippedInitialAnnounceRef.current) {
+      skippedInitialAnnounceRef.current = true;
+      announcedRef.current = `d:${last.id}`;
+      return;
+    }
     if (chat.status === "streaming" && announcedRef.current !== `s:${last.id}`) {
       announcedRef.current = `s:${last.id}`;
       announce(`${config.name} is replying.`);
@@ -835,6 +866,7 @@ function ChatPane({ config, conversation, pendingText, onPendingSent, onStatus, 
         className="thread-scroll"
         id="threadScroll"
         ref={scrollRef}
+        tabIndex={-1}
         onScroll={(event) => {
           const el = event.currentTarget;
           stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
@@ -922,7 +954,7 @@ function NewChatPane(props: { config: BotConfig; onStart: (text: string) => void
           <button type="button" className="banner-act" onClick={() => window.location.reload()}>Try again</button>
         </div>
       )}
-      <div className="thread-scroll" id="threadScroll">
+      <div className="thread-scroll" id="threadScroll" tabIndex={-1}>
         <div className="thread" id="thread" role="log" aria-label={`Conversation with ${config.name}`} aria-live="off">
           <EmptyState config={config} onStarter={submit} />
         </div>
@@ -945,6 +977,66 @@ function NewChatPane(props: { config: BotConfig; onStart: (text: string) => void
 
 /* ——————————————————————— app ——————————————————————— */
 
+
+/** VAPID public key (URL-safe base64) → the Uint8Array PushManager wants. */
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(base64);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out as Uint8Array<ArrayBuffer>;
+}
+
+type PresenceSocket = {
+  send?: (data: string) => void;
+  ready?: Promise<unknown>;
+  addEventListener?: (type: string, listener: () => void) => void;
+  removeEventListener?: (type: string, listener: () => void) => void;
+};
+
+/**
+ * B3 presence: report foreground state over the live chat socket. The DO's
+ * BotAgent uses it to decide whether a finished reply needs a Web Push.
+ */
+function usePresence(agent: PresenceSocket, conversationId: string) {
+  const agentRef = useRef(agent);
+  agentRef.current = agent;
+  useEffect(() => {
+    const socket = agentRef.current;
+    if (!socket || typeof socket.send !== "function") return;
+    let stopped = false;
+    const send = (state?: "visible" | "hidden") => {
+      if (stopped) return;
+      const value = state ?? (document.visibilityState === "visible" ? "visible" : "hidden");
+      try {
+        socket.send?.(JSON.stringify({ type: "ptech:presence", state: value }));
+      } catch {
+        /* the socket is not open yet; onopen below will send it */
+      }
+    };
+    const onVisibility = () => send();
+    const onPageHide = () => send("hidden");
+    const onPageShow = () => send();
+    const onOpen = () => send();
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pageshow", onPageShow);
+    socket.addEventListener?.("open", onOpen);
+    socket.ready?.then(
+      () => send(),
+      () => {},
+    );
+    return () => {
+      stopped = true;
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pageshow", onPageShow);
+      socket.removeEventListener?.("open", onOpen);
+    };
+  }, [conversationId]);
+}
+
 export function App() {
   const [config, setConfig] = useState<BotConfig | null>(null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -952,12 +1044,42 @@ export function App() {
   const [pending, setPending] = useState<{ id: string; text: string } | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
   const [drawer, setDrawer] = useState(false);
-  const [overlay, setOverlay] = useState<null | { kind: "install" } | { kind: "confirm"; conversation: Conversation }>(null);
+  const [overlay, setOverlay] = useState<null | { kind: "install" } | { kind: "confirm"; conversation: Conversation } | { kind: "notif" }>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [status, setStatus] = useState<{ kind: StatusKind; label: string }>({ kind: "online", label: "Online" });
   const { pref: theme, choose: setTheme } = useTheme(config?.slug ?? "bot");
   const install = useInstall();
   const busyRef = useRef(false);
+
+  // ——— B3 notifications state ———
+  const [notifPermission, setNotifPermission] = useState<NotificationPermission>(() =>
+    typeof Notification === "undefined" ? "default" : Notification.permission,
+  );
+  const [notifSubscribed, setNotifSubscribed] = useState(false);
+  const [notifEndpoint, setNotifEndpoint] = useState<string | null>(null);
+  const [notifBusy, setNotifBusy] = useState<NotifBusy>(null);
+  const [notifError, setNotifError] = useState<NotifError>(null);
+  const [threadFocusTick, setThreadFocusTick] = useState(0);
+  const notifSupported =
+    typeof window !== "undefined" &&
+    typeof Notification !== "undefined" &&
+    typeof PushManager !== "undefined" &&
+    "serviceWorker" in navigator &&
+    window.isSecureContext;
+  const notifNeedsInstall = isIOS() && !isStandalone();
+  const notifUi: NotifUiState = notifNeedsInstall
+    ? "needs-install"
+    : !notifSupported
+      ? "unsupported"
+      : notifPermission === "denied"
+        ? "denied"
+        : notifPermission === "granted"
+          ? notifSubscribed
+            ? "granted"
+            : "paused"
+          : "default";
+  const conversationsRef = useRef(conversations);
+  conversationsRef.current = conversations;
 
   useEffect(() => {
     let cancelled = false;
@@ -974,7 +1096,20 @@ export function App() {
         if (cancelled) return;
         setConfig(cfg);
         setConversations(list);
-        if (list.length > 0) setActiveId(list[0].id);
+        // Cold notification link (B3 §3.4): /?c=<id> selects that conversation,
+        // or falls back to the newest/fresh chat with a polite announcement.
+        let initialId: string | null = list[0]?.id ?? null;
+        const linkedId = new URL(window.location.href).searchParams.get("c");
+        if (linkedId) {
+          const linkedExists = list.some((c) => c.id === linkedId);
+          if (linkedExists) initialId = linkedId;
+          else announce("That conversation is no longer available.");
+          const clean = new URL(window.location.href);
+          clean.searchParams.delete("c");
+          window.history.replaceState(null, "", clean.pathname + (clean.search || "") + clean.hash);
+          setThreadFocusTick((n) => n + 1);
+        }
+        setActiveId(initialId);
       } catch (error) {
         if (!cancelled) setBootError(error instanceof Error ? error.message : String(error));
       }
@@ -997,6 +1132,200 @@ export function App() {
     setToast(text);
     window.setTimeout(() => setToast((current) => (current === text ? null : current)), 4000);
   }, []);
+
+  // ——— B3 notification controller ——————————————————————————————————————
+
+  const syncPushState = useCallback(async () => {
+    if (!notifSupported) return;
+    try {
+      const registration = await navigator.serviceWorker.ready;
+      const subscription = await registration.pushManager.getSubscription();
+      setNotifEndpoint(subscription?.endpoint ?? null);
+      if (!subscription) {
+        setNotifSubscribed(false);
+        return;
+      }
+      const response = await fetch(`/api/push/status?endpoint=${encodeURIComponent(subscription.endpoint)}`, {
+        credentials: "same-origin",
+      });
+      if (!response.ok) return;
+      const data = (await response.json()) as { subscribed?: boolean };
+      setNotifSubscribed(data.subscribed === true);
+    } catch {
+      /* keep the last known state */
+    }
+  }, [notifSupported]);
+
+  useEffect(() => {
+    if (!config || !notifSupported) return;
+    setNotifPermission(Notification.permission);
+    void syncPushState();
+    let cancelled = false;
+    let permissionStatus: PermissionStatus | null = null;
+    void (async () => {
+      try {
+        const status = await navigator.permissions.query({ name: "notifications" as PermissionName });
+        if (cancelled) return;
+        permissionStatus = status;
+        status.onchange = () => {
+          setNotifPermission(Notification.permission);
+          void syncPushState();
+        };
+      } catch {
+        /* older browsers without permissions.query */
+      }
+    })();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void syncPushState();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      cancelled = true;
+      if (permissionStatus) permissionStatus.onchange = null;
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [config, notifSupported, syncPushState]);
+
+  /** The only path that may call Notification.requestPermission(): a click. */
+  const enableNotifications = useCallback(async () => {
+    if (notifBusy) return;
+    setNotifError(null);
+    setNotifBusy("on");
+    try {
+      let permission: NotificationPermission = Notification.permission;
+      if (permission === "default") permission = await Notification.requestPermission();
+      setNotifPermission(permission);
+      if (permission !== "granted") return; // denied → denied panel; dismissed → default panel, no error
+      const registration = await navigator.serviceWorker.ready;
+      const keyResponse = await fetch("/api/push/key", { credentials: "same-origin" });
+      if (!keyResponse.ok) throw new Error("push key unavailable");
+      const { publicKey } = (await keyResponse.json()) as { publicKey?: string };
+      if (!publicKey) throw new Error("push key unavailable");
+      const subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(publicKey),
+      });
+      const saved = await fetch("/api/push/subscribe", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(subscription.toJSON()),
+      });
+      if (!saved.ok) throw new Error("subscription not saved");
+      setNotifEndpoint(subscription.endpoint);
+      setNotifSubscribed(true);
+      showToast("Notifications are on for this device.");
+    } catch {
+      setNotifError("on");
+    } finally {
+      setNotifBusy(null);
+    }
+  }, [notifBusy, showToast]);
+
+  const disableNotifications = useCallback(async () => {
+    if (notifBusy) return;
+    setNotifError(null);
+    setNotifBusy("off");
+    try {
+      const registration = await navigator.serviceWorker.ready;
+      const subscription = await registration.pushManager.getSubscription();
+      const endpoint = subscription?.endpoint ?? notifEndpoint;
+      if (subscription && !(await subscription.unsubscribe())) throw new Error("unsubscribe failed");
+      if (!endpoint) throw new Error("no subscription endpoint");
+      const removed = await fetch("/api/push/unsubscribe", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ endpoint }),
+      });
+      if (!removed.ok) throw new Error("subscription not removed");
+      setNotifSubscribed(false);
+      setNotifEndpoint(null);
+    } catch {
+      setNotifError("off");
+      void syncPushState();
+    } finally {
+      setNotifBusy(null);
+    }
+  }, [notifBusy, notifEndpoint, syncPushState]);
+
+  const sendTestNotification = useCallback(async () => {
+    if (notifBusy) return;
+    setNotifError(null);
+    setNotifBusy("test");
+    try {
+      const response = await fetch("/api/push/test", { method: "POST", credentials: "same-origin" });
+      if (!response.ok) throw new Error("test push failed");
+      showToast("Test notification sent. Check your device's notifications.");
+    } catch {
+      setNotifError("test");
+    } finally {
+      setNotifBusy(null);
+      void syncPushState();
+    }
+  }, [notifBusy, showToast, syncPushState]);
+
+  const focusThread = useCallback(() => {
+    setThreadFocusTick((n) => n + 1);
+  }, []);
+
+  // Focus the thread once it exists (the linked conversation may still be
+  // mounting): retry briefly instead of one brittle timeout.
+  useEffect(() => {
+    if (!threadFocusTick) return;
+    let cancelled = false;
+    let attempts = 0;
+    const tryFocus = () => {
+      if (cancelled) return;
+      const el = document.getElementById("threadScroll");
+      if (el) {
+        el.focus();
+        return;
+      }
+      if (attempts++ < 20) window.setTimeout(tryFocus, 50);
+    };
+    tryFocus();
+    return () => {
+      cancelled = true;
+    };
+  }, [threadFocusTick, activeId, config]);
+
+  /** §3.4: SW click message / cold ?c= — select the thread without navigating. */
+  const openFromNotification = useCallback(
+    (conversationId: string | null) => {
+      setOverlay(null);
+      setDrawer(false);
+      if (!conversationId) {
+        focusThread(); // test notification: focus the app, keep the conversation
+        return;
+      }
+      const list = conversationsRef.current;
+      if (list.some((c) => c.id === conversationId)) {
+        setPending(null);
+        setActiveId(conversationId);
+      } else {
+        setActiveId(list[0]?.id ?? null);
+        announce("That conversation is no longer available.");
+      }
+      focusThread();
+    },
+    [focusThread],
+  );
+
+  useEffect(() => {
+    if (!config) return;
+    const take = () => {
+      const queue = (window as Window & { __ptechNotifQueue?: Array<{ conversationId?: string | null }> }).__ptechNotifQueue;
+      if (!queue || queue.length === 0) return;
+      const items = queue.splice(0, queue.length);
+      for (const item of items) {
+        openFromNotification(typeof item.conversationId === "string" ? item.conversationId : null);
+      }
+    };
+    take();
+    window.addEventListener("ptech:notification-open", take);
+    return () => window.removeEventListener("ptech:notification-open", take);
+  }, [config, openFromNotification]);
 
   const focusComposer = useCallback(() => {
     window.setTimeout(() => {
@@ -1133,6 +1462,17 @@ export function App() {
         config={config}
         status={status}
         installMode={install.mode}
+        notifState={notifUi}
+        notifOpen={overlay?.kind === "notif"}
+        onNotif={() => {
+          if (overlay?.kind === "notif") {
+            setOverlay(null);
+            return;
+          }
+          setNotifError(null);
+          setOverlay({ kind: "notif" });
+          void syncPushState();
+        }}
         onInstall={() => setOverlay({ kind: "install" })}
         onMenu={() => setDrawer(true)}
         onNewChat={newChat}
@@ -1196,6 +1536,26 @@ export function App() {
             setOverlay(null);
             void deleteConversation(target);
           }}
+        />
+      )}
+
+      {overlay?.kind === "notif" && (
+        <NotificationPanel
+          botName={config.name}
+          state={notifUi}
+          busy={notifBusy}
+          error={notifError}
+          onClose={() => setOverlay(null)}
+          onEnable={() => {
+            void enableNotifications();
+          }}
+          onDisable={() => {
+            void disableNotifications();
+          }}
+          onSendTest={() => {
+            void sendTestNotification();
+          }}
+          onShowInstall={() => setOverlay({ kind: "install" })}
         />
       )}
 
