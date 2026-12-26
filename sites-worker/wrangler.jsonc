@@ -22,6 +22,11 @@
   //   sites/<slug>/blobs/<sha256>                     file content
   "r2_buckets": [{ "binding": "SITES", "bucket_name": "malipetek-sites" }],
 
+  // B2: bot hosts on the same wildcard are forwarded, all methods and the
+  // WebSocket upgrade included, to the bots Worker. Service binding only — the
+  // bots Worker has no route of its own. Added after the bots Worker was deployed.
+  "services": [{ "binding": "BOTS", "service": "ptechsolutions-bots" }],
+
   // Read-only: slug → which deploy each channel points at. Written by
   // ptechsolutions-intercom; this Worker never writes it.
   "d1_databases": [

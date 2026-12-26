@@ -13,11 +13,20 @@
  *
  * Deploys are written by ptechsolutions-intercom (which owns uploads) and pointed
  * at by its publish/rollback routes. This Worker only reads.
+ *
+ * Bot hosts (B2) use the same wildcard addresses and the same R2 bucket, but
+ * their rows live in `bots` and their Worker is `ptechsolutions-bots`. They are
+ * forwarded, whole request, over the BOTS service binding before the GET/HEAD
+ * gate; no second route exists.
  */
 interface Env {
   SITES: R2Bucket;
   DB: D1Database;
+  /** ptechsolutions-bots — reached here by service binding only (no route). */
+  BOTS?: Fetcher;
 }
+
+const SLUG = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
 /**
  * The domains client sites are served from. The first is canonical and the one
@@ -171,11 +180,38 @@ async function serve(
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-    if (request.method !== 'GET' && request.method !== 'HEAD') return text('method not allowed', 405, false);
+    const siteMethod = request.method === 'GET' || request.method === 'HEAD';
 
     const host = (request.headers.get('host') ?? url.hostname).toLowerCase().replace(/:\d+$/, '');
     const domain = DOMAINS.find((d) => host === d || host === `www.${d}` || host.endsWith(`.${d}`));
-    if (!domain) return text('not found', 404, false);
+    if (!domain) return siteMethod ? text('not found', 404, false) : text('method not allowed', 405, false);
+
+    // Bots (B2): a bot host is recognised BEFORE the site GET/HEAD gate and
+    // forwarded whole — method, body and WebSocket Upgrade — over the BOTS
+    // service binding. A slug that is not a bot (or no bots table) falls
+    // through to the site path below, unchanged.
+    if (domain === DOMAIN && host !== DOMAIN && host !== `www.${DOMAIN}`) {
+      const sub = host.slice(0, -(DOMAIN.length + 1));
+      const previewBot = sub.endsWith('--preview');
+      const botSlug = previewBot ? sub.slice(0, -'--preview'.length) : sub;
+      if (SLUG.test(botSlug) && env.BOTS) {
+        let isBot = false;
+        try {
+          isBot = !!(await env.DB.prepare('SELECT slug FROM bots WHERE slug = ?').bind(botSlug).first());
+        } catch {
+          // bots table not migrated yet: behave exactly like the sites path.
+        }
+        if (isBot) {
+          const forwarded = new Request(request);
+          // Last write wins: a client cannot choose its bot or channel.
+          forwarded.headers.set('x-ptech-bot', botSlug);
+          forwarded.headers.set('x-ptech-bot-channel', previewBot ? 'preview' : 'production');
+          return env.BOTS.fetch(forwarded);
+        }
+      }
+    }
+
+    if (!siteMethod) return text('method not allowed', 405, false);
     if (host === domain || host === `www.${domain}`) {
       return Response.redirect(`${PORTAL}/portal`, 302);
     }
