@@ -14,6 +14,7 @@
 
 import { now, randomToken, type Env } from './shared.ts';
 import { evaluateBudget, recordMeterEvent } from './meter.ts';
+import { HOUSE_WRITING_RULE } from '../../shared/house-writing-rule.ts';
 
 interface SqlRow {
   [key: string]: unknown;
@@ -491,6 +492,10 @@ export async function runTypedModelStep(env: Env, args: TypedModelStepInput): Pr
   if (!route) return { ok: false, error: 'no_model_configured' };
 
   const doFetch = args.fetchImpl ?? fetch;
+  const systemPrompt =
+    args.stepType === 'generate' && !args.systemPrompt.includes(HOUSE_WRITING_RULE)
+      ? `${args.systemPrompt}\n\n${HOUSE_WRITING_RULE}`
+      : args.systemPrompt;
   let response: Response;
   try {
     response = await doFetch(`${route.base}/chat/completions`, {
@@ -504,7 +509,7 @@ export async function runTypedModelStep(env: Env, args: TypedModelStepInput): Pr
         temperature: 0,
         response_format: { type: 'json_object' },
         messages: [
-          { role: 'system', content: args.systemPrompt },
+          { role: 'system', content: systemPrompt },
           {
             role: 'user',
             content: typeof args.input === 'string' ? args.input : JSON.stringify(args.input),

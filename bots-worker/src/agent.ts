@@ -21,6 +21,7 @@ import type { BotManifest } from "./manifest";
 import { effectiveChannelManifest, manifestFromText, validateManifest } from "./manifest";
 import { deliverPush, replyPushLedgerKey, replyPushPayload, shouldSendReplyPush, stepFinishAllowsReplyPush } from "./push";
 import { chatFrameLimit, LIMITS, LIMIT_MESSAGES, TURN_BUCKETS, dailyTurnsLimit, demoDisabled } from "./limits";
+import { HOUSE_WRITING_RULE } from "../../shared/house-writing-rule.ts";
 import {
   GatewayCredentialError,
   GATEWAY_ERRORS,
@@ -276,12 +277,13 @@ export class BotAgent extends Think<Env> {
   getSystemPrompt(): string {
     const manifest = this.manifest();
     const workflow = workflowOf(manifest);
-    if (workflow.tools.includes("knowledge_search") && workflow.knowledge.length > 0) {
+    const knowledgeHint = workflow.tools.includes("knowledge_search") && workflow.knowledge.length > 0
       // Only a usage hint is appended. The actual knowledge entries never
       // enter the system prompt; they are reachable solely through the tool.
-      return `${manifest.persona.systemPrompt}\n\nYou have a knowledge_search tool for this bot's own curated knowledge. Use it for questions it may cover. If it returns no matches, say plainly that you don't know instead of guessing.`;
-    }
-    return manifest.persona.systemPrompt;
+      ? "\n\nYou have a knowledge_search tool for this bot's own curated knowledge. Use it for questions it may cover. If it returns no matches, say plainly that you don't know instead of guessing."
+      : "";
+    const prompt = `${manifest.persona.systemPrompt}${knowledgeHint}`;
+    return prompt.includes(HOUSE_WRITING_RULE) ? prompt : `${prompt}\n\n${HOUSE_WRITING_RULE}`;
   }
 
   /** B4: only manifest-allowlisted workflow tools; Think's extra built-ins are filtered in beforeTurn. */

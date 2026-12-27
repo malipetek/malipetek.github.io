@@ -6,16 +6,21 @@ accurate and still read as machine-written.
 
 **Start with [`voice.md`](voice.md)**: how Ali writes, as rules (show the
 style, never announce it), what he offers, and the rule on stories. This file and the
-two skills below are the pass that comes after it: they remove machine tells,
+three skills below are the pass that comes after it: they remove machine tells,
 and `voice.md` says what should be left.
 
-Two vendored skills do the heavy lifting. Both are MIT-licensed; their licence
+The canonical house guide is [docs/anti-slop.md](https://github.com/PTechGroup/ptechsolutions/blob/main/docs/anti-slop.md).
+Its source article is [Choosing anti-slop skills for writing and code](https://flaviocopes.com/anti-slop/)
+by Flavio Copes (updated 2026-12-14).
+
+Three vendored skills do the heavy lifting. All are MIT-licensed; their licence
 files sit next to them.
 
 | Skill | What it is for |
 | --- | --- |
 | [`humanizer/SKILL.md`](humanizer/SKILL.md) | The catalogue: 26 patterns from Wikipedia's "Signs of AI writing", each with examples, and a method (mark, rewrite, check again). By Siqi Chen (blader/humanizer). |
 | [`stop-slop/SKILL.md`](stop-slop/SKILL.md) | The short version: eight rules, a pre-send checklist and a 50-point score. Phrase and structure lists in `references/`. By Hardik Pandya. |
+| [`unslop/SKILL.md`](unslop/SKILL.md) | The final prose pass: 28 numbered rules and a strict checklist for stock wording, punctuation and filler. By Lauren Tan (pstack). |
 
 ## How to use them
 
@@ -26,7 +31,11 @@ files sit next to them.
 4. Score it with stop-slop's five dimensions (Directness, Rhythm, Trust,
    Authenticity, Density). Under 40 of 50: rewrite again. (The skill says 35;
    we hold posts to 40.)
-5. Read it as the reader: a business owner who has never heard of us.
+5. Read what is left against [`unslop/SKILL.md`](unslop/SKILL.md) and run its
+   checklist as a separate final pass, after the rewrite and the stop-slop
+   score. This is mandatory. Fix what it marks without changing a fact, number,
+   link or Ali's voice.
+6. Read it as the reader: a business owner who has never heard of us.
 
 ## Our rules on top of the skills
 
@@ -61,11 +70,15 @@ we tried. A refused post is not scheduled, and the cycle note says why.
   is", "let that sink in", "make no mistake", "full stop"
 - stock AI words: delve, tapestry, testament, game-changer, seamless(ly),
   leverage, unlock, elevate, empower, supercharge, robust, pivotal,
-  ever-evolving, "in today's", "in a world where", "at its core"
+  ever-evolving, "in today's", "in a world where", "at its core", additionally,
+  crucial, enhance, foster, landscape, showcase, underscore, vibrant
+- chatbot lines or canned transitions: "it is worth noting", "in conclusion",
+  "let's dive in", "I hope this helps"
+- inflated phrases: "serves as", "stands as", "boasts", "plays a crucial role"
 - invented audience: "the question I hear most", "people always ask", "clients
   tell me"
 - a self-label about style: "I'm bad at sales", "I'm not a marketer", "to be
   honest", "I'll say it plainly"
 
-Everything else in the two skills is judgement, and the score in step 4 is
+Everything else in the three skills is judgement, and the score in step 4 is
 where it gets applied.

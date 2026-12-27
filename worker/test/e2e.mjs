@@ -804,7 +804,9 @@ const groups = {
     );
     check(
       'the brief makes the style guide and the vibe contracting name mandatory',
-      brief.includes('marketing/style/README.md') && brief.includes('vibe contracting') && /stop-slop/.test(brief),
+      brief.includes('marketing/style/README.md') && brief.includes('marketing/style/unslop/SKILL.md') &&
+        brief.includes('Rewrite anything under 40/50.\n- After that score, read marketing/style/unslop/SKILL.md') &&
+        brief.includes('vibe contracting') && /stop-slop/.test(brief),
       brief.slice(0, 900),
     );
 
