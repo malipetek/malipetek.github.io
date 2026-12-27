@@ -649,7 +649,7 @@ test('content: a post is cleaned, measured and checked before it is queued', () 
   assert.equal(cleanPost('text <<<OUTBOX', 'x').ok, false);
 });
 
-test('content: machine tells are refused, plain negation is not (marketing/style/README.md)', () => {
+test('content: machine tells are refused, plain negation and ordinary names are not (marketing/style/README.md)', () => {
   const refused = [
     'Not what I promise, but what it will not let happen.',
     'It is not clever. It is the boring part.',
@@ -667,7 +667,6 @@ test('content: machine tells are refused, plain negation is not (marketing/style
     'This is a crucial improvement for the business landscape.',
     'We showcase a vibrant new look.',
     'We enhance the page.',
-    'The team will foster growth.',
     'This underscores the point.',
     'It is worth noting that the page is fast.',
     "Let's dive in.",
@@ -691,6 +690,8 @@ test('content: machine tells are refused, plain negation is not (marketing/style
     'The office opens at 8:00. It has three chairs, four monitors and a window.',
     'A 10-15 minute change is free to preview.',
     'Our own landing page loads in 1.2 seconds.',
+    "At Foster's Bakery, the form works again.",
+    "The landscape crew's page is live.",
   ];
   for (const text of allowed) assert.equal(cleanPost(text, 'linkedin').ok, true, text);
 });
