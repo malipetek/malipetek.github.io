@@ -663,6 +663,18 @@ test('content: machine tells are refused, plain negation is not (marketing/style
     'A seamless way to ship.',
     'We leverage agents to unlock speed.',
     'The question I hear most from business owners: why not a chatbot?',
+    'Additionally, the page is quick.',
+    'This is a crucial improvement for the business landscape.',
+    'We showcase a vibrant new look.',
+    'We enhance the page.',
+    'The team will foster growth.',
+    'This underscores the point.',
+    'It is worth noting that the page is fast.',
+    "Let's dive in.",
+    'In conclusion, the page is fast.',
+    'I hope this helps.',
+    'This serves as the home page.',
+    'The page boasts a fast load.',
   ];
   for (const text of refused) {
     const out = cleanPost(text, 'linkedin');
@@ -676,6 +688,9 @@ test('content: machine tells are refused, plain negation is not (marketing/style
     'Not every fix needs me: some take a minute.',
     'It works until it does not.',
     'Three minutes of my time. $5.32. malipetek.dev/portal',
+    'The office opens at 8:00. It has three chairs, four monitors and a window.',
+    'A 10-15 minute change is free to preview.',
+    'Our own landing page loads in 1.2 seconds.',
   ];
   for (const text of allowed) assert.equal(cleanPost(text, 'linkedin').ok, true, text);
 });
@@ -1426,6 +1441,9 @@ test('seo: the brief carries the rules, the findings and the hold', () => {
   assert.match(brief, /Volatility hold/);
   assert.match(brief, /technical fixes only/);
   assert.match(brief, /citation_id 3: DEV \(dev\.to, DR 90\)/);
+  assert.match(brief, /marketing\/style\/unslop\/SKILL\.md/);
+  assert.match(brief, /separate final pass/);
+  assert.match(brief, /This is mandatory/);
   assert.match(brief, /<<<OUTBOX/);
   assert.match(brief, /OUTBOX>>>/);
   assert.match(brief, /There are 9 open findings/);
@@ -2057,6 +2075,9 @@ test('seo: guideBrief names the file, the contract and the repo rules', () => {
   assert.match(brief, /never\s+push to it directly|never push/i);
   assert.match(brief, /A: https:\/\/ptechsolutions\.net\/guides\/a/);
   assert.match(brief, /<<<OUTBOX/);
+  assert.match(brief, /marketing\/style\/unslop\/SKILL\.md/);
+  assert.match(brief, /separate final pass/);
+  assert.match(brief, /This is mandatory/);
   // The agent copies the style it is given: the brief itself stays dash-free.
   assert.equal(brief.includes('—'), false);
 });

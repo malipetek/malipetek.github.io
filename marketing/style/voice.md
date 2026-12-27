@@ -132,6 +132,7 @@ to describe this voice are not material to retell.
 - Name the category once, plainly: vibe contracting (`kit.md`, "The name").
 - The reader's own tools (ChatGPT, Claude) may be named. Never name the models
   or providers that run our agents.
-- Afterwards run the draft through `README.md` in this folder (humanizer,
-  stop-slop). Under 40/50 means rewrite. Score Authenticity by asking whether
-  the text would still sound like Ali with his name taken off.
+- Afterwards run the draft through the three-skill pass in this folder's
+  `README.md`: humanizer, stop-slop, then unslop as the final pass after the
+  score. Under 40/50 means rewrite. Score Authenticity by asking whether the
+  text would still sound like Ali with his name taken off.

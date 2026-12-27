@@ -29,6 +29,7 @@ import {
 } from '../src/eventBus.ts';
 import { recordMeterEvent } from '../src/meter.ts';
 import type { Env } from '../src/shared.ts';
+import { HOUSE_WRITING_RULE } from '../../shared/house-writing-rule.ts';
 
 /* ------------------------------ test harness ------------------------------ */
 
@@ -456,6 +457,49 @@ test('runTypedModelStep routes unpinned, parses fenced JSON, and meters model_to
   assert.equal(metered[0].units, 42);
   assert.equal(metered[0].cost_micro_usd, 84);
   assert.equal(metered[0].billable, 1);
+});
+
+test('runTypedModelStep adds the house writing rule to generate steps only, once', async () => {
+  const { env } = makeEnv({
+    DEEPSEEK_API_KEY: 'k-ds',
+    DEEPSEEK_API_BASE: 'http://models.test/ds',
+  });
+  const systemPrompts: string[] = [];
+  const fetchImpl = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as {
+      messages: { role: string; content: string }[];
+      response_format: unknown;
+    };
+    assert.equal(body.messages[0].role, 'system');
+    systemPrompts.push(body.messages[0].content);
+    assert.deepEqual(body.response_format, { type: 'json_object' });
+    return chatResponse('{"text":"ok"}');
+  }) as typeof fetch;
+  const base = 'Write a short answer.';
+
+  for (const stepType of ['generate', 'extract', 'classify'] as const) {
+    const result = await runTypedModelStep(env, {
+      tenantId: 't1',
+      stepType,
+      systemPrompt: base,
+      input: 'go',
+      fetchImpl,
+    });
+    assert.equal(result.ok, true, stepType);
+  }
+  assert.equal(systemPrompts[0], `${base}\n\n${HOUSE_WRITING_RULE}`);
+  assert.equal(systemPrompts[1], base);
+  assert.equal(systemPrompts[2], base);
+
+  const existing = `${base}\n\n${HOUSE_WRITING_RULE}`;
+  await runTypedModelStep(env, {
+    tenantId: 't1',
+    stepType: 'generate',
+    systemPrompt: existing,
+    input: 'go',
+    fetchImpl,
+  });
+  assert.equal(systemPrompts[3], existing);
 });
 
 test('runTypedModelStep honors pins (H2) and falls back to deterministic cost without usage', async () => {

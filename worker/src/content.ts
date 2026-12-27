@@ -130,8 +130,17 @@ export const SLOP: { pattern: RegExp; reason: string }[] = [
     reason: 'clears its throat ("here\'s what", "the truth is"...)',
   },
   {
-    pattern: /\b(delve|tapestry|testament|game[- ]?changer|seamless(ly)?|leverag(e|es|ing)|unlock(s|ing)?|elevate[sd]?|empower(s|ing)?|supercharg\w*|robust|pivotal|ever[- ]evolving|in today'?s|in a world where|at its core)\b/i,
+    pattern: /\b(delve|tapestry|testament|game[- ]?changer|seamless(ly)?|leverag(e|es|ing)|unlock(s|ing)?|elevate[sd]?|empower(s|ing)?|supercharg\w*|robust|pivotal|ever[- ]evolving|in today'?s|in a world where|at its core|additionally|crucial|enhanc\w*|foster\w*|landscapes?|showcas\w*|underscor\w*|vibrant)\b/i,
     reason: 'uses stock AI vocabulary',
+  },
+  {
+    pattern:
+      /\b(?:it is|it's) (?:important|worth) (?:to note|noting)\b|\bneedless to say\b|\b(?:in conclusion|to sum up)\b|\b(?:i hope this helps|let me know if you (?:have|need|want))\b|\b(?:let'?s|let us) (?:dive in|dive into|unpack|explore)\b|(?:^|\n)\s*(?:great|excellent) question\b/i,
+    reason: 'uses a chatbot line or canned transition',
+  },
+  {
+    pattern: /\b(?:serves? as|stands? as|boasts?)\b|\b(?:plays?|played) a (?:crucial|pivotal) role\b/i,
+    reason: 'uses an inflated copula or stock phrase',
   },
   {
     pattern: /\b(the question i (hear|get) (most|all the time)|people (always|often|keep) ask|clients (tell|ask) me)\b/i,
@@ -415,7 +424,7 @@ function brief(posts: RecentPost[], offsetMinutes: number, voice: string, guides
     '- marketing/launch/proof.md — the only numbers you may use',
     '- marketing/kit.md — what the product is, if you need the framing',
     '- marketing/style/README.md — how to write so it does not read as machine-written,',
-    '  and the two skills it points to (humanizer, stop-slop). This is mandatory.',
+    '  and the three skills it points to (humanizer, stop-slop, unslop). This is mandatory.',
     ...(voice ? ['', 'The desk adds this about voice; follow it over the kit where they disagree:', voice] : []),
     '',
     'Recent posts, oldest first. Do not repeat an angle that is already here:',
@@ -462,6 +471,9 @@ function brief(posts: RecentPost[], offsetMinutes: number, voice: string, guides
     '- Write each post, then rewrite it the way marketing/style/README.md says: mark',
     '  the tells with marketing/style/humanizer/SKILL.md, rewrite the whole post, and',
     '  score it with the stop-slop rubric. Rewrite anything under 40/50.',
+    '- After that score, read marketing/style/unslop/SKILL.md and run its checklist',
+    '  as a separate final pass. This is mandatory. Fix what it marks without',
+    '  changing a fact, number or link.',
     '- These get a post refused outright: an em dash, "not X, but Y" or "not just",',
     '  "here\'s what/why/the thing", "the truth is", stock AI words (delve, seamless,',
     '  leverage, unlock, elevate, robust...), and invented audiences ("the question I',
