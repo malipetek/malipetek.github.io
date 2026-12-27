@@ -1059,11 +1059,13 @@ const TICKET_COLUMNS = `t.id, t.title, t.status, t.created_at, t.updated_at, t.c
 /**
  * What a client may see of a ticket: their own requests, plus the client
  * requests on the projects Ali attached them to (an invite to a project is
- * access to its history). System work stays Ali's, and a request with no
- * project is private to whoever filed it. Binds: user id, user id.
+ * access to its history). System work stays Ali's, a request with no
+ * project is private to whoever filed it, and a review handoff
+ * (`review_of`) is internal work that never belongs to a client even when
+ * the source ticket was theirs. Binds: user id, user id.
  */
-const VISIBLE_TICKETS = `(t.user_id = ?
-  OR (t.kind = 'client' AND t.project_id IN (SELECT project_id FROM user_projects WHERE user_id = ?)))`;
+const VISIBLE_TICKETS = `(t.review_of IS NULL AND (t.user_id = ?
+  OR (t.kind = 'client' AND t.project_id IN (SELECT project_id FROM user_projects WHERE user_id = ?))))`;
 
 /**
  * Someone else's request on a shared project: the thread is shared, the money
@@ -3489,6 +3491,9 @@ async function loadTicket(c: Ctx, admin: boolean) {
     .first<Record<string, unknown> & Meter & { id: number; user_id: string; client_email: string; client_locale: string | null; title_en: string | null; title: string; status: Status; attention: string; kind: string; project_id: string | null }>();
   if (!ticket) return null;
   if (admin) return isSuperAdmin(c.get('user')) || await canWorkProject(c.env,c.get('user'),ticket.project_id) ? ticket : null;
+  // A review handoff is internal work: never client-visible, even to the
+  // client whose ticket it reviews (rows from before the owner fix included).
+  if (ticket.review_of != null) return null;
   if (ticket.user_id === c.get('user').id) return ticket;
   // Another client's request is readable when it is a client request on a
   // project they share. Nothing else is.
@@ -4547,7 +4552,9 @@ portal.patch('/admin/tickets/:id', async (c) => {
   }
   if (statements.length) await env.DB.batch(statements);
 
-  if (transitioned && status === 'approved') {
+  // Bot tickets are worked by bots, not the attention lane: their finish,
+  // approval and retry stay quiet like a bot run's finish event.
+  if (transitioned && status === 'approved' && !ticket.bot_id) {
     await enqueueAgentEventSafely(env, {
       key: `ticket:${ticket.id}:approved:${t}`,
       kind: 'request.approved',

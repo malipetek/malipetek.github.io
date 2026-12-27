@@ -11,10 +11,12 @@ import { test } from 'node:test';
 import { portal } from '../src/portal.ts';
 import { claimForNode, queueView, reapExpired, takeNewStalls } from '../src/queue.ts';
 import { claimTicketById, createReviewHandoff } from '../src/runs.ts';
+import { retryTickets } from '../src/maintenance.ts';
 import { sha256 } from '../src/shared.ts';
 
 const ADMIN = 'bot-work-admin-token';
 const DEV_USER = 'bot-work-dev-token';
+const CLIENT = 'bot-work-client-token';
 
 async function fixture() {
   const sql = new DatabaseSync(':memory:');
@@ -93,7 +95,7 @@ async function fixture() {
 
   const expires = Math.floor(Date.now() / 1000) + 3600;
   const session = sql.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)');
-  for (const [token, userId] of [[ADMIN, 'admin'], [DEV_USER, 'devuser']]) {
+  for (const [token, userId] of [[ADMIN, 'admin'], [DEV_USER, 'devuser'], [CLIENT, 'client']]) {
     session.run(await sha256(token), userId, expires, 1);
   }
 
@@ -141,7 +143,7 @@ async function fixture() {
   const runCount = (ticketId: number) =>
     Number((sql.prepare('SELECT count(*) AS n FROM ticket_runs WHERE ticket_id = ?').get(ticketId) as { n: number }).n);
 
-  return { sql, env, request, admin, addTicket, ticket, run, runCount, mail };
+  return { sql, env, request, admin, client: (method: string, path: string, body?: unknown) => request(CLIENT, method, path, body), addTicket, ticket, run, runCount, mail };
 }
 
 test('super-admin assigns and clears botId only for eligible system tickets', async () => {
@@ -318,6 +320,7 @@ test('a successful bot run hands off one Review ticket, returns review fields, a
 
   const review = f.ticket(body.reviewTicketId);
   assert.equal(review.bot_id, 'review');
+  assert.equal(review.user_id, 'admin', 'the review ticket belongs to the admin, not the client');
   assert.equal(review.review_of, id);
   assert.equal(review.review_run_id, runId);
   assert.equal(review.status, 'approved');
@@ -373,7 +376,6 @@ test('renewal extends the owning session lease; expiry makes the next renewal st
   assert.equal(res.status, 403);
   assert.equal(f.run(runId).lease_expires_at, f.run(runId).started_at + 3600);
 
-  f.sql.prepare('UPDATE ticket_runs SET lease_expires_at = 1 WHERE id = ?').run(runId);
   const before = Math.floor(Date.now() / 1000);
   res = await f.admin('POST', `/admin/runs/${runId}/renew`, { sessionId: 'session-renew' });
   assert.equal(res.status, 200);
@@ -382,6 +384,11 @@ test('renewal extends the owning session lease; expiry makes the next renewal st
   assert.ok(extended >= before + 3600 && extended <= Math.floor(Date.now() / 1000) + 3600 + 2);
 
   f.sql.prepare('UPDATE ticket_runs SET lease_expires_at = 1 WHERE id = ?').run(runId);
+  res = await f.admin('POST', `/admin/runs/${runId}/renew`, { sessionId: 'session-renew' });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true, stop: true }, 'an expired lease stops the session before the reaper runs');
+  assert.equal(f.run(runId).lease_expires_at, 1, 'an expired lease is not extended');
+
   assert.equal(await reapExpired(f.env), 1);
   assert.equal(f.run(runId).status, 'failed');
   assert.equal(f.ticket(id).status, 'approved');
@@ -411,6 +418,106 @@ test('renew stop is set for a cancelled or superseded attempt', async () => {
   res = await f.admin('POST', `/admin/runs/${oldRun}/renew`, { sessionId: 'session-old' });
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), { ok: true, stop: true });
+});
+
+test('a review handoff never reaches the client portal, even for a client-owned source ticket', async () => {
+  const f = await fixture();
+  // The fixture's system tickets are owned by 'client': without the internal
+  // owner the handoff would copy that user_id and show up in their portal.
+  const id = f.addTicket({ status: 'approved', bot_id: 'dev' });
+  const claimedRes = await f.admin('POST', `/admin/tickets/${id}/claim`, {
+    botId: 'dev',
+    sessionId: 'session-portal',
+    executor: 'dev',
+    model: 'deepseek',
+  });
+  const { runId } = (await claimedRes.json()) as { runId: number };
+  const res = await f.admin('POST', `/admin/tickets/${id}/run-result`, {
+    runId,
+    sessionId: 'session-portal',
+    ok: true,
+    summary: 'Finished the change',
+    executor: 'dev',
+    model: 'deepseek',
+  });
+  const { reviewTicketId } = (await res.json()) as { reviewTicketId: number };
+  assert.equal(f.ticket(reviewTicketId).user_id, 'admin');
+
+  const list = (await (await f.client('GET', '/portal/tickets')).json()) as { tickets: { id: number }[] };
+  assert.ok(!list.tickets.some((t) => t.id === reviewTicketId), 'the review ticket is not in the client list');
+  assert.equal((await f.client('GET', `/portal/tickets/${reviewTicketId}`)).status, 404);
+  assert.equal((await f.client('GET', `/portal/tickets/${reviewTicketId}/context`)).status, 404);
+
+  // A row written before the owner fix (client user_id, review_of set) is
+  // still hidden: the visibility predicate excludes review handoffs outright.
+  const legacy = f.addTicket({ user_id: 'client', kind: 'system', status: 'approved', review_of: id, review_run_id: null });
+  const after = (await (await f.client('GET', '/portal/tickets')).json()) as { tickets: { id: number }[] };
+  assert.ok(!after.tickets.some((t) => t.id === legacy), 'a legacy review row stays hidden');
+  assert.equal((await f.client('GET', `/portal/tickets/${legacy}`)).status, 404);
+});
+
+test('a failed handoff insert rolls back the whole run finish, and the retry completes it', async () => {
+  const f = await fixture();
+  const id = f.addTicket({ status: 'approved', bot_id: 'dev' });
+  const claimedRes = await f.admin('POST', `/admin/tickets/${id}/claim`, {
+    botId: 'dev',
+    sessionId: 'session-atomic',
+    executor: 'dev',
+    model: 'deepseek',
+  });
+  const { runId } = (await claimedRes.json()) as { runId: number };
+  const report = {
+    runId,
+    sessionId: 'session-atomic',
+    ok: true,
+    summary: 'Finished the change',
+    executor: 'dev',
+    model: 'deepseek',
+  };
+
+  f.sql.exec(`CREATE TRIGGER block_review_handoff BEFORE INSERT ON tickets
+    WHEN NEW.review_of IS NOT NULL BEGIN SELECT RAISE(ABORT, 'handoff blocked'); END`);
+  const failed = await f.admin('POST', `/admin/tickets/${id}/run-result`, report);
+  assert.equal(failed.status, 500);
+  assert.equal(f.run(runId).status, 'running', 'the run close rolled back with the handoff');
+  assert.equal(f.ticket(id).status, 'in_progress', 'the ticket move rolled back too');
+  assert.equal((f.sql.prepare('SELECT count(*) AS n FROM tickets WHERE review_of = ?').get(id) as { n: number }).n, 0);
+
+  f.sql.exec('DROP TRIGGER block_review_handoff');
+  const retried = await f.admin('POST', `/admin/tickets/${id}/run-result`, report);
+  assert.equal(retried.status, 200, 'the same report retries cleanly once the fault is gone');
+  const body = (await retried.json()) as { reviewTicketId: number | null };
+  assert.equal(typeof body.reviewTicketId, 'number');
+  assert.equal(f.run(runId).status, 'ok');
+  assert.equal(f.ticket(id).status, 'review');
+});
+
+test('bot tickets stay off the attention lane on approval and maintenance retry', async () => {
+  const f = await fixture();
+  const botTicket = f.addTicket({ status: 'new', bot_id: 'dev' });
+  assert.equal((await f.admin('PATCH', `/admin/tickets/${botTicket}`, { status: 'approved' })).status, 200);
+  assert.equal(
+    (f.sql.prepare("SELECT count(*) AS n FROM agent_events WHERE ticket_id = ?").get(botTicket) as { n: number }).n,
+    0,
+    'approving a bot ticket enqueues no attention event',
+  );
+
+  const plainTicket = f.addTicket({ status: 'review' });
+  const botReview = f.addTicket({ status: 'review', bot_id: 'dev' });
+  const note = await retryTickets(f.env, [botReview, plainTicket], 'test retry');
+  assert.match(note, /2 tickets/);
+  assert.equal(f.ticket(botReview).status, 'approved');
+  assert.equal(f.ticket(plainTicket).status, 'approved');
+  assert.equal(
+    (f.sql.prepare("SELECT count(*) AS n FROM agent_events WHERE ticket_id = ?").get(botReview) as { n: number }).n,
+    0,
+    'a retried bot ticket stays quiet',
+  );
+  assert.equal(
+    (f.sql.prepare("SELECT count(*) AS n FROM agent_events WHERE ticket_id = ?").get(plainTicket) as { n: number }).n,
+    1,
+    'an ordinary retried ticket still reports',
+  );
 });
 
 test('a stalled bot ticket makes no queue entry and no stall alert', async () => {
