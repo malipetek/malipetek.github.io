@@ -377,6 +377,33 @@ export async function claimTicketById(
   };
 }
 
+const reviewTitle = (title: string, titleEn: string | null) =>
+  `Review: ${String(titleEn || title).replace(/\s+/g, ' ').trim()}`.slice(0, 140);
+
+/**
+ * The review handoff insert. It is guarded twice — the WHERE clause refuses a
+ * second handoff for the same source ticket and run, and the unique
+ * (review_of, review_run_id) index catches a race the check missed.
+ *
+ * The review ticket belongs to the first admin, never to the source ticket's
+ * client: a client must not find internal review work in their portal.
+ */
+function reviewHandoffStatement(env: Env, ticketId: number, botId: string, runId: number, title: string, t: number) {
+  return env.DB.prepare(
+    `INSERT INTO tickets
+       (user_id, project_id, title, status, kind, source, priority, requires, attention,
+        created_at, updated_at, bot_id, review_of, review_run_id)
+     SELECT COALESCE((SELECT u.id FROM users u WHERE u.role = 'admin' ORDER BY u.created_at LIMIT 1), t.user_id),
+            t.project_id, ?, 'approved', 'system', 'dsh', t.priority, t.requires, 'auto',
+            ?, ?, 'review', t.id, ?
+       FROM tickets t
+      WHERE t.id = ? AND t.bot_id = ? AND t.bot_id <> 'review'
+        AND EXISTS (SELECT 1 FROM ticket_runs r WHERE r.id = ? AND r.ticket_id = t.id)
+        AND NOT EXISTS (SELECT 1 FROM tickets r WHERE r.review_of = t.id AND r.review_run_id = ?)
+     RETURNING id`,
+  ).bind(title, t, t, runId, ticketId, botId, runId, runId);
+}
+
 /**
  * Hand a genuinely new, successful bot run to Review as its own approved
  * ticket. The unique (review_of, review_run_id) index refuses a second
@@ -388,30 +415,17 @@ export async function createReviewHandoff(
   runId: number,
 ): Promise<{ ok: true; id: number } | { ok: false; error: string }> {
   const source = await env.DB.prepare(
-    `SELECT id, user_id, project_id, title, title_en, priority, requires, bot_id FROM tickets WHERE id = ?`,
+    `SELECT id, title, title_en, bot_id FROM tickets WHERE id = ?`,
   )
     .bind(ticketId)
-    .first<{ id: number; user_id: string; project_id: string | null; title: string; title_en: string | null; priority: number; requires: string; bot_id: string | null }>();
+    .first<{ id: number; title: string; title_en: string | null; bot_id: string | null }>();
   if (!source) return { ok: false, error: 'not_found' };
   if (!source.bot_id) return { ok: false, error: 'not_bot_work' };
   if (source.bot_id === 'review') return { ok: false, error: 'already_review' };
 
   const t = now();
-  const title = `Review: ${String(source.title_en || source.title).replace(/\s+/g, ' ').trim()}`.slice(0, 140);
   try {
-    const row = await env.DB.prepare(
-      `INSERT INTO tickets
-         (user_id, project_id, title, status, kind, source, priority, requires, attention,
-          created_at, updated_at, bot_id, review_of, review_run_id)
-       SELECT t.user_id, t.project_id, ?, 'approved', 'system', 'dsh', t.priority, t.requires, 'auto',
-              ?, ?, 'review', t.id, ?
-         FROM tickets t
-        WHERE t.id = ? AND t.bot_id = ? AND t.bot_id <> 'review'
-          AND EXISTS (SELECT 1 FROM ticket_runs r WHERE r.id = ? AND r.ticket_id = t.id)
-          AND NOT EXISTS (SELECT 1 FROM tickets r WHERE r.review_of = t.id AND r.review_run_id = ?)
-       RETURNING id`,
-    )
-      .bind(title, t, t, runId, ticketId, source.bot_id, runId, runId)
+    const row = await reviewHandoffStatement(env, ticketId, source.bot_id, runId, reviewTitle(source.title, source.title_en), t)
       .first<{ id: number }>();
     if (!row) return { ok: false, error: 'review_exists' };
     return { ok: true, id: row.id };
@@ -447,9 +461,9 @@ export async function finishRun(
   report: RunReport,
   owner?: RunOwner,
 ): Promise<{ ok: true; costMicroUsd: number; title: string; late: boolean; runId: number; loopBroken: boolean; reviewTicketId: number | null } | { ok: false; error: string }> {
-  const ticket = await env.DB.prepare(`SELECT id, title, status, bot_id FROM tickets WHERE id = ?`)
+  const ticket = await env.DB.prepare(`SELECT id, title, title_en, status, bot_id FROM tickets WHERE id = ?`)
     .bind(ticketId)
-    .first<{ id: number; title: string; status: string; bot_id: string | null }>();
+    .first<{ id: number; title: string; title_en: string | null; status: string; bot_id: string | null }>();
   if (!ticket) return { ok: false, error: 'not_found' };
 
   const botTicket = typeof ticket.bot_id === 'string' && ticket.bot_id.length > 0;
@@ -602,13 +616,20 @@ export async function finishRun(
     ),
   );
 
-  await env.DB.batch(statements);
-  const runId = open?.id ?? (await newestRunId(env, ticketId));
-  let reviewTicketId: number | null = null;
-  if (report.ok && botTicket && ticket.bot_id !== 'review') {
-    const handoff = await createReviewHandoff(env, ticketId, runId);
-    if (handoff.ok) reviewTicketId = handoff.id;
+  // A successful bot run hands off to Review in the same batch: the run close,
+  // the ticket move and the handoff ticket commit or roll back together, so a
+  // failure can never leave a finished run without its review ticket. The bot
+  // ticket always has an open run here (owner claims require one), so open.id
+  // is the run the handoff names.
+  const wantsHandoff = report.ok && botTicket && ticket.bot_id !== 'review' && open !== null;
+  if (wantsHandoff) {
+    statements.push(reviewHandoffStatement(env, ticketId, ticket.bot_id as string, open!.id, reviewTitle(ticket.title, ticket.title_en), t));
   }
+
+  const batch = await env.DB.batch(statements);
+  const runId = open?.id ?? (await newestRunId(env, ticketId));
+  const handoffRow = wantsHandoff ? (batch[statements.length - 1]?.results?.[0] as { id?: number } | undefined) : undefined;
+  const reviewTicketId = typeof handoffRow?.id === 'number' ? handoffRow.id : null;
 
   // Phase 1 control-plane hooks: append-only decision journal (P8) and
   // attributed meter event (P10). Best-effort so legacy/ownerless fixtures
@@ -676,8 +697,8 @@ export async function finishRun(
 
 /**
  * Renew a session-owned run's lease. The same session must still be the current
- * running attempt: a cancelled run, a moved ticket, or a superseded run gets
- * `stop: true` and no lease extension.
+ * running attempt: a cancelled run, a moved ticket, an expired lease, or a
+ * superseded run gets `stop: true` and no lease extension.
  */
 export async function renewRunBySession(
   env: Env,
@@ -685,7 +706,8 @@ export async function renewRunBySession(
   sessionId: string,
 ): Promise<{ ok: true; stop: boolean } | { ok: false; error: 'not_found' | 'forbidden' }> {
   const run = await env.DB.prepare(
-    `SELECT r.id, r.ticket_id, r.session_id, r.status, r.cancel_requested, t.status AS ticket_status, t.bot_id,
+    `SELECT r.id, r.ticket_id, r.session_id, r.status, r.cancel_requested, r.lease_expires_at,
+            t.status AS ticket_status, t.bot_id,
             EXISTS (SELECT 1 FROM ticket_runs n
                      WHERE n.ticket_id = r.ticket_id AND n.status = 'running' AND n.id > r.id) AS superseded
        FROM ticket_runs r JOIN tickets t ON t.id = r.ticket_id
@@ -698,6 +720,7 @@ export async function renewRunBySession(
       session_id: string | null;
       status: string;
       cancel_requested: number;
+      lease_expires_at: number | null;
       ticket_status: string;
       bot_id: string | null;
       superseded: number;
@@ -705,10 +728,14 @@ export async function renewRunBySession(
   if (!run) return { ok: false, error: 'not_found' };
   if (!sessionId || run.session_id !== sessionId) return { ok: false, error: 'forbidden' };
 
+  const t = now();
+  // An expired lease is already lost even before the reaper marks the run:
+  // renewing it would let a session outlive the lease that replaced it.
   const stop =
     run.status !== 'running' ||
     run.ticket_status !== 'in_progress' ||
     run.cancel_requested === 1 ||
+    (run.lease_expires_at !== null && run.lease_expires_at <= t) ||
     Boolean(run.superseded);
   if (stop) return { ok: true, stop: true };
 
@@ -717,12 +744,13 @@ export async function renewRunBySession(
     `UPDATE ticket_runs
         SET lease_expires_at = ?
       WHERE id = ? AND session_id = ? AND status = 'running' AND cancel_requested = 0
+        AND (lease_expires_at IS NULL OR lease_expires_at > ?)
         AND ticket_id IN (SELECT id FROM tickets WHERE status = 'in_progress')
         AND NOT EXISTS (SELECT 1 FROM ticket_runs n
                          WHERE n.ticket_id = ticket_runs.ticket_id AND n.status = 'running' AND n.id > ticket_runs.id)
       RETURNING id`,
   )
-    .bind(now() + leaseSeconds, runId, sessionId)
+    .bind(t + leaseSeconds, runId, sessionId, t)
     .first<{ id: number }>();
   return { ok: true, stop: !row };
 }

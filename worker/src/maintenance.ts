@@ -116,7 +116,8 @@ export async function retryTickets(env: Env, ids: number[], reason: string): Pro
   const t = now();
   let n = 0;
   for (const id of ids.slice(0, 20)) {
-    const ticket = await env.DB.prepare("SELECT status FROM tickets WHERE id = ? AND status = 'review'").bind(id).first();
+    const ticket = await env.DB.prepare("SELECT status, bot_id FROM tickets WHERE id = ? AND status = 'review'").bind(id)
+      .first<{ status: string; bot_id: string | null }>();
     if (!ticket) continue;
     // The update is its own statement so its result is known: a ticket that
     // moved on between the read and the write must not report a retry it never
@@ -133,8 +134,9 @@ export async function retryTickets(env: Env, ids: number[], reason: string): Pro
       env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, 'system', 'Status changed to “Approved”.', 0, ?)`)
         .bind(id, t),
     ]);
-    // Re-approving restarts paid work: the attention lane sees it too.
-    await enqueueAgentEventSafely(env, {
+    // Re-approving restarts paid work: the attention lane sees it too — unless
+    // a bot owns the ticket, whose work never reaches that lane.
+    if (!ticket.bot_id) await enqueueAgentEventSafely(env, {
       // `review` -> `approved` happens once per retry round; the key carries the
       // round's timestamp so two retries of the same request stay distinct
       // while a replayed call does not duplicate the event.

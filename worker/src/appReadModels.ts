@@ -126,6 +126,8 @@ export interface TicketRow {
   proposed?: number | null;
   proposal_source?: string | null;
   reporter_name?: string | null;
+  /** Set on a review handoff ticket: internal work, admin-only. */
+  review_of?: number | null;
   created_at: number;
   updated_at: number;
   client_waiting_since?: number | null;
@@ -215,8 +217,8 @@ export function canSeeInternals(role: ViewerRole): boolean {
  * `VISIBLE_TICKETS` from portal.ts, verbatim: the caller's own requests, plus
  * the client requests on the projects they were invited to.
  */
-export const VISIBLE_TICKETS_SQL = `(t.user_id = ?
-  OR (t.kind = 'client' AND t.project_id IN (SELECT project_id FROM user_projects WHERE user_id = ?)))`;
+export const VISIBLE_TICKETS_SQL = `(t.review_of IS NULL AND (t.user_id = ?
+  OR (t.kind = 'client' AND t.project_id IN (SELECT project_id FROM user_projects WHERE user_id = ?))))`;
 
 /** `projectScope` from projectAccess.ts: a trusted grant on the ticket's project. */
 export const DEV_PROJECTS_SQL =
@@ -228,10 +230,13 @@ export const DEV_PROJECTS_SQL =
  * and braces, because a route that forgets its WHERE clause must still not leak.
  */
 export function canSeeTicket(
-  row: Pick<TicketRow, 'user_id' | 'kind' | 'project_id'>,
+  row: Pick<TicketRow, 'user_id' | 'kind' | 'project_id' | 'review_of'>,
   viewer: WorkItemViewer,
 ): boolean {
   if (viewer.role === 'admin') return true;
+  // A review handoff is internal work: only an admin ever sees it, even when
+  // the source ticket belonged to this caller.
+  if (row.review_of != null) return false;
   if (row.user_id === viewer.userId) return true;
   if (!row.project_id) return false;
   if (row.kind === 'client' && viewer.projectIds.includes(row.project_id)) return true;
