@@ -54,7 +54,7 @@ import {
   type OnboardingViewer,
 } from './onboarding.ts';
 import { ATTENTION_KEYS, billOf, DEFAULT_ATTENTION, money, priceLine, priceOf } from '../../src/lib/pricing.js';
-import { claimTicketById, cleanBotId, cleanSessionId, finishRun, LATEST_RUN_STATUS_SQL, normalizeReport, renewRunBySession, sessionKey, sharedLine, ticketRuns } from './runs.ts';
+import { claimTicketById, cleanBotId, cleanSessionId, closeReviewStatements, finishRun, LATEST_RUN_STATUS_SQL, normalizeReport, renewRunBySession, reviewedSince, sessionKey, sharedLine, ticketRuns } from './runs.ts';
 import { finishContentCycle } from './content.ts';
 import { finishGuideCycle, finishSeoCycle } from './seo.ts';
 import { bridgeMessage, bridgeTitle, forAli, forClientMail, threadFor, translateText, type Bridged } from './translate.ts';
@@ -4337,7 +4337,8 @@ portal.get('/admin/tickets/:id/files/:fileId', async (c) => {
 /**
  * The newest run on a ticket, and whether anything a person wrote reached the
  * thread after it started: a client message, or our reply or private note.
- * Status lines (system) and run reports (runner) are not new input. Sending
+ * Status lines (system) and run reports (runner) are not new input; a finished
+ * review of the work is. Sending
  * finished work back to the fleet with nothing new gives the agent the same
  * instructions again, so that move is refused. Times are whole seconds: a
  * message in the run's own second counts as already read, like the brief.
@@ -4352,7 +4353,7 @@ async function newInputSinceLastRun(env: Env, ticketId: number): Promise<{ fresh
   )
     .bind(ticketId, run.started_at)
     .first<{ n: number }>();
-  return { fresh: Boolean(added), runId: run.id };
+  return { fresh: Boolean(added) || await reviewedSince(env, ticketId, run.started_at), runId: run.id };
 }
 
 portal.patch('/admin/tickets/:id', async (c) => {
@@ -4547,24 +4548,15 @@ portal.patch('/admin/tickets/:id', async (c) => {
         ),
       );
     }
-    // Deciding on the work, or sending it back, settles its open reviews: a
-    // finished one is done, one that has not reported has nothing left to judge.
-    if (status === 'done' || status === 'declined' || status === 'approved') {
-      statements.push(
-        env.DB.prepare(
-          `UPDATE ticket_runs SET cancel_requested = 1, lease_expires_at = MIN(COALESCE(lease_expires_at, ?), ?)
-            WHERE status = 'running' AND ticket_id IN (SELECT id FROM tickets WHERE review_of = ?)`,
-        ).bind(t + 60, t + 60, ticket.id),
-        env.DB.prepare(
-          `UPDATE tickets SET status = CASE WHEN status = 'review' THEN 'done' ELSE 'declined' END, updated_at = ?
-            WHERE review_of = ? AND status NOT IN ('done', 'declined')`,
-        ).bind(t, ticket.id),
-      );
-    }
     statements.push(
       env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, created_at) VALUES (?, 'system', ?, ?)`)
         .bind(ticket.id, `Status changed to “${STATUS_LABEL[status]}”.${bill ? ` Total: ${bill}.` : ''}`, t),
     );
+  }
+  // Also when the status already matched: a request that failed after the move
+  // is repeated by the caller, and the repeat has to finish the job.
+  if ((status === 'done' || status === 'declined' || status === 'approved') && (transitioned || !statusChanged)) {
+    statements.push(...closeReviewStatements(env, ticket.id, t));
   }
   if (statements.length) await env.DB.batch(statements);
 
@@ -4747,6 +4739,7 @@ portal.post('/admin/tickets/:id/claim', async (c) => {
   return reply(c, {
     ticket: result.claimed.ticket,
     messages: result.claimed.messages,
+    previousRuns: result.claimed.previousRuns,
     runId: result.claimed.runId,
     executor: result.claimed.executor,
     model: result.claimed.model,

@@ -15,6 +15,7 @@
  * it; what needs portal.ts (filing feedback) is passed in.
  */
 import { now, type Env } from './shared.ts';
+import { closeReviewStatements } from './runs.ts';
 import { enqueueAgentEventSafely } from './agentEvents.ts';
 
 export const NODE_COMMANDS = ['update', 'clean', 'recheck'] as const;
@@ -133,6 +134,7 @@ export async function retryTickets(env: Env, ids: number[], reason: string): Pro
         .bind(id, `Retried by maintenance: ${reason}`, t),
       env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, 'system', 'Status changed to “Approved”.', 0, ?)`)
         .bind(id, t),
+      ...closeReviewStatements(env, id, t),
     ]);
     // Re-approving restarts paid work: the attention lane sees it too — unless
     // a bot owns the ticket, whose work never reaches that lane.

@@ -607,7 +607,7 @@ async function devWorkInReview(f: Awaited<ReturnType<typeof fixture>>) {
     assert.equal(res.status, 200);
     return { runId, reviewTicketId: ((await res.json()) as { reviewTicketId: number | null }).reviewTicketId };
   };
-  const { runId, reviewTicketId } = await finish(id, 'dev', { ok: true, summary: 'Changed it' });
+  const { runId, reviewTicketId } = await finish(id, 'dev', { ok: true, summary: 'Changed it', commit: 'c'.repeat(40) });
   return { id, runId, reviewId: reviewTicketId as number, finish };
 }
 
@@ -620,14 +620,16 @@ test('the review verdict lands on the reviewed ticket, and sending it back gives
   assert.equal(reviewed.reviewTicketId, null, 'a review is not itself reviewed');
   const note = f.sql.prepare("SELECT author, body, internal FROM ticket_messages WHERE ticket_id = ? AND body LIKE 'Review #%'").get(id) as any;
   assert.equal(note.internal, 1);
+  assert.equal(note.author, 'runner', 'a model verdict is not stored as the owner speaking');
   assert.equal(note.body, `Review #${reviewId} of run ${runId}:\n\nFIX FIRST: the total is wrong.`);
 
   f.sql.prepare('UPDATE ticket_runs SET started_at = started_at - 10 WHERE ticket_id = ?').run(id);
   assert.equal((await f.admin('PATCH', `/admin/tickets/${id}`, { status: 'approved' })).status, 200);
   assert.equal(f.ticket(reviewId).status, 'done', 'the finished review is settled');
   const again = await f.admin('POST', `/admin/tickets/${id}/claim`, { botId: 'dev', sessionId: 'session-round-2', executor: 'dsh' });
-  const brief = (await again.json()) as { messages: { body: string }[] };
-  assert.ok(brief.messages.some((message) => message.body.includes('the total is wrong')));
+  const brief = (await again.json()) as { messages: { author: string; body: string }[]; previousRuns: { id: number; commit_sha: string }[] };
+  assert.ok(brief.messages.some((message) => message.author === 'review' && message.body.includes('the total is wrong')));
+  assert.deepEqual(brief.previousRuns.map((run) => [run.id, run.commit_sha]), [[runId, 'c'.repeat(40)]], 'the next round can build on this one');
 });
 
 test('a review that failed leaves a note but is not new input for another run', async () => {
@@ -658,4 +660,51 @@ test('accepting the work closes its review; a review still running is stopped an
   const late = await f.admin('POST', `/admin/tickets/${second.reviewId}/run-result`, { runId, sessionId: 'session-slow', ok: true, summary: 'Late verdict' });
   assert.equal(late.status, 200);
   assert.equal((f.sql.prepare("SELECT count(*) AS n FROM ticket_messages WHERE ticket_id = ? AND body LIKE 'Review #%'").get(second.id) as { n: number }).n, 0);
+});
+
+test('a decision made while the report is being stored stands: no reopening, no verdict, no handoff', async () => {
+  const f = await fixture();
+  const { id, reviewId } = await devWorkInReview(f);
+  const other = f.addTicket({ status: 'approved', bot_id: 'dev' });
+  for (const [ticketId, botId, move] of [
+    [reviewId, 'review', () => f.sql.prepare("UPDATE tickets SET status = 'declined' WHERE id = ?").run(reviewId)],
+    [other, 'dev', () => f.sql.prepare("UPDATE tickets SET status = 'done' WHERE id = ?").run(other)],
+  ] as const) {
+    const sessionId = `session-race-${ticketId}`;
+    const { runId } = (await (await f.admin('POST', `/admin/tickets/${ticketId}/claim`, { botId, sessionId, executor: 'dsh' })).json()) as { runId: number };
+    const batch = f.env.DB.batch;
+    f.env.DB.batch = async (list: unknown[]) => { f.env.DB.batch = batch; move(); return batch(list); };
+    const res = await f.admin('POST', `/admin/tickets/${ticketId}/run-result`, { runId, sessionId, executor: 'dsh', ok: true, summary: 'Raced', costUsd: 0.5 });
+    assert.equal(res.status, 200);
+    assert.equal(f.run(runId).status, 'ok', 'the run itself is still recorded');
+  }
+  assert.equal(f.ticket(reviewId).status, 'declined');
+  assert.equal(f.ticket(other).status, 'done');
+  assert.equal(f.ticket(other).ai_micro_usd, 0, 'a closed bill does not grow');
+  const count = (query: string, value: number) => (f.sql.prepare(query).get(value) as { n: number }).n;
+  assert.equal(count("SELECT count(*) AS n FROM ticket_messages WHERE ticket_id = ? AND body LIKE 'Review #%'", id), 0);
+  assert.equal(count('SELECT count(*) AS n FROM tickets WHERE review_of = ?', other), 0);
+});
+
+test('repeating a decision whose cleanup failed still closes the review', async () => {
+  const f = await fixture();
+  const { id, reviewId } = await devWorkInReview(f);
+  const batch = f.env.DB.batch;
+  f.env.DB.batch = async () => { f.env.DB.batch = batch; throw new Error('D1 down'); };
+  assert.equal((await f.admin('PATCH', `/admin/tickets/${id}`, { status: 'done' })).status, 500);
+  assert.equal(f.ticket(reviewId).status, 'approved');
+  assert.equal((await f.admin('PATCH', `/admin/tickets/${id}`, { status: 'done' })).status, 200);
+  assert.equal(f.ticket(reviewId).status, 'declined');
+});
+
+test('merge and maintenance retry close the open review of work they send back', async () => {
+  const f = await fixture();
+  const merged = await devWorkInReview(f);
+  const extra = f.addTicket({ status: 'new' });
+  assert.equal((await mergeTickets(f.env, merged.id, [extra], { run: true })).ok, true);
+  assert.equal(f.ticket(merged.id).status, 'approved');
+  assert.equal(f.ticket(merged.reviewId).status, 'declined');
+  const retried = await devWorkInReview(f);
+  await retryTickets(f.env, [retried.id], 'node was down');
+  assert.equal(f.ticket(retried.reviewId).status, 'declined');
 });
