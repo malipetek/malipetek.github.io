@@ -428,9 +428,9 @@ export async function finishRun(
   report: RunReport,
   owner?: RunOwner,
 ): Promise<{ ok: true; costMicroUsd: number; title: string; late: boolean; runId: number; loopBroken: boolean; reviewTicketId: number | null } | { ok: false; error: string }> {
-  const ticket = await env.DB.prepare(`SELECT id, title, title_en, status, bot_id FROM tickets WHERE id = ?`)
+  const ticket = await env.DB.prepare(`SELECT id, title, title_en, status, bot_id, review_of, review_run_id FROM tickets WHERE id = ?`)
     .bind(ticketId)
-    .first<{ id: number; title: string; title_en: string | null; status: string; bot_id: string | null }>();
+    .first<{ id: number; title: string; title_en: string | null; status: string; bot_id: string | null; review_of: number | null; review_run_id: number | null }>();
   if (!ticket) return { ok: false, error: 'not_found' };
 
   const botTicket = typeof ticket.bot_id === 'string' && ticket.bot_id.length > 0;
@@ -582,6 +582,20 @@ export async function finishRun(
       t,
     ),
   );
+
+  // The verdict belongs on the ticket it judges. It is stored like the owner's
+  // guidance, so sending the work back counts as new input and the next run
+  // reads it in its brief. A review that failed has no verdict to act on.
+  if (ticket.review_of !== null) {
+    statements.push(
+      env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, ?, ?, 1, ?)`).bind(
+        ticket.review_of,
+        report.ok ? 'ali' : 'runner',
+        `Review #${ticketId} of run ${ticket.review_run_id ?? '?'}${report.ok ? '' : ' did not finish'}:\n\n${report.summary}`,
+        t,
+      ),
+    );
+  }
 
   // A successful bot run hands off to Review in the same batch: the run close,
   // the ticket move and the handoff ticket commit or roll back together, so a

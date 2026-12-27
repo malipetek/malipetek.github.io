@@ -595,3 +595,67 @@ test('a stalled bot ticket makes no queue entry and no stall alert', async () =>
     0,
   );
 });
+
+async function devWorkInReview(f: Awaited<ReturnType<typeof fixture>>) {
+  const id = f.addTicket({ status: 'approved', bot_id: 'dev' });
+  const finish = async (ticketId: number, botId: string, report: Record<string, unknown>) => {
+    const sessionId = `session-${botId}-${ticketId}`;
+    const claimed = await f.admin('POST', `/admin/tickets/${ticketId}/claim`, { botId, sessionId, executor: 'dsh', model: 'deepseek' });
+    assert.equal(claimed.status, 200);
+    const { runId } = (await claimed.json()) as { runId: number };
+    const res = await f.admin('POST', `/admin/tickets/${ticketId}/run-result`, { runId, sessionId, executor: 'dsh', ...report });
+    assert.equal(res.status, 200);
+    return { runId, reviewTicketId: ((await res.json()) as { reviewTicketId: number | null }).reviewTicketId };
+  };
+  const { runId, reviewTicketId } = await finish(id, 'dev', { ok: true, summary: 'Changed it' });
+  return { id, runId, reviewId: reviewTicketId as number, finish };
+}
+
+test('the review verdict lands on the reviewed ticket, and sending it back gives the next run that verdict', async () => {
+  const f = await fixture();
+  const { id, runId, reviewId, finish } = await devWorkInReview(f);
+  assert.equal((await f.admin('PATCH', `/admin/tickets/${id}`, { status: 'approved' })).status, 409, 'nothing new before the verdict');
+
+  const reviewed = await finish(reviewId, 'review', { ok: true, summary: 'FIX FIRST: the total is wrong.' });
+  assert.equal(reviewed.reviewTicketId, null, 'a review is not itself reviewed');
+  const note = f.sql.prepare("SELECT author, body, internal FROM ticket_messages WHERE ticket_id = ? AND body LIKE 'Review #%'").get(id) as any;
+  assert.equal(note.internal, 1);
+  assert.equal(note.body, `Review #${reviewId} of run ${runId}:\n\nFIX FIRST: the total is wrong.`);
+
+  f.sql.prepare('UPDATE ticket_runs SET started_at = started_at - 10 WHERE ticket_id = ?').run(id);
+  assert.equal((await f.admin('PATCH', `/admin/tickets/${id}`, { status: 'approved' })).status, 200);
+  assert.equal(f.ticket(reviewId).status, 'done', 'the finished review is settled');
+  const again = await f.admin('POST', `/admin/tickets/${id}/claim`, { botId: 'dev', sessionId: 'session-round-2', executor: 'dsh' });
+  const brief = (await again.json()) as { messages: { body: string }[] };
+  assert.ok(brief.messages.some((message) => message.body.includes('the total is wrong')));
+});
+
+test('a review that failed leaves a note but is not new input for another run', async () => {
+  const f = await fixture();
+  const { id, reviewId, finish } = await devWorkInReview(f);
+  f.sql.prepare('UPDATE ticket_runs SET started_at = started_at - 10 WHERE ticket_id = ?').run(id);
+  await finish(reviewId, 'review', { ok: false, summary: 'No quota.' });
+  const note = f.sql.prepare("SELECT author, body FROM ticket_messages WHERE ticket_id = ? AND body LIKE 'Review #%'").get(id) as any;
+  assert.match(note.body, /did not finish/);
+  assert.equal((await f.admin('PATCH', `/admin/tickets/${id}`, { status: 'approved' })).status, 409);
+});
+
+test('accepting the work closes its review; a review still running is stopped and leaves no verdict', async () => {
+  const f = await fixture();
+  const first = await devWorkInReview(f);
+  await first.finish(first.reviewId, 'review', { ok: true, summary: 'SHIP' });
+  assert.equal((await f.admin('PATCH', `/admin/tickets/${first.id}`, { status: 'done' })).status, 200);
+  assert.equal(f.ticket(first.reviewId).status, 'done');
+
+  const second = await devWorkInReview(f);
+  const claimed = await f.admin('POST', `/admin/tickets/${second.reviewId}/claim`, { botId: 'review', sessionId: 'session-slow', executor: 'dsh' });
+  const { runId } = (await claimed.json()) as { runId: number };
+  assert.equal((await f.admin('PATCH', `/admin/tickets/${second.id}`, { status: 'done' })).status, 200);
+  assert.equal(f.ticket(second.reviewId).status, 'declined');
+  assert.equal(f.run(runId).cancel_requested, 1);
+  const renewed = (await (await f.admin('POST', `/admin/runs/${runId}/renew`, { sessionId: 'session-slow' })).json()) as { stop: boolean };
+  assert.equal(renewed.stop, true);
+  const late = await f.admin('POST', `/admin/tickets/${second.reviewId}/run-result`, { runId, sessionId: 'session-slow', ok: true, summary: 'Late verdict' });
+  assert.equal(late.status, 200);
+  assert.equal((f.sql.prepare("SELECT count(*) AS n FROM ticket_messages WHERE ticket_id = ? AND body LIKE 'Review #%'").get(second.id) as { n: number }).n, 0);
+});

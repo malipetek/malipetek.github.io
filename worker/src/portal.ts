@@ -4547,6 +4547,20 @@ portal.patch('/admin/tickets/:id', async (c) => {
         ),
       );
     }
+    // Deciding on the work, or sending it back, settles its open reviews: a
+    // finished one is done, one that has not reported has nothing left to judge.
+    if (status === 'done' || status === 'declined' || status === 'approved') {
+      statements.push(
+        env.DB.prepare(
+          `UPDATE ticket_runs SET cancel_requested = 1, lease_expires_at = MIN(COALESCE(lease_expires_at, ?), ?)
+            WHERE status = 'running' AND ticket_id IN (SELECT id FROM tickets WHERE review_of = ?)`,
+        ).bind(t + 60, t + 60, ticket.id),
+        env.DB.prepare(
+          `UPDATE tickets SET status = CASE WHEN status = 'review' THEN 'done' ELSE 'declined' END, updated_at = ?
+            WHERE review_of = ? AND status NOT IN ('done', 'declined')`,
+        ).bind(t, ticket.id),
+      );
+    }
     statements.push(
       env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, created_at) VALUES (?, 'system', ?, ?)`)
         .bind(ticket.id, `Status changed to “${STATUS_LABEL[status]}”.${bill ? ` Total: ${bill}.` : ''}`, t),
