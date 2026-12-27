@@ -10,10 +10,12 @@
    node it reaches, so the diagram never sits still.
 
    And the easter egg: once the last wire is drawn the diagram holds
-   for five seconds — then the whole figure zooms out into Saturn's
-   ring of dots around the portrait (in 3D: ~24000 of them on fifteen
-   fine concentric ringlets), shrinking as one until its nodes are
-   ring dots, then joining the orbit for good. A few dots are web
+   for five seconds — then the figure is released into Saturn's vortex
+   around the portrait (~24000 dots on fifteen fine concentric
+   ringlets in 3D). Every node rides the same flow that turns the ring:
+   its angle advances by ω(r) (faster inside) with the ring's spin-up,
+   while its radius drifts to a ringlet, so the figure shears and each
+   node becomes a ring dot where the flow leaves it. A few dots are web
    nodes: short threads fade in and out between nearby nodes, some
    never reaching full ink, and some nodes never take a thread.
 
@@ -927,30 +929,10 @@ export class HeroNetwork {
       }
     }
 
-    // the intro figure zooms out as one whole into the ring and joins it
+    // the figure is released into the vortex while the ring spins up
     if (st < TRAVEL_END) {
       if (!this.meltTo) this.buildMeltTargets();
-      const nn = this.nodes.length;
-      const to = new Float32Array((nn + 1) * 3);
-      const cR = Math.cos(0.4), sR = Math.sin(0.4);
-      const cI = Math.cos(1.06), sI = Math.sin(1.06);
-      const spinT = JOIN_T - 0.9;
-      for (let i = 0; i < nn; i++) {
-        const mt = this.meltTo![i];
-        // exactly where its ring dot will be at the moment it joins
-        const th = mt.a + mt.w * spinT + 0.02 * Math.sin(JOIN_T * 0.6 + mt.phase);
-        const rr = mt.r * (1 + 0.02 * Math.sin(JOIN_T * 0.5 + mt.phase * 1.7));
-        const px = Math.cos(th) * rr, py = Math.sin(th) * rr;
-        const qx = px * cR - py * sR;
-        const qy = px * sR + py * cR + mt.yo + 0.03 * Math.sin(JOIN_T * 0.5 + mt.phase) * (mt.r / 5);
-        to[i * 3] = qx;
-        to[i * 3 + 1] = qy * cI;
-        to[i * 3 + 2] = qy * sI;
-      }
-      to[nn * 3] = this.joinHub.x;
-      to[nn * 3 + 1] = this.joinHub.y;
-      to[nn * 3 + 2] = this.joinHub.z;
-      this.drawFigure(ctx, st, zoom, t, labelA, to);
+      this.drawFigure(ctx, st, zoom, t, labelA);
     }
 
     // pulses already on the wire when the figure let go finish their trip
@@ -970,66 +952,104 @@ export class HeroNetwork {
     }
   }
 
-  /** Where each node lands when the figure zooms out into the ring: a
-      tight cluster in the B band, sized and arranged so the nodes and
-      wires are still the same figure — just small — and each node's
-      values are the values of an ordinary swarm dot, so on arrival it
-      persists in the orbit as one of the others. */
+  /**
+   * The vortex takes the figure.  Each node's release point is converted
+   * back through the ring's tilt, roll and perspective into the vortex
+   * plane (r0, th0); its destination is a dot drawn from the same
+   * ringlets as the swarm.  The angle it gains on the way is set by the
+   * ring's own angular-speed law ω(r) and its spin-up — the same flow
+   * that moves the dots — so the drift is the vortex's, not a tween.
+   */
   private meltTo: {
+    // the dot it becomes
     r: number; a: number; w: number; yo: number;
     phase: number; size: number; accent: boolean; op: number; lonely: boolean;
+    // the flow it rides: release radius/angle, destination radius,
+    // and the projection scale at release (so sizes stay continuous)
+    r0: number; th0: number; rd: number; s0: number;
   }[] | null = null;
-  private joinHub = { x: 0, y: 0, z: 0 };
+
+  /** the ring's angular speed law, the very one the dots turn at */
+  private flowOmega(r: number): number {
+    const rn = clamp((r - RING_INNER) / (RING_OUTER - RING_INNER), 0, 1);
+    return 0.3 + 0.55 * (1 - rn);
+  }
+
+  /** angle gained after flow progress p (0..1) when drifting r0 -> rd:
+      the integral of ω(r) over the ring's spin clock (spinT = JOIN_T-0.9) */
+  private flowPhi(r0: number, rd: number, p: number): number {
+    const N = 8;
+    let acc = 0;
+    for (let k = 0; k < N; k++) {
+      const u = (p * (k + 0.5)) / N;
+      acc += this.flowOmega(r0 + (rd - r0) * smooth(u));
+    }
+    return (acc * p * (JOIN_T - 0.9)) / N;
+  }
 
   private buildMeltTargets() {
     const eye = this.eyeCss, er = this.eyeR;
     const nn = this.nodes.length;
+    const D = 56;
     const cR = Math.cos(0.4), sR = Math.sin(0.4);
     const cI = Math.cos(1.06), sI = Math.sin(1.06);
-    const r0 = 8.2, th0 = Math.PI - 0.1, k = 0.085;
-    const cxD = r0 * Math.cos(th0), cyD = r0 * Math.sin(th0);
     const spinT = JOIN_T - 0.9;
+    const t0 = this.switchAt;
     const out: {
       r: number; a: number; w: number; yo: number;
       phase: number; size: number; accent: boolean; op: number; lonely: boolean;
+      r0: number; th0: number; rd: number; s0: number;
     }[] = [];
     for (let i = 0; i < nn; i++) {
       const nd = this.nodes[i];
-      const lx0 = (nd.x - eye.x) / er, ly0 = (nd.y - eye.y) / er;
-      const px = cxD + lx0 * k, py = cyD + ly0 * k;
-      const rDes = Math.hypot(px, py) || 0.001;
-      const thDes = Math.atan2(py, px);
+      // where the diagram leaves the node at the moment of release (bob in)
+      const lx = (nd.x - eye.x + Math.sin(t0 * 0.21 + nd.phase) * 2.2) / er;
+      const ly = (nd.y - eye.y + Math.cos(t0 * 0.17 + nd.phase * 1.3) * 2.2) / er;
+      // invert tilt + roll + perspective: the point in the vortex plane
+      // whose projection is exactly the diagram node
+      const qy = (ly * D) / (cI * D + ly * sI);
+      const s0 = D / (D - qy * sI);
+      const qx = lx / s0;
+      const px = qx * cR + qy * sR;
+      const py = -qx * sR + qy * cR;
+      const r0 = Math.hypot(px, py) || 0.001;
+      const th0 = Math.atan2(py, px);
+
+      // the ringlet dot it drifts to
+      const g = pickRinglet(Math.random);
+      const rd = g.r + (Math.random() - 0.5) * 2 * g.w;
+      const rn = clamp((rd - RING_INNER) / (RING_OUTER - RING_INNER), 0, 1);
+      const w = 0.3 + 0.55 * (1 - rn) + (Math.random() - 0.5) * 0.008;
       const phase = Math.random() * TAU;
-      const r = rDes / (1 + 0.02 * Math.sin(JOIN_T * 0.5 + phase * 1.7));
-      const rn = clamp((r - RING_INNER) / (RING_OUTER - RING_INNER), 0, 1);
-      const w = 0.3 + 0.55 * (1 - rn) + (Math.random() - 0.5) * 0.015;
-      const a = thDes - w * spinT - 0.02 * Math.sin(JOIN_T * 0.6 + phase);
-      const g = ringAt(rDes);
+      const thEnd = th0 + this.flowPhi(r0, rd, 1);
+      const tJoin = t0 + JOIN_T;
+      const r = rd / (1 + 0.02 * Math.sin(tJoin * 0.5 + phase * 1.7));
+      const a = thEnd - w * spinT - 0.02 * Math.sin(tJoin * 0.6 + phase);
       out.push({
         r, a, w, yo: 0, phase,
         size: (0.9 + Math.random() * 1.2) * g.sz,
         accent: Math.random() < 0.1,
         op: Math.max(g.op, 0.85),
         lonely: false,
+        r0, th0, rd, s0,
       });
     }
     this.meltTo = out;
-    const qx = cxD * cR - cyD * sR;
-    const qy = cxD * sR + cyD * cR;
-    this.joinHub = { x: qx, y: qy * cI, z: qy * sI };
   }
 
   /**
-   * The intro figure zooming out as one whole into the ring. The whole
-   * figure — nodes and wires together — shrinks and tilts away into the
-   * B band, bowing back through depth; each node shrinks until it is the
-   * size of a ring dot and lands exactly on the place its dot will
-   * occupy, so from that frame on it is one of the swarm's own dots
-   * (added to the swarm, still orbiting, never removed).
+   * The intro figure released into the vortex.  Every node is a particle
+   * in the same flow that turns the ring: its angle advances by ω(r) —
+   * the ring's own law, faster inside — over the ring's spin-up clock,
+   * while its radius drifts from its diagram radius to its ringlet.  So
+   * the figure shears as it travels: inner nodes overtake outer ones,
+   * its wires stretch and let go, and each node becomes an ordinary ring
+   * dot where the flow leaves it (same r/a/w/phase/size/op as the dot
+   * that takes over, so nothing pops on arrival).
    */
   private drawFigure(
     ctx: CanvasRenderingContext2D,
-    st: number, zoom: number, t: number, labelA: number, to: Float32Array,
+    st: number, zoom: number, t: number, labelA: number,
   ) {
     const eye = this.eyeCss;
     const er = this.eyeR;
@@ -1038,34 +1058,37 @@ export class HeroNetwork {
     const accent = this.pal.accent;
     const n = this.nodes.length;
     const targets = this.meltTo!;
+    const cR = Math.cos(0.4), sR = Math.sin(0.4);
+    const cI = Math.cos(1.06), sI = Math.sin(1.06);
 
-    const e = smooth(clamp(st / JOIN_T, 0, 1));
-    const es = smooth(e);
-    const arc = Math.sin(Math.PI * e) * 5;
+    const e = clamp(st / JOIN_T, 0, 1);
+    const spinT = JOIN_T - 0.9;
+    const spinNow = st < 1.8 ? (st * st) / 3.6 : st - 0.9;
+    const p = clamp(spinNow / spinT, 0, 1);
+    const pq = smooth(p);
 
-    const sx: number[] = [], sy: number[] = [], ss: number[] = [];
+    const sx: number[] = [], sy: number[] = [], ss: number[] = [], sf: number[] = [];
     for (let i = 0; i < n; i++) {
-      const nd = this.nodes[i];
-      const lx = (nd.x - eye.x + Math.sin(t * 0.21 + nd.phase) * 2.2) / er;
-      const ly = (nd.y - eye.y + Math.cos(t * 0.17 + nd.phase * 1.3) * 2.2) / er;
-      const X = lx + (to[i * 3] - lx) * e;
-      const Y = ly + (to[i * 3 + 1] - ly) * e;
-      const Z = to[i * 3 + 2] * e - arc;
-      const s = Math.min(2.4, zoom * D / Math.max(1.2, D - Z));
-      sx.push(eye.x + X * s * er);
-      sy.push(eye.y + Y * s * er);
+      const mt = targets[i];
+      const r = mt.r0 + (mt.rd - mt.r0) * pq;
+      const th = mt.th0 + this.flowPhi(mt.r0, mt.rd, p);
+      const px = Math.cos(th) * r, py = Math.sin(th) * r;
+      const qx = px * cR - py * sR;
+      const qy = px * sR + py * cR + smooth(e) * 0.03 * Math.sin(t * 0.5 + mt.phase) * (mt.rd / 5);
+      const wy = qy * cI, wz = qy * sI;
+      const s = Math.min(2.4, zoom * D / Math.max(1.2, D - wz));
+      sx.push(eye.x + qx * s * er);
+      sy.push(eye.y + wy * s * er);
       ss.push(s);
+      sf.push(s / mt.s0);
     }
 
-    /* the wires: attached to the shrinking figure the whole way, bowing
-       from their diagram curves toward straight chords, then letting go
-       in the last fifth of a second as the nodes become dots */
+    /* the wires: attached to the drifting figure, bowing from their
+       diagram curves toward chords, then letting go as the nodes
+       become dots */
     const ea = 1 - smooth(clamp((st - (JOIN_T - 0.6)) / 0.6, 0, 1));
     if (ea > 0.001) {
-      const HZw = to[n * 3 + 2] * e - arc;
-      const hs = Math.min(2.4, zoom * D / Math.max(1.2, D - HZw));
-      const hubX = eye.x + to[n * 3] * e * hs * er;
-      const hubY = eye.y + to[n * 3 + 1] * e * hs * er;
+      const hubX = eye.x, hubY = eye.y;
       const ck = smooth(clamp(e / 0.9, 0, 1));
       for (let ei = 0; ei < this.edges.length; ei++) {
         const ee = this.edges[ei];
@@ -1086,41 +1109,46 @@ export class HeroNetwork {
           const y = v * v * ay + 2 * v * u * cy + u * u * by;
           if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
         }
+        const oLen = Math.hypot(ee.ax - ee.bx, ee.ay - ee.by);
+        const stretch = oLen > 2 ? Math.hypot(ax - bx, ay - by) / oLen : 1;
+        const alive = 1 - smooth(clamp((stretch - 1.45) / 1.6, 0, 1));
+        if (alive < 0.01) continue;
         ctx.strokeStyle = ee.accent ? accent : ink;
-        ctx.globalAlpha = (ee.accent ? 0.5 : 0.42) * ea;
+        ctx.globalAlpha = (ee.accent ? 0.5 : 0.42) * ea * alive;
         ctx.lineWidth = (ee.accent ? 1.1 : 1) * (1 - 0.4 * e);
         ctx.stroke();
       }
     }
 
-    /* the nodes shrink with the figure — down to ring-dot size — and turn
-       into filled dots in the last stretch, matching the dot that takes
-       over from the swarm */
+    /* the nodes: diagram shapes first, shrinking with the projection;
+       in the last stretch each turns into the filled dot that the swarm
+       takes over exactly (dotR = its final dot radius) */
     const m = smooth(clamp((e - 0.8) / 0.2, 0, 1));
+    const qe = smooth(e);
     for (let i = 0; i < n; i++) {
       const nd = this.nodes[i];
-      const s = ss[i];
       const mt = targets[i];
-      const dep = clamp(s / zoom, 0.5, 1.25);
-      const dotR = Math.max(0.4, mt.size * s);
+      const s = ss[i];
+      const f = sf[i];
+      const dep = clamp(f, 0.5, 1.25);
+      const dotR = Math.max(0.4, mt.size * 1.45 * s);
       const dotA = mt.op * (0.55 + 0.35 * Math.sin(t * 0.3 + mt.phase) ** 2);
-      const shr = 1 + (dotR / (5 * s) - 1) * es;
 
       if (m < 1) {
         ctx.globalAlpha = 0.9 * dep * (1 - m);
         ctx.strokeStyle = ink;
         ctx.fillStyle = ink;
-        ctx.lineWidth = Math.max(0.45, 1.2 * s * dep);
+        ctx.lineWidth = Math.max(0.45, 1.2 * f * dep);
         if (nd.kind === 'service') {
-          const r = Math.max(0.35, 5 * s * shr);
+          const r = 5 * f + (dotR - 5 * f) * qe;
           ctx.beginPath();
-          ctx.arc(sx[i], sy[i], r, 0, TAU);
+          ctx.arc(sx[i], sy[i], Math.max(0.35, r), 0, TAU);
           ctx.stroke();
           ctx.beginPath();
-          ctx.arc(sx[i], sy[i], Math.max(0.3, 1.5 * s * shr), 0, TAU);
+          ctx.arc(sx[i], sy[i], Math.max(0.3, 1.5 * f + (dotR - 1.5 * f) * qe), 0, TAU);
           ctx.fill();
         } else {
-          const r = Math.max(0.35, 6.2 * s * shr);
+          const r = 6.2 * f + (dotR - 6.2 * f) * qe;
           ctx.beginPath();
           ctx.moveTo(sx[i], sy[i] - r); ctx.lineTo(sx[i], sy[i] + r);
           ctx.moveTo(sx[i] - r, sy[i]); ctx.lineTo(sx[i] + r, sy[i]);
