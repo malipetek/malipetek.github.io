@@ -25,6 +25,16 @@ export const MAX_DIFF = 40000;
 export const MAX_RUN_COST_USD = 50;
 export const MAX_EXECUTOR = 40;
 export const MAX_MODEL = 80;
+export const BOT_LEASE_SECONDS = 3600;
+
+/** A stable bot id: lowercase letters, digits and inner hyphens. */
+const BOT_ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/;
+
+export function cleanBotId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const id = value.trim();
+  return BOT_ID_RE.test(id) ? id : null;
+}
 
 /** One message of the brief an executor works from. */
 export interface BriefMessage {
@@ -84,6 +94,9 @@ export interface Claimed {
     budget_cents: number | null;
     slug: string | null;
     project_name: string | null;
+    bot_id: string | null;
+    review_of: number | null;
+    review_run_id: number | null;
   };
   messages: BriefMessage[];
   /** Earlier runs on this ticket, oldest first. */
@@ -91,6 +104,7 @@ export interface Claimed {
   runId: number;
   executor: string;
   model: string | null;
+  leaseSeconds: number;
 }
 
 /** The project's own verify command, as the node ran it. */
@@ -127,10 +141,17 @@ export interface RunReport {
   verify: RunVerify | null;
 }
 
+/** Which running attempt the caller owns. Nodes name their node; bot sessions name the session. */
+export type RunOwner =
+  | { runId: number; nodeId: string; sessionId?: undefined }
+  | { runId: number; sessionId: string; nodeId?: undefined };
+
 /** The claim options any caller may pass. */
 export interface Executor {
   executor?: unknown;
   model?: unknown;
+  botId?: unknown;
+  sessionId?: unknown;
 }
 
 /**
@@ -269,21 +290,6 @@ export function runNote(report: RunReport, nodeId?: string): string {
 }
 
 /**
- * Open a run row and return its id (0 when the insert failed). An admin claim
- * has no node to heartbeat for it, so it gets one long lease: an agent in the
- * Harness that never reports still lets go of the item eventually.
- */
-async function openRun(env: Env, ticketId: number, executor: string, model: string | null, startedAt: number): Promise<number> {
-  const row = await env.DB.prepare(
-    `INSERT INTO ticket_runs (ticket_id, executor, model, status, lease_expires_at, attempt, started_at)
-     VALUES (?, ?, ?, 'running', ?, (SELECT count(*) + 1 FROM ticket_runs WHERE ticket_id = ? AND released = 0), ?) RETURNING id`,
-  )
-    .bind(ticketId, executor, model, startedAt + ADMIN_LEASE_SECONDS, ticketId, startedAt)
-    .first<{ id: number }>();
-  return row?.id ?? 0;
-}
-
-/**
  * The brief an executor works from: what the client asked, plus Ali's guidance,
  * with their times so the newest instruction can be told from the background.
  * Earlier runs travel separately (priorRuns), summarised, not as raw notes.
@@ -302,7 +308,8 @@ async function brief(env: Env, ticketId: number): Promise<BriefMessage[]> {
 /** Everything a claim returns about the ticket it took. */
 async function claimedTicket(env: Env, ticketId: number) {
   return env.DB.prepare(
-    `SELECT t.id, COALESCE(t.title_en, t.title) AS title, t.status, t.attention, t.budget_cents, p.slug, p.name AS project_name
+    `SELECT t.id, COALESCE(t.title_en, t.title) AS title, t.status, t.attention, t.budget_cents,
+            p.slug, p.name AS project_name, t.bot_id, t.review_of, t.review_run_id
        FROM tickets t LEFT JOIN projects p ON p.id = t.project_id
       WHERE t.id = ?`,
   )
@@ -313,8 +320,10 @@ async function claimedTicket(env: Env, ticketId: number) {
 /**
  * Claim one specific ticket for a named executor.
  *
- * The flip is a single statement guarded by `status = 'approved'`, so two
- * executors racing for the same ticket cannot both win.
+ * The guarded insert and status flip ride one D1 batch, so two executors racing
+ * for the same ticket cannot both win, and a failed claim cannot leave the
+ * ticket in progress without a run. A bot ticket needs its own botId and a
+ * sessionId; ordinary claims cannot take a bot ticket.
  *
  * @returns the ticket, its brief, and the run that now owns it; or an error code.
  */
@@ -325,28 +334,93 @@ export async function claimTicketById(
 ): Promise<{ ok: true; claimed: Claimed } | { ok: false; error: string }> {
   const executor = cleanExecutor(options.executor);
   const model = cleanModel(options.model);
+  const hasBotId = options.botId !== undefined && options.botId !== null;
+  const botId = hasBotId ? cleanBotId(options.botId) : null;
+  if (hasBotId && botId === null) return { ok: false, error: 'bad_bot_id' };
+  const hasSessionId = options.sessionId !== undefined && options.sessionId !== null;
+  const sessionId = hasSessionId ? cleanSessionId(options.sessionId) : '';
+  if (hasSessionId && !sessionId) return { ok: false, error: 'bad_session_id' };
+  if (botId && !sessionId) return { ok: false, error: 'session_required' };
+  const leaseSeconds = botId ? BOT_LEASE_SECONDS : ADMIN_LEASE_SECONDS;
   const t = now();
+  const insertBot = botId ? "AND t.kind = 'system' AND t.bot_id = ?" : 'AND t.bot_id IS NULL';
+  const updateBot = botId ? "AND kind = 'system' AND bot_id = ?" : 'AND bot_id IS NULL';
+  const botBinds = botId ? [botId] : [];
 
-  const row = await env.DB.prepare(
-    `UPDATE tickets SET status = 'in_progress', updated_at = ?
-      WHERE id = ? AND status = 'approved' RETURNING id`,
-  )
-    .bind(t, ticketId)
-    .first<{ id: number }>();
-  if (!row) return { ok: false, error: 'not_claimable' };
+  const [inserted, updated] = await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO ticket_runs (ticket_id, executor, model, status, lease_expires_at, attempt, started_at, session_id)
+       SELECT t.id, ?, ?, 'running', ?, (SELECT count(*) + 1 FROM ticket_runs WHERE ticket_id = t.id AND released = 0), ?, ?
+         FROM tickets t
+        WHERE t.id = ? AND t.status = 'approved' ${insertBot}
+       RETURNING id`,
+    ).bind(executor, model, t + leaseSeconds, t, sessionId || null, ticketId, ...botBinds),
+    env.DB.prepare(
+      `UPDATE tickets SET status = 'in_progress', updated_at = ?, stalled_alerted_at = NULL
+        WHERE id = ? AND status = 'approved' ${updateBot}
+       RETURNING id`,
+    ).bind(t, ticketId, ...botBinds),
+  ]);
+  const runId = Number((inserted?.results?.[0] as { id?: number } | undefined)?.id ?? 0);
+  if (!runId || !updated?.results?.length) return { ok: false, error: 'not_claimable' };
 
   await env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, created_at) VALUES (?, 'system', ?, ?)`)
     .bind(ticketId, 'Status changed to “In progress”.', t)
     .run();
 
-  const runId = await openRun(env, ticketId, executor, model, t);
   const ticket = await claimedTicket(env, ticketId);
   if (!ticket) return { ok: false, error: 'not_found' };
 
   return {
     ok: true,
-    claimed: { ticket, messages: await brief(env, ticketId), previousRuns: await priorRuns(env, ticketId, runId), runId, executor, model },
+    claimed: { ticket, messages: await brief(env, ticketId), previousRuns: await priorRuns(env, ticketId, runId), runId, executor, model, leaseSeconds },
   };
+}
+
+/**
+ * Hand a genuinely new, successful bot run to Review as its own approved
+ * ticket. The unique (review_of, review_run_id) index refuses a second
+ * handoff for the same source ticket and run.
+ */
+export async function createReviewHandoff(
+  env: Env,
+  ticketId: number,
+  runId: number,
+): Promise<{ ok: true; id: number } | { ok: false; error: string }> {
+  const source = await env.DB.prepare(
+    `SELECT id, user_id, project_id, title, title_en, priority, requires, bot_id FROM tickets WHERE id = ?`,
+  )
+    .bind(ticketId)
+    .first<{ id: number; user_id: string; project_id: string | null; title: string; title_en: string | null; priority: number; requires: string; bot_id: string | null }>();
+  if (!source) return { ok: false, error: 'not_found' };
+  if (!source.bot_id) return { ok: false, error: 'not_bot_work' };
+  if (source.bot_id === 'review') return { ok: false, error: 'already_review' };
+
+  const t = now();
+  const title = `Review: ${String(source.title_en || source.title).replace(/\s+/g, ' ').trim()}`.slice(0, 140);
+  try {
+    const row = await env.DB.prepare(
+      `INSERT INTO tickets
+         (user_id, project_id, title, status, kind, source, priority, requires, attention,
+          created_at, updated_at, bot_id, review_of, review_run_id)
+       SELECT t.user_id, t.project_id, ?, 'approved', 'system', 'dsh', t.priority, t.requires, 'auto',
+              ?, ?, 'review', t.id, ?
+         FROM tickets t
+        WHERE t.id = ? AND t.bot_id = ? AND t.bot_id <> 'review'
+          AND EXISTS (SELECT 1 FROM ticket_runs r WHERE r.id = ? AND r.ticket_id = t.id)
+          AND NOT EXISTS (SELECT 1 FROM tickets r WHERE r.review_of = t.id AND r.review_run_id = ?)
+       RETURNING id`,
+    )
+      .bind(title, t, t, runId, ticketId, source.bot_id, runId, runId)
+      .first<{ id: number }>();
+    if (!row) return { ok: false, error: 'review_exists' };
+    return { ok: true, id: row.id };
+  } catch (error) {
+    if (String((error as { message?: unknown })?.message ?? error).includes('UNIQUE constraint failed')) {
+      return { ok: false, error: 'review_exists' };
+    }
+    throw error;
+  }
 }
 
 /**
@@ -361,6 +435,9 @@ export async function claimTicketById(
  * still running and still the node's — a node that slept through its lease
  * cannot report over the run that replaced it.
  *
+ * A bot ticket must name both the run and the session that claimed it; without
+ * those it never falls back to "the newest running run".
+ *
  * @returns the cost recorded, in micro-dollars, and the ticket title for the
  * caller's notification; or an error code.
  */
@@ -368,26 +445,43 @@ export async function finishRun(
   env: Env,
   ticketId: number,
   report: RunReport,
-  owner?: { runId: number; nodeId: string },
-): Promise<{ ok: true; costMicroUsd: number; title: string; late: boolean; runId: number; loopBroken: boolean } | { ok: false; error: string }> {
-  const ticket = await env.DB.prepare(`SELECT id, title, status FROM tickets WHERE id = ?`)
+  owner?: RunOwner,
+): Promise<{ ok: true; costMicroUsd: number; title: string; late: boolean; runId: number; loopBroken: boolean; reviewTicketId: number | null } | { ok: false; error: string }> {
+  const ticket = await env.DB.prepare(`SELECT id, title, status, bot_id FROM tickets WHERE id = ?`)
     .bind(ticketId)
-    .first<{ id: number; title: string; status: string }>();
+    .first<{ id: number; title: string; status: string; bot_id: string | null }>();
   if (!ticket) return { ok: false, error: 'not_found' };
+
+  const botTicket = typeof ticket.bot_id === 'string' && ticket.bot_id.length > 0;
+  if (botTicket && (!Number.isInteger(owner?.runId) || (owner?.runId ?? 0) <= 0 || !owner?.sessionId)) {
+    return { ok: false, error: 'run_owner_required' };
+  }
+  if (botTicket && report.sessionId !== owner?.sessionId) return { ok: false, error: 'session_mismatch' };
 
   const t = now();
   const costMicroUsd = Math.round(report.costUsd * 1_000_000);
-  const open = owner
-    ? await env.DB.prepare(
-        `SELECT id FROM ticket_runs WHERE id = ? AND ticket_id = ? AND node_id = ? AND status = 'running'`,
-      )
-        .bind(owner.runId, ticketId, owner.nodeId)
-        .first<{ id: number }>()
-    : await env.DB.prepare(
-        `SELECT id FROM ticket_runs WHERE ticket_id = ? AND status = 'running' ORDER BY id DESC LIMIT 1`,
-      )
-        .bind(ticketId)
-        .first<{ id: number }>();
+  let open: { id: number } | null;
+  if (owner) {
+    const clauses = ['id = ?', 'ticket_id = ?', "status = 'running'"];
+    const binds: unknown[] = [owner.runId, ticketId];
+    if (owner.nodeId) {
+      clauses.push('node_id = ?');
+      binds.push(owner.nodeId);
+    }
+    if (owner.sessionId) {
+      clauses.push('session_id = ?');
+      binds.push(owner.sessionId);
+    }
+    open = await env.DB.prepare(`SELECT id FROM ticket_runs WHERE ${clauses.join(' AND ')}`)
+      .bind(...binds)
+      .first<{ id: number }>();
+  } else {
+    open = await env.DB.prepare(
+      `SELECT id FROM ticket_runs WHERE ticket_id = ? AND status = 'running' ORDER BY id DESC LIMIT 1`,
+    )
+      .bind(ticketId)
+      .first<{ id: number }>();
+  }
   if (owner && !open) return { ok: false, error: 'lease_lost' };
   // A report with no run of its own only counts while the ticket is being worked on.
   if (!open && ticket.status !== 'in_progress') return { ok: false, error: 'not_in_progress' };
@@ -492,7 +586,7 @@ export async function finishRun(
     );
     await env.DB.batch(statements);
     const runId = open?.id ?? (await newestRunId(env, ticketId));
-    return { ok: true, costMicroUsd: billable ? costMicroUsd : 0, title: ticket.title, late: true, runId, loopBroken: false };
+    return { ok: true, costMicroUsd: billable ? costMicroUsd : 0, title: ticket.title, late: true, runId, loopBroken: false, reviewTicketId: null };
   }
   statements.push(
     // Re-runs add up: the client pays for every run it took.
@@ -510,6 +604,11 @@ export async function finishRun(
 
   await env.DB.batch(statements);
   const runId = open?.id ?? (await newestRunId(env, ticketId));
+  let reviewTicketId: number | null = null;
+  if (report.ok && botTicket && ticket.bot_id !== 'review') {
+    const handoff = await createReviewHandoff(env, ticketId, runId);
+    if (handoff.ok) reviewTicketId = handoff.id;
+  }
 
   // Phase 1 control-plane hooks: append-only decision journal (P8) and
   // attributed meter event (P10). Best-effort so legacy/ownerless fixtures
@@ -541,17 +640,19 @@ export async function finishRun(
         costMicroUsd,
       });
     }
-    await enqueueAgentEventSafely(env, {
-      key: `ticket:${ticketId}:run:${runId}:${report.ok ? 'ready' : 'failed'}`,
-      kind: report.ok ? 'request.preview_ready' : 'request.run_failed',
-      ticketId,
-      projectId,
-      actorKind: 'automation',
-      summary: report.ok
-        ? `Run #${runId} finished for request #${ticketId} — ready for review: ${String(ticket.title).replace(/\s+/g, ' ').slice(0, 160)}`
-        : `Run #${runId} failed for request #${ticketId}: ${String(ticket.title).replace(/\s+/g, ' ').slice(0, 160)}`,
-      payload: { runId, ok: report.ok, executor: report.executor, model: report.model },
-    });
+    if (!botTicket) {
+      await enqueueAgentEventSafely(env, {
+        key: `ticket:${ticketId}:run:${runId}:${report.ok ? 'ready' : 'failed'}`,
+        kind: report.ok ? 'request.preview_ready' : 'request.run_failed',
+        ticketId,
+        projectId,
+        actorKind: 'automation',
+        summary: report.ok
+          ? `Run #${runId} finished for request #${ticketId} — ready for review: ${String(ticket.title).replace(/\s+/g, ' ').slice(0, 160)}`
+          : `Run #${runId} failed for request #${ticketId}: ${String(ticket.title).replace(/\s+/g, ' ').slice(0, 160)}`,
+        payload: { runId, ok: report.ok, executor: report.executor, model: report.model },
+      });
+    }
   } catch {
     /* non-fatal bookkeeping */
   }
@@ -570,7 +671,60 @@ export async function finishRun(
         .run();
     }
   }
-  return { ok: true, costMicroUsd, title: ticket.title, late: false, runId, loopBroken };
+  return { ok: true, costMicroUsd, title: ticket.title, late: false, runId, loopBroken, reviewTicketId };
+}
+
+/**
+ * Renew a session-owned run's lease. The same session must still be the current
+ * running attempt: a cancelled run, a moved ticket, or a superseded run gets
+ * `stop: true` and no lease extension.
+ */
+export async function renewRunBySession(
+  env: Env,
+  runId: number,
+  sessionId: string,
+): Promise<{ ok: true; stop: boolean } | { ok: false; error: 'not_found' | 'forbidden' }> {
+  const run = await env.DB.prepare(
+    `SELECT r.id, r.ticket_id, r.session_id, r.status, r.cancel_requested, t.status AS ticket_status, t.bot_id,
+            EXISTS (SELECT 1 FROM ticket_runs n
+                     WHERE n.ticket_id = r.ticket_id AND n.status = 'running' AND n.id > r.id) AS superseded
+       FROM ticket_runs r JOIN tickets t ON t.id = r.ticket_id
+      WHERE r.id = ?`,
+  )
+    .bind(runId)
+    .first<{
+      id: number;
+      ticket_id: number;
+      session_id: string | null;
+      status: string;
+      cancel_requested: number;
+      ticket_status: string;
+      bot_id: string | null;
+      superseded: number;
+    }>();
+  if (!run) return { ok: false, error: 'not_found' };
+  if (!sessionId || run.session_id !== sessionId) return { ok: false, error: 'forbidden' };
+
+  const stop =
+    run.status !== 'running' ||
+    run.ticket_status !== 'in_progress' ||
+    run.cancel_requested === 1 ||
+    Boolean(run.superseded);
+  if (stop) return { ok: true, stop: true };
+
+  const leaseSeconds = run.bot_id ? BOT_LEASE_SECONDS : ADMIN_LEASE_SECONDS;
+  const row = await env.DB.prepare(
+    `UPDATE ticket_runs
+        SET lease_expires_at = ?
+      WHERE id = ? AND session_id = ? AND status = 'running' AND cancel_requested = 0
+        AND ticket_id IN (SELECT id FROM tickets WHERE status = 'in_progress')
+        AND NOT EXISTS (SELECT 1 FROM ticket_runs n
+                         WHERE n.ticket_id = ticket_runs.ticket_id AND n.status = 'running' AND n.id > ticket_runs.id)
+      RETURNING id`,
+  )
+    .bind(now() + leaseSeconds, runId, sessionId)
+    .first<{ id: number }>();
+  return { ok: true, stop: !row };
 }
 
 /** The run a report without an open row just created. */
