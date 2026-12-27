@@ -59,13 +59,13 @@ const manifestKey = (slug: string, deploy: string) => `sites/${slug}/deploys/${d
 const blobKey = (slug: string, sha: string) => `sites/${slug}/blobs/${sha}`;
 
 /** Every response gets these; the caller may add more. */
-function baseHeaders(preview: boolean): Record<string, string> {
+export function baseHeaders(preview: boolean): Record<string, string> {
   const headers: Record<string, string> = {
     'content-security-policy':
       `default-src 'self'; script-src 'self' 'unsafe-inline' ${FEEDBACK_ORIGIN}; style-src 'self' 'unsafe-inline'; ` +
       "img-src 'self' data: blob: https:; font-src 'self' data:; media-src 'self' blob: data:; " +
       `connect-src 'self' ${FEEDBACK_ORIGIN}; ` +
-      "frame-ancestors 'none'; base-uri 'self'; form-action 'self' https:",
+      `frame-ancestors ${PORTAL}; base-uri 'self'; form-action 'self' https:`,
     'x-content-type-options': 'nosniff',
     'referrer-policy': 'strict-origin-when-cross-origin',
   };
