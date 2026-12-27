@@ -1,0 +1,425 @@
+/*
+ * M1a bot work: assignment and claim ownership, run-result safety, lease renewal,
+ * fleet exclusion, the review handoff and quiet bot completion.
+ *
+ * Runs the real portal routes over SQLite built from every migration.
+ */
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { portal } from '../src/portal.ts';
+import { claimForNode, queueView, reapExpired, takeNewStalls } from '../src/queue.ts';
+import { claimTicketById, createReviewHandoff } from '../src/runs.ts';
+import { sha256 } from '../src/shared.ts';
+
+const ADMIN = 'bot-work-admin-token';
+const DEV_USER = 'bot-work-dev-token';
+
+async function fixture() {
+  const sql = new DatabaseSync(':memory:');
+  for (const file of readdirSync(new URL('../migrations/', import.meta.url)).filter((f) => f.endsWith('.sql')).sort()) {
+    sql.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  }
+
+  const statements = new Map<object, { query: string; values: unknown[] }>();
+  const DB = {
+    prepare(query: string) {
+      const entry = { query, values: [] as unknown[] };
+      const stmt: any = {
+        bind(...args: unknown[]) {
+          entry.values = args.map((v) => (v === undefined ? null : typeof v === 'boolean' ? Number(v) : v));
+          return stmt;
+        },
+        async first() {
+          return sql.prepare(query).get(...(entry.values as never[])) ?? null;
+        },
+        async all() {
+          return { results: sql.prepare(query).all(...(entry.values as never[])) };
+        },
+        async run() {
+          const r = sql.prepare(query).run(...(entry.values as never[]));
+          return { meta: { changes: Number(r.changes) } };
+        },
+      };
+      statements.set(stmt, entry);
+      return stmt;
+    },
+    async batch(list: any[]) {
+      const out: any[] = [];
+      sql.exec('BEGIN');
+      try {
+        for (const stmt of list) {
+          const entry = statements.get(stmt);
+          assert.ok(entry, 'batch statement was prepared by this fixture');
+          const rows = sql.prepare(entry.query).all(...(entry.values as never[]));
+          const changes = Number((sql.prepare('SELECT changes() AS n').get() as { n: number }).n);
+          out.push({ results: rows, success: true, meta: { changes } });
+        }
+        sql.exec('COMMIT');
+      } catch (error) {
+        sql.exec('ROLLBACK');
+        throw error;
+      }
+      return out;
+    },
+  };
+
+  const mail: unknown[] = [];
+  const env = {
+    DB,
+    RATE_LIMIT: { async get() { return null; }, async put() {} },
+    SESSION_SECRET: 'bot-work-test-secret-that-is-long-enough',
+    PORTAL_URL: 'https://ptechsolutions.net',
+    PORTAL_FROM_EMAIL: 'portal@ptechsolutions.net',
+    EMAIL: { async send(message: unknown) { mail.push(message); return true; } },
+    MAILER: { async send(message: unknown) { mail.push(message); return true; } },
+  } as any;
+
+  sql.exec(`
+    INSERT INTO users (id, email, role, created_at, verified_at) VALUES
+      ('admin', 'admin@example.com', 'admin', 1, 1),
+      ('client', 'client@example.com', 'client', 1, 1),
+      ('devuser', 'dev@example.com', 'client', 1, 1);
+    INSERT INTO projects (id, slug, name, kind, brief, created_by, created_at)
+      VALUES ('p1', 'shop', 'The Shop', 'existing', '{"what":"A shop"}', 'client', 1);
+    UPDATE projects SET owner_user_id = 'client' WHERE id = 'p1';
+    INSERT INTO user_projects (user_id, project_id) VALUES ('client', 'p1');
+    INSERT INTO project_memberships (project_id, user_id, member_type, granted_by, created_at)
+      VALUES ('p1', 'devuser', 'trusted_developer', 'admin', 1);
+    INSERT INTO nodes (id, hostname, os, capabilities, executors, slugs, slots, version, health, last_seen_at, created_at)
+      VALUES ('n1', 'n1', 'darwin', '[]', '["dsh"]', '["shop"]', 1, '1', '{}', unixepoch(), 1);
+  `);
+
+  const expires = Math.floor(Date.now() / 1000) + 3600;
+  const session = sql.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)');
+  for (const [token, userId] of [[ADMIN, 'admin'], [DEV_USER, 'devuser']]) {
+    session.run(await sha256(token), userId, expires, 1);
+  }
+
+  const pending: Promise<unknown>[] = [];
+  const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p); }, passThroughOnException() {} } as any;
+  const request = async (token: string, method: string, path: string, body?: unknown) => {
+    const res = await portal.request(
+      path,
+      {
+        method,
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      },
+      env,
+      ctx,
+    );
+    const settled = await Promise.allSettled(pending.splice(0));
+    for (const result of settled) if (result.status === 'rejected') throw result.reason;
+    return res;
+  };
+  const admin = (method: string, path: string, body?: unknown) => request(ADMIN, method, path, body);
+  const addTicket = (values: Record<string, unknown> = {}) => {
+    const row: Record<string, unknown> = {
+      user_id: 'client',
+      project_id: 'p1',
+      title: 'Do the work',
+      status: 'new',
+      kind: 'system',
+      source: 'dsh',
+      priority: 0,
+      requires: '[]',
+      attention: 'auto',
+      created_at: 1,
+      updated_at: 1,
+      ...values,
+    };
+    const columns = Object.keys(row);
+    const found = sql.prepare(
+      `INSERT INTO tickets (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')}) RETURNING id`,
+    ).get(...(Object.values(row) as never[])) as { id: number };
+    return found.id;
+  };
+  const ticket = (id: number) => sql.prepare('SELECT * FROM tickets WHERE id = ?').get(id) as any;
+  const run = (id: number) => sql.prepare('SELECT * FROM ticket_runs WHERE id = ?').get(id) as any;
+  const runCount = (ticketId: number) =>
+    Number((sql.prepare('SELECT count(*) AS n FROM ticket_runs WHERE ticket_id = ?').get(ticketId) as { n: number }).n);
+
+  return { sql, env, request, admin, addTicket, ticket, run, runCount, mail };
+}
+
+test('super-admin assigns and clears botId only for eligible system tickets', async () => {
+  const f = await fixture();
+  const id = f.addTicket();
+  let res = await f.admin('PATCH', `/admin/tickets/${id}`, { botId: 'dev' });
+  assert.equal(res.status, 200);
+  assert.equal(f.ticket(id).bot_id, 'dev');
+
+  const detail = (await (await f.admin('GET', `/admin/tickets/${id}`)).json()) as any;
+  assert.equal(detail.ticket.bot_id, 'dev');
+  assert.equal(detail.ticket.review_of, null);
+  assert.equal(detail.ticket.review_run_id, null);
+
+  res = await f.admin('PATCH', `/admin/tickets/${id}`, { botId: null });
+  assert.equal(res.status, 200);
+  assert.equal(f.ticket(id).bot_id, null);
+  res = await f.admin('PATCH', `/admin/tickets/${id}`, { botId: 'pm' });
+  assert.equal(res.status, 200, 'a two-letter bot id is valid');
+  assert.equal(f.ticket(id).bot_id, 'pm');
+  res = await f.admin('PATCH', `/admin/tickets/${id}`, { botId: 'Bad Bot!' });
+  assert.equal(res.status, 400);
+  assert.equal(f.ticket(id).bot_id, 'pm');
+
+  const approved = f.addTicket();
+  res = await f.admin('PATCH', `/admin/tickets/${approved}`, { status: 'approved', botId: 'dev' });
+  assert.equal(res.status, 200);
+  assert.equal(f.ticket(approved).status, 'approved');
+  assert.equal(f.ticket(approved).bot_id, 'dev');
+
+  const clientTicket = f.addTicket({ kind: 'client' });
+  res = await f.admin('PATCH', `/admin/tickets/${clientTicket}`, { botId: 'dev' });
+  assert.equal(res.status, 400);
+  assert.equal(f.ticket(clientTicket).bot_id, null);
+
+  const started = f.addTicket({ status: 'in_progress' });
+  res = await f.admin('PATCH', `/admin/tickets/${started}`, { botId: 'dev' });
+  assert.equal(res.status, 409);
+  assert.equal(f.ticket(started).bot_id, null);
+
+  const trustedTicket = f.addTicket();
+  assert.equal((await f.request(DEV_USER, 'GET', `/admin/tickets/${trustedTicket}`)).status, 200);
+  res = await f.request(DEV_USER, 'PATCH', `/admin/tickets/${trustedTicket}`, { botId: 'dev' });
+  assert.equal(res.status, 403);
+  assert.equal(f.ticket(trustedTicket).bot_id, null);
+});
+
+test('POST /admin/work accepts botId only from a super-admin', async () => {
+  const f = await fixture();
+  const body = { projectId: 'p1', title: 'Bot task', brief: 'Do bot work' };
+
+  let res = await f.request(DEV_USER, 'POST', '/admin/work', { ...body, botId: 'dev' });
+  assert.equal(res.status, 403);
+  assert.equal(Number((f.sql.prepare('SELECT count(*) AS n FROM tickets').get() as { n: number }).n), 0);
+
+  res = await f.request(DEV_USER, 'POST', '/admin/work', body);
+  assert.equal(res.status, 201, 'a trusted developer can still file work without a bot');
+
+  res = await f.admin('POST', '/admin/work', { ...body, title: 'Assigned bot task', botId: 'dev' });
+  assert.equal(res.status, 201);
+  const { id } = (await res.json()) as { id: number };
+  const row = f.ticket(id);
+  assert.equal(row.bot_id, 'dev');
+  assert.equal(row.kind, 'system');
+  assert.equal(row.status, 'approved');
+
+  res = await f.admin('POST', '/admin/work', { ...body, title: 'Bad bot', botId: 'not a bot id' });
+  assert.equal(res.status, 400);
+});
+
+test('simultaneous bot claims create one run; a bot ticket refuses ordinary and wrong-bot claims', async () => {
+  const f = await fixture();
+  const id = f.addTicket({ status: 'approved', bot_id: 'dev' });
+  const [a, b] = await Promise.all([
+    claimTicketById(f.env, id, { botId: 'dev', sessionId: 'session-a', executor: 'dev', model: 'deepseek' }),
+    claimTicketById(f.env, id, { botId: 'dev', sessionId: 'session-b', executor: 'dev', model: 'deepseek' }),
+  ]);
+  assert.equal(Number(a.ok) + Number(b.ok), 1, 'exactly one claim wins');
+  assert.equal(f.runCount(id), 1);
+  assert.equal(f.ticket(id).status, 'in_progress');
+  const winner = f.sql.prepare('SELECT id, session_id, lease_expires_at, started_at FROM ticket_runs WHERE ticket_id = ?').get(id) as any;
+  assert.ok(['session-a', 'session-b'].includes(winner.session_id));
+  assert.equal(winner.lease_expires_at - winner.started_at, 3600, 'a bot lease lasts one hour');
+
+  const ordinary = f.addTicket({ status: 'approved', bot_id: 'dev' });
+  assert.equal((await claimTicketById(f.env, ordinary, { executor: 'runner' })).ok, false);
+  assert.equal((await claimTicketById(f.env, ordinary, { botId: 'other', sessionId: 's', executor: 'other' })).ok, false);
+  const noSession = await claimTicketById(f.env, ordinary, { botId: 'dev', executor: 'dev' });
+  assert.equal(noSession.ok, false);
+  assert.equal(noSession.ok ? '' : noSession.error, 'session_required');
+  assert.equal(f.ticket(ordinary).status, 'approved');
+  assert.equal(f.runCount(ordinary), 0);
+
+  const httpTicket = f.addTicket({ status: 'approved', bot_id: 'dev' });
+  const res = await f.admin('POST', `/admin/tickets/${httpTicket}/claim`, {
+    botId: 'dev',
+    sessionId: 'session-http',
+    executor: 'dev',
+    model: 'deepseek',
+  });
+  assert.equal(res.status, 200);
+  const claimed = (await res.json()) as any;
+  assert.equal(claimed.leaseSeconds, 3600);
+  assert.equal(claimed.ticket.bot_id, 'dev');
+  assert.equal(f.run(claimed.runId).session_id, 'session-http');
+
+  const human = f.addTicket({ status: 'approved' });
+  const usual = await claimTicketById(f.env, human, { executor: 'runner' });
+  assert.equal(usual.ok, true);
+  assert.equal(usual.ok ? usual.claimed.leaseSeconds : 0, 4 * 3600);
+  assert.equal(f.run(usual.ok ? usual.claimed.runId : 0).session_id, null);
+});
+
+test('fleet claims and queueView exclude bot tickets', async () => {
+  const f = await fixture();
+  const bot = f.addTicket({ status: 'approved', bot_id: 'dev' });
+  assert.deepEqual(await queueView(f.env), []);
+  const node = await claimForNode(f.env, 'n1');
+  assert.equal(node.claim, null);
+  assert.equal(f.ticket(bot).status, 'approved');
+  assert.equal(f.runCount(bot), 0);
+
+  const ordinary = f.addTicket({ status: 'approved' });
+  const got = await claimForNode(f.env, 'n1');
+  assert.equal(got.claim?.ticket.id, ordinary);
+});
+
+test('a bot run-result requires the claimed runId and sessionId and never falls back to the newest run', async () => {
+  const f = await fixture();
+  const id = f.addTicket({ status: 'approved', bot_id: 'dev' });
+  const claimedRes = await f.admin('POST', `/admin/tickets/${id}/claim`, {
+    botId: 'dev',
+    sessionId: 'session-good',
+    executor: 'dev',
+    model: 'deepseek',
+  });
+  assert.equal(claimedRes.status, 200);
+  const { runId } = (await claimedRes.json()) as { runId: number };
+  const report = { ok: true, summary: 'Finished the change', costUsd: 0.01, executor: 'dev', model: 'deepseek' };
+  const result = (body: unknown) => f.admin('POST', `/admin/tickets/${id}/run-result`, body);
+
+  assert.equal((await result({ ...report, sessionId: 'session-good' })).status, 400, 'runId is required');
+  assert.equal((await result({ ...report, runId, sessionId: 'wrong' })).status, 409, 'wrong session is refused');
+  assert.equal((await result({ ...report, runId: runId + 999, sessionId: 'session-good' })).status, 409, 'wrong run is refused');
+  assert.equal(f.ticket(id).status, 'in_progress');
+  assert.equal(f.run(runId).status, 'running');
+  assert.equal((f.sql.prepare('SELECT count(*) AS n FROM tickets WHERE review_of = ?').get(id) as { n: number }).n, 0);
+});
+
+test('a successful bot run hands off one Review ticket, returns review fields, and emits no finish alert or email', async () => {
+  const f = await fixture();
+  const id = f.addTicket({ status: 'approved', bot_id: 'dev' });
+  const claimedRes = await f.admin('POST', `/admin/tickets/${id}/claim`, {
+    botId: 'dev',
+    sessionId: 'session-review',
+    executor: 'dev',
+    model: 'deepseek',
+  });
+  const { runId } = (await claimedRes.json()) as { runId: number };
+  const res = await f.admin('POST', `/admin/tickets/${id}/run-result`, {
+    runId,
+    sessionId: 'session-review',
+    ok: true,
+    summary: 'Finished the change',
+    costUsd: 0.01,
+    executor: 'dev',
+    model: 'deepseek',
+  });
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as any;
+  assert.equal(typeof body.reviewTicketId, 'number');
+  assert.equal(f.ticket(id).status, 'review');
+  assert.equal(f.run(runId).status, 'ok');
+
+  const review = f.ticket(body.reviewTicketId);
+  assert.equal(review.bot_id, 'review');
+  assert.equal(review.review_of, id);
+  assert.equal(review.review_run_id, runId);
+  assert.equal(review.status, 'approved');
+  assert.match(review.title, /^Review: /);
+
+  const detail = (await (await f.admin('GET', `/admin/tickets/${review.id}`)).json()) as any;
+  assert.equal(detail.ticket.bot_id, 'review');
+  assert.equal(detail.ticket.review_of, id);
+  assert.equal(detail.ticket.review_run_id, runId);
+
+  const again = await createReviewHandoff(f.env, id, runId);
+  assert.equal(again.ok, false);
+  assert.equal(again.ok ? '' : again.error, 'review_exists');
+  assert.equal((f.sql.prepare('SELECT count(*) AS n FROM tickets WHERE review_of = ?').get(id) as { n: number }).n, 1);
+  assert.throws(
+    () => f.sql.prepare(
+      `INSERT INTO tickets (user_id, project_id, title, status, kind, created_at, updated_at, review_of, review_run_id)
+       VALUES ('client', 'p1', 'Duplicate review', 'approved', 'system', 1, 1, ?, ?)`,
+    ).run(id, runId),
+    /UNIQUE constraint failed/,
+  );
+  assert.equal(f.mail.length, 0, 'bot completion sends no finish email');
+  assert.equal(
+    (f.sql.prepare('SELECT count(*) AS n FROM agent_events WHERE ticket_id = ?').get(id) as { n: number }).n,
+    0,
+    'bot completion does not wake the attention queue',
+  );
+
+  const afterClose = await f.admin('POST', `/admin/tickets/${id}/run-result`, {
+    runId,
+    sessionId: 'session-review',
+    ok: true,
+    summary: 'Again',
+  });
+  assert.equal(afterClose.status, 409);
+});
+
+test('renewal extends the owning session lease; expiry makes the next renewal stop', async () => {
+  const f = await fixture();
+  const id = f.addTicket({ status: 'approved', bot_id: 'dev' });
+  const claimed = await claimTicketById(f.env, id, {
+    botId: 'dev',
+    sessionId: 'session-renew',
+    executor: 'dev',
+    model: 'deepseek',
+  });
+  assert.equal(claimed.ok, true);
+  const runId = claimed.ok ? claimed.claimed.runId : 0;
+  assert.equal(f.run(runId).lease_expires_at - f.run(runId).started_at, 3600);
+
+  assert.equal((await f.request(DEV_USER, 'POST', `/admin/runs/${runId}/renew`, { sessionId: 'session-renew' })).status, 403);
+  let res = await f.admin('POST', `/admin/runs/${runId}/renew`, { sessionId: 'wrong' });
+  assert.equal(res.status, 403);
+  assert.equal(f.run(runId).lease_expires_at, f.run(runId).started_at + 3600);
+
+  f.sql.prepare('UPDATE ticket_runs SET lease_expires_at = 1 WHERE id = ?').run(runId);
+  const before = Math.floor(Date.now() / 1000);
+  res = await f.admin('POST', `/admin/runs/${runId}/renew`, { sessionId: 'session-renew' });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true, stop: false });
+  const extended = f.run(runId).lease_expires_at as number;
+  assert.ok(extended >= before + 3600 && extended <= Math.floor(Date.now() / 1000) + 3600 + 2);
+
+  f.sql.prepare('UPDATE ticket_runs SET lease_expires_at = 1 WHERE id = ?').run(runId);
+  assert.equal(await reapExpired(f.env), 1);
+  assert.equal(f.run(runId).status, 'failed');
+  assert.equal(f.ticket(id).status, 'approved');
+  res = await f.admin('POST', `/admin/runs/${runId}/renew`, { sessionId: 'session-renew' });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true, stop: true });
+});
+
+test('renew stop is set for a cancelled or superseded attempt', async () => {
+  const f = await fixture();
+  const firstTicket = f.addTicket({ status: 'approved', bot_id: 'dev' });
+  const first = await claimTicketById(f.env, firstTicket, { botId: 'dev', sessionId: 'session-cancel', executor: 'dev' });
+  assert.ok(first.ok);
+  const firstRun = first.ok ? first.claimed.runId : 0;
+  assert.equal((await f.admin('POST', `/admin/runs/${firstRun}/cancel`, {})).status, 200);
+  let res = await f.admin('POST', `/admin/runs/${firstRun}/renew`, { sessionId: 'session-cancel' });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true, stop: true });
+
+  const secondTicket = f.addTicket({ status: 'approved', bot_id: 'dev' });
+  const second = await claimTicketById(f.env, secondTicket, { botId: 'dev', sessionId: 'session-old', executor: 'dev' });
+  assert.ok(second.ok);
+  const oldRun = second.ok ? second.claimed.runId : 0;
+  f.sql.prepare(
+    `INSERT INTO ticket_runs (ticket_id, executor, status, started_at, lease_expires_at, attempt) VALUES (?, 'dev', 'running', 9999999999, 9999999999, 2)`,
+  ).run(secondTicket);
+  res = await f.admin('POST', `/admin/runs/${oldRun}/renew`, { sessionId: 'session-old' });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true, stop: true });
+});
+
+test('a stalled bot ticket makes no queue entry and no stall alert', async () => {
+  const f = await fixture();
+  f.addTicket({ status: 'approved', bot_id: 'dev', requires: '["no-node-has-this"]', updated_at: 1 });
+  assert.deepEqual(await queueView(f.env), []);
+  assert.deepEqual(await takeNewStalls(f.env), []);
+  assert.equal(
+    (f.sql.prepare("SELECT count(*) AS n FROM agent_events WHERE kind = 'request.stalled'").get() as { n: number }).n,
+    0,
+  );
+});

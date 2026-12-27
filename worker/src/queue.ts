@@ -794,7 +794,7 @@ export async function claimForNode(
   const { results: candidates } = await env.DB.prepare(
     `SELECT t.id, t.project_id, p.monthly_budget_cents
        FROM tickets t JOIN projects p ON p.id = t.project_id
-      WHERE t.status = 'approved'
+      WHERE t.status = 'approved' AND t.bot_id IS NULL
         AND t.proposed = 0
         ${kindClause}
         AND p.slug IN (SELECT value FROM json_each(?))
@@ -870,7 +870,7 @@ export async function claimForNode(
     `UPDATE tickets SET status = 'in_progress', updated_at = ?, stalled_alerted_at = NULL
       WHERE status = 'approved' AND id = (
         SELECT t.id FROM tickets t JOIN projects p ON p.id = t.project_id
-         WHERE t.status = 'approved'
+         WHERE t.status = 'approved' AND t.bot_id IS NULL
            AND t.proposed = 0
            ${kindClause}
            AND p.slug IN (SELECT value FROM json_each(?))
@@ -903,7 +903,7 @@ export async function claimForNode(
       ? Boolean(
           await env.DB.prepare(
             `SELECT 1 FROM tickets t JOIN projects p ON p.id = t.project_id
-              WHERE t.status = 'approved' AND t.proposed = 0
+              WHERE t.status = 'approved' AND t.proposed = 0 AND t.bot_id IS NULL
                 AND p.slug IN (SELECT value FROM json_each(?))
                 AND p.id NOT IN (SELECT value FROM json_each(?))
               LIMIT 1`,
@@ -1122,7 +1122,7 @@ export async function queueView(env: Env) {
       `SELECT t.id, t.title, t.kind, t.source, t.priority, t.requires, t.executor, t.updated_at, t.project_id, p.solutions, p.monthly_budget_cents, p.slug, p.repo, p.repo_error, p.github_installation_id, u.email AS client_email,
               t.budget_cents, t.human_seconds, t.ai_micro_usd, t.first_preview
          FROM tickets t LEFT JOIN projects p ON p.id = t.project_id JOIN users u ON u.id = t.user_id
-        WHERE t.status = 'approved' ORDER BY t.priority DESC, t.updated_at`,
+        WHERE t.status = 'approved' AND t.bot_id IS NULL ORDER BY t.priority DESC, t.updated_at`,
     ).all<QueueTicket>(),
   ]);
 

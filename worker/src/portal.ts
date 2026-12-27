@@ -54,7 +54,7 @@ import {
   type OnboardingViewer,
 } from './onboarding.ts';
 import { ATTENTION_KEYS, billOf, DEFAULT_ATTENTION, money, priceLine, priceOf } from '../../src/lib/pricing.js';
-import { claimTicketById, finishRun, LATEST_RUN_STATUS_SQL, normalizeReport, sessionKey, sharedLine, ticketRuns } from './runs.ts';
+import { claimTicketById, cleanBotId, cleanSessionId, finishRun, LATEST_RUN_STATUS_SQL, normalizeReport, renewRunBySession, sessionKey, sharedLine, ticketRuns } from './runs.ts';
 import { finishContentCycle } from './content.ts';
 import { finishGuideCycle, finishSeoCycle } from './seo.ts';
 import { bridgeMessage, bridgeTitle, forAli, forClientMail, threadFor, translateText, type Bridged } from './translate.ts';
@@ -609,7 +609,9 @@ export async function notifyRunFinished(
   const review = await reviewRun(env, { ticketId: id, runId: done.runId, report }).catch(() => null);
   // A finished run spent money: when its project caps the month's AI spend,
   // crossing a threshold (50/80/100%) mails Ali once per threshold.
-  const ticketProject = await env.DB.prepare('SELECT project_id FROM tickets WHERE id = ?').bind(id).first<{ project_id: string | null }>();
+  const ticketProject = await env.DB.prepare('SELECT project_id, bot_id FROM tickets WHERE id = ?')
+    .bind(id)
+    .first<{ project_id: string | null; bot_id: string | null }>();
   if (ticketProject?.project_id) {
     const alert = await checkMonthlyBudgetAlert(env, ticketProject.project_id).catch(() => null);
     if (alert) {
@@ -619,7 +621,7 @@ export async function notifyRunFinished(
       });
     }
   }
-  if (!(await getSettings(env)).notifyRunFinished) return;
+  if (ticketProject?.bot_id || !(await getSettings(env)).notifyRunFinished) return;
   const proof = await runProof(env, id, done.runId);
   const reviewText = review
     ? `${reviewLine(review)}${review.points.length ? `\n${review.points.map((p) => `- ${p}`).join('\n')}` : ''}\n\n`
@@ -1051,7 +1053,7 @@ const TICKET_COLUMNS = `t.id, t.title, t.status, t.created_at, t.updated_at, t.c
   t.attention, t.human_seconds, t.ai_micro_usd, t.budget_cents, t.price_cents,
   t.kind, t.source, t.priority, t.requires, t.executor, t.worked_by, t.title_en,
   t.first_preview, t.first_preview_done_at, t.assistant_app, t.work_packet,
-  t.proposed, t.proposal_source, t.reporter_name,
+  t.proposed, t.proposal_source, t.reporter_name, t.bot_id, t.review_of, t.review_run_id,
   ${LATEST_RUN_STATUS_SQL}`;
 
 /**
@@ -4362,7 +4364,20 @@ portal.patch('/admin/tickets/:id', async (c) => {
     budgetCents?: unknown;
     workPacket?: unknown;
     proposed?: unknown;
+    botId?: unknown;
   }>(c);
+
+  let assignedBotId: string | null | undefined;
+  if (body?.botId !== undefined) {
+    if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
+    if (body.botId === null) assignedBotId = null;
+    else {
+      assignedBotId = cleanBotId(body.botId);
+      if (!assignedBotId) return reply(c, { error: 'bad_bot_id' }, 400);
+    }
+    if (ticket.kind !== 'system') return reply(c, { error: 'bot_requires_system' }, 400);
+    if (ticket.status !== 'new' && ticket.status !== 'approved') return reply(c, { error: 'bot_locked' }, 409);
+  }
 
   const budget = cleanBudget(body?.budgetCents);
   if (budget === false) return reply(c, { error: 'bad_budget' }, 400);
@@ -4475,6 +4490,14 @@ portal.patch('/admin/tickets/:id', async (c) => {
       protectedAreas: parseProtectedAreas(projectAreas?.protected_areas ?? null),
     });
     statements.push(env.DB.prepare('UPDATE tickets SET work_packet = ? WHERE id = ?').bind(JSON.stringify(packet), ticket.id));
+  }
+  if (assignedBotId !== undefined) {
+    const assigned = await env.DB.prepare(
+      `UPDATE tickets SET bot_id = ?, updated_at = ? WHERE id = ? AND kind = 'system' AND status IN ('new', 'approved') RETURNING id`,
+    )
+      .bind(assignedBotId, t, ticket.id)
+      .first<{ id: number }>();
+    if (!assigned) return reply(c, { error: 'bot_locked' }, 409);
   }
   const statusChanged = status && status !== ticket.status;
   // Done freezes the bill at what the meter reads now; reopening unfreezes it.
@@ -4678,12 +4701,20 @@ portal.post('/admin/tickets/:id/answered', async (c) => {
 portal.post('/admin/tickets/:id/claim', async (c) => {
   const id = Number(c.req.param('id'));
   if (!Number.isInteger(id) || id <= 0) return reply(c, { error: 'not_found' }, 404);
-  const body = await readJson<{ executor?: unknown; model?: unknown }>(c);
+  const body = await readJson<{ executor?: unknown; model?: unknown; botId?: unknown; sessionId?: unknown }>(c);
 
-  const result = await claimTicketById(c.env, id, { executor: body?.executor, model: body?.model });
+  const result = await claimTicketById(c.env, id, {
+    executor: body?.executor,
+    model: body?.model,
+    botId: body?.botId,
+    sessionId: body?.sessionId,
+  });
   if (!result.ok) {
     // `not_claimable` means somebody else has it, or it was never approved.
-    return reply(c, { error: result.error }, result.error === 'not_found' ? 404 : 409);
+    const status = result.error === 'not_found'
+      ? 404
+      : ['bad_bot_id', 'bad_session_id', 'session_required'].includes(result.error) ? 400 : 409;
+    return reply(c, { error: result.error }, status);
   }
   return reply(c, {
     ticket: result.claimed.ticket,
@@ -4691,20 +4722,35 @@ portal.post('/admin/tickets/:id/claim', async (c) => {
     runId: result.claimed.runId,
     executor: result.claimed.executor,
     model: result.claimed.model,
+    leaseSeconds: result.claimed.leaseSeconds,
   });
 });
 
 portal.post('/admin/tickets/:id/run-result', async (c) => {
   const id = Number(c.req.param('id'));
   if (!Number.isInteger(id) || id <= 0) return reply(c, { error: 'not_found' }, 404);
+  const ticketRow = await c.env.DB.prepare('SELECT bot_id FROM tickets WHERE id = ?')
+    .bind(id)
+    .first<{ bot_id: string | null }>();
+  if (!ticketRow) return reply(c, { error: 'not_found' }, 404);
 
   const body = await readJson<Record<string, unknown>>(c);
   const report = normalizeReport(body, 'dsh');
   // Only a node uploads session logs (PUT /node/runs/:id/session); the session
   // id and folder are kept, a claim of a stored log is not.
   report.sessionLog = false;
-  const done = await finishRun(c.env, id, report);
-  if (!done.ok) return reply(c, { error: done.error }, done.error === 'not_found' ? 404 : 409);
+  let owner: { runId: number; sessionId: string } | undefined;
+  if (ticketRow.bot_id) {
+    const runId = Number(body?.runId);
+    const sessionId = cleanSessionId(body?.sessionId);
+    if (!Number.isInteger(runId) || runId <= 0 || !sessionId) return reply(c, { error: 'run_owner_required' }, 400);
+    owner = { runId, sessionId };
+  }
+  const done = await finishRun(c.env, id, report, owner);
+  if (!done.ok) {
+    const status = done.error === 'not_found' ? 404 : ['run_owner_required', 'session_mismatch'].includes(done.error) ? 400 : 409;
+    return reply(c, { error: done.error }, status);
+  }
 
   // A content cycle reads its outbox from the summary; nothing about it may
   // fail the report of a run that already closed.
@@ -4716,7 +4762,7 @@ portal.post('/admin/tickets/:id/run-result', async (c) => {
 
   if (!done.late) c.executionCtx.waitUntil(completeFirstPreview(c.env, id));
   c.executionCtx.waitUntil(notifyRunFinished(c.env, id, report, done));
-  return reply(c, { ok: true, costMicroUsd: done.costMicroUsd, review: 'pending' });
+  return reply(c, { ok: true, costMicroUsd: done.costMicroUsd, review: 'pending', reviewTicketId: done.reviewTicketId });
 });
 
 /** The fleet: what is running now, and what ran recently. */
@@ -4791,6 +4837,22 @@ portal.post('/admin/runs/:id/cancel', async (c) => {
     .first<{ ticket_id: number }>();
   if (!row) return reply(c, { error: 'not_running' }, 409);
   return reply(c, { ok: true, ticketId: row.ticket_id });
+});
+
+/*
+ * Extend the lease of a run a bot session owns. The session must still own the
+ * current running attempt; `stop` tells its Host to end that session.
+ */
+portal.post('/admin/runs/:id/renew', async (c) => {
+  if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
+  const id = Number(c.req.param('id'));
+  if (!Number.isInteger(id) || id <= 0) return reply(c, { error: 'not_found' }, 404);
+  const body = await readJson<{ sessionId?: unknown }>(c);
+  const sessionId = cleanSessionId(body?.sessionId);
+  if (!sessionId) return reply(c, { error: 'bad_session_id' }, 400);
+  const result = await renewRunBySession(c.env, id, sessionId);
+  if (!result.ok) return reply(c, { error: result.error }, result.error === 'not_found' ? 404 : 403);
+  return reply(c, { ok: true, stop: result.stop });
 });
 
 /* —— the work queue: nodes, what is waiting, and why —— */
@@ -4999,7 +5061,16 @@ portal.post('/admin/work', async (c) => {
     executor?: unknown;
     approve?: unknown;
     source?: unknown;
+    botId?: unknown;
   }>(c);
+  let botId: string | null = null;
+  if (body?.botId !== undefined) {
+    if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
+    if (body.botId !== null) {
+      botId = cleanBotId(body.botId);
+      if (!botId) return reply(c, { error: 'bad_bot_id' }, 400);
+    }
+  }
   const title = cleanText(body?.title, MAX_TITLE_CHARS);
   const brief = cleanText(body?.brief, MAX_BODY_CHARS);
   if (!title || !brief) return reply(c, { error: 'bad_message' }, 400);
@@ -5019,8 +5090,8 @@ portal.post('/admin/work', async (c) => {
   const source = body?.source === 'schedule' ? 'schedule' : 'dsh';
   const t = now();
   const row = await env.DB.prepare(
-    `INSERT INTO tickets (user_id, project_id, title, status, kind, source, priority, requires, executor, attention, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'system', ?, ?, ?, ?, 'auto', ?, ?) RETURNING id`,
+    `INSERT INTO tickets (user_id, project_id, title, status, kind, source, priority, requires, executor, attention, bot_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'system', ?, ?, ?, ?, 'auto', ?, ?, ?) RETURNING id`,
   )
     .bind(
       c.get('user').id,
@@ -5031,6 +5102,7 @@ portal.post('/admin/work', async (c) => {
       routing.priority ?? (await getSettings(env)).defaultPriority,
       JSON.stringify(routing.requires ?? requiresFor(parseSolutions(project.solutions))),
       routing.executor ?? null,
+      botId,
       t,
       t,
     )
