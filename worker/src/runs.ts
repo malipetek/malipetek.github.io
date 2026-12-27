@@ -405,39 +405,6 @@ function reviewHandoffStatement(env: Env, ticketId: number, botId: string, runId
 }
 
 /**
- * Hand a genuinely new, successful bot run to Review as its own approved
- * ticket. The unique (review_of, review_run_id) index refuses a second
- * handoff for the same source ticket and run.
- */
-export async function createReviewHandoff(
-  env: Env,
-  ticketId: number,
-  runId: number,
-): Promise<{ ok: true; id: number } | { ok: false; error: string }> {
-  const source = await env.DB.prepare(
-    `SELECT id, title, title_en, bot_id FROM tickets WHERE id = ?`,
-  )
-    .bind(ticketId)
-    .first<{ id: number; title: string; title_en: string | null; bot_id: string | null }>();
-  if (!source) return { ok: false, error: 'not_found' };
-  if (!source.bot_id) return { ok: false, error: 'not_bot_work' };
-  if (source.bot_id === 'review') return { ok: false, error: 'already_review' };
-
-  const t = now();
-  try {
-    const row = await reviewHandoffStatement(env, ticketId, source.bot_id, runId, reviewTitle(source.title, source.title_en), t)
-      .first<{ id: number }>();
-    if (!row) return { ok: false, error: 'review_exists' };
-    return { ok: true, id: row.id };
-  } catch (error) {
-    if (String((error as { message?: unknown })?.message ?? error).includes('UNIQUE constraint failed')) {
-      return { ok: false, error: 'review_exists' };
-    }
-    throw error;
-  }
-}
-
-/**
  * Close the run that owns a ticket and move the ticket to review.
  *
  * A ticket Ali already moved on wins over a late report: the run is closed and

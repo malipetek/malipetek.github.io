@@ -3589,7 +3589,9 @@ portal.post('/portal/tickets/:id/messages', async (c) => {
   const t = now();
   const stored = await postMessage(env, ticket.id, 'client', msg.text, false, files.uploads, t);
   await env.DB.prepare(WAITING_SQL).bind(t, t, ticket.id).run();
-  await enqueueAgentEventSafely(env, {
+  // A reply on a bot-owned ticket is still recorded and relayed, but it does
+  // not wake the attention lane: bots own that work end to end.
+  if (!ticket.bot_id) await enqueueAgentEventSafely(env, {
     key: `ticket:${ticket.id}:client_reply:${stored.messageId ?? t}`,
     kind: 'request.client_reply',
     ticketId: ticket.id,
@@ -4553,8 +4555,13 @@ portal.patch('/admin/tickets/:id', async (c) => {
   if (statements.length) await env.DB.batch(statements);
 
   // Bot tickets are worked by bots, not the attention lane: their finish,
-  // approval and retry stay quiet like a bot run's finish event.
-  if (transitioned && status === 'approved' && !ticket.bot_id) {
+  // approval and retry stay quiet like a bot run's finish event. The same
+  // PATCH can assign or clear botId, so the gate reads the post-write value,
+  // not the stale row.
+  const effectiveBotId = assignedBotId !== undefined
+    ? assignedBotId
+    : typeof ticket.bot_id === 'string' && ticket.bot_id ? ticket.bot_id : null;
+  if (transitioned && status === 'approved' && !effectiveBotId) {
     await enqueueAgentEventSafely(env, {
       key: `ticket:${ticket.id}:approved:${t}`,
       kind: 'request.approved',

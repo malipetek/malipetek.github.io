@@ -1563,7 +1563,7 @@ async function projectCounts(env: Env, projectId: string, ownerId: string | null
        SUM(CASE WHEN t.status = 'review' THEN 1 ELSE 0 END) AS awaiting_review,
        SUM(CASE WHEN t.status = 'done' THEN 1 ELSE 0 END) AS done,
        SUM(CASE WHEN t.status = 'done' AND t.published_at IS NULL THEN 1 ELSE 0 END) AS unpublished_done
-     FROM tickets t WHERE t.project_id = ?`,
+     FROM tickets t WHERE t.project_id = ? AND t.review_of IS NULL`,
   )
     .bind(projectId)
     .first<Record<string, number | null>>();
