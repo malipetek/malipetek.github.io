@@ -24,6 +24,7 @@ import { cleanSlug } from "../../shared/slugs.ts";
 import { mutationError, isSameOriginWebSocket, readJsonBody } from "./csrf";
 import { LIMITS, LIMIT_MESSAGES, TURN_BUCKETS, dailyTurnsLimit, demoDisabled, ipDigest } from "./limits";
 import { gatewayForManifest } from "./gateway";
+import { CSP } from "./csp";
 
 export { BotAgent, BotDirectory };
 
@@ -36,21 +37,6 @@ interface BotRef {
   slug: string;
   channel: Channel;
 }
-
-const CSP = [
-  "default-src 'self'",
-  // Cloudflare's zone-level Web Analytics beacon is auto-injected on this zone.
-  "script-src 'self' https://static.cloudflareinsights.com",
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data:",
-  "font-src 'self'",
-  "connect-src 'self' https://cloudflareinsights.com",
-  "manifest-src 'self'",
-  "worker-src 'self'",
-  "frame-ancestors 'none'",
-  "base-uri 'self'",
-  "form-action 'self'",
-].join("; ");
 
 function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
