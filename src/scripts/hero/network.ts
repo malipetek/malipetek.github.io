@@ -30,7 +30,7 @@
 import { PAPERS, drawPaper, type PaperPal } from './paper';
 
 const TAU = Math.PI * 2;
-const JOIN_T = 3;
+const JOIN_T = 4.5;
 const RING_INNER = 5;
 const RING_OUTER = 20.2;
 /** Saturn's ringlets: each is a thin concentric track of dots —
@@ -62,6 +62,19 @@ const RING_SHARE = RINGLETS.reduce((a, g) => a + g.share, 0);
 function pickRinglet(rnd: () => number): Ringlet {
   let pick = rnd() * RING_SHARE;
   for (let i = 0; i < RINGLETS.length; i++) {
+    const g = RINGLETS[i];
+    if (pick < g.share || i === RINGLETS.length - 1) return g;
+    pick -= g.share;
+  }
+  return RINGLETS[RINGLETS.length - 1];
+}
+/** only the far outer ringlets (A and F) — where the released figure must go */
+const OUTER_FROM = RINGLETS.findIndex((g) => g.r >= 13);
+function pickOuterRinglet(rnd: () => number): Ringlet {
+  let sum = 0;
+  for (let i = OUTER_FROM; i < RINGLETS.length; i++) sum += RINGLETS[i].share;
+  let pick = rnd() * sum;
+  for (let i = OUTER_FROM; i < RINGLETS.length; i++) {
     const g = RINGLETS[i];
     if (pick < g.share || i === RINGLETS.length - 1) return g;
     pick -= g.share;
@@ -1015,8 +1028,8 @@ export class HeroNetwork {
       const r0 = Math.hypot(px, py) || 0.001;
       const th0 = Math.atan2(py, px);
 
-      // the ringlet dot it drifts to
-      const g = pickRinglet(Math.random);
+      // the outer-ring dot it travels all the way out to
+      const g = pickOuterRinglet(Math.random);
       const rd = g.r + (Math.random() - 0.5) * 2 * g.w;
       const rn = clamp((rd - RING_INNER) / (RING_OUTER - RING_INNER), 0, 1);
       const w = 0.3 + 0.55 * (1 - rn) + (Math.random() - 0.5) * 0.008;
