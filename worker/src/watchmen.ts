@@ -531,40 +531,42 @@ export async function buildWeeklyDigest(env: Env, projectId: string, nowSec: num
   const fromUnix = nowSec - 7 * 86400;
   const weekKey = isoWeekKey(nowSec);
 
+  // Review handoffs are internal work: the digest a project owner reads never
+  // counts them, shipped titles, spend or time included.
   const [shipped, reporters, watchmanProposed, openProposed, ai, human] = await Promise.all([
     env.DB.prepare(
-      `SELECT title FROM tickets WHERE project_id = ? AND status = 'done' AND updated_at >= ? ORDER BY updated_at DESC`,
+      `SELECT title FROM tickets WHERE project_id = ? AND status = 'done' AND updated_at >= ? AND review_of IS NULL ORDER BY updated_at DESC`,
     )
       .bind(projectId, fromUnix)
       .all<{ title: string }>(),
     env.DB.prepare(
       `SELECT COUNT(DISTINCT reporter_name) AS n FROM tickets
-        WHERE project_id = ? AND reporter_name IS NOT NULL AND updated_at >= ?`,
+        WHERE project_id = ? AND reporter_name IS NOT NULL AND updated_at >= ? AND review_of IS NULL`,
     )
       .bind(projectId, fromUnix)
       .first<{ n: number }>(),
     env.DB.prepare(
       `SELECT COUNT(*) AS n FROM tickets
-        WHERE project_id = ? AND proposal_source = 'watchman' AND created_at >= ?`,
+        WHERE project_id = ? AND proposal_source = 'watchman' AND created_at >= ? AND review_of IS NULL`,
     )
       .bind(projectId, fromUnix)
       .first<{ n: number }>(),
     env.DB.prepare(
       `SELECT COUNT(*) AS n FROM tickets
-        WHERE project_id = ? AND proposed = 1 AND status NOT IN ('done', 'declined')`,
+        WHERE project_id = ? AND proposed = 1 AND status NOT IN ('done', 'declined') AND review_of IS NULL`,
     )
       .bind(projectId)
       .first<{ n: number }>(),
     env.DB.prepare(
       `SELECT COALESCE(SUM(r.cost_micro_usd), 0) AS micro
          FROM ticket_runs r JOIN tickets t ON t.id = r.ticket_id
-        WHERE t.project_id = ? AND r.started_at >= ?`,
+        WHERE t.project_id = ? AND r.started_at >= ? AND t.review_of IS NULL`,
     )
       .bind(projectId, fromUnix)
       .first<{ micro: number }>(),
     env.DB.prepare(
       `SELECT human_seconds FROM tickets
-        WHERE project_id = ? AND first_preview = 0 AND updated_at >= ?`,
+        WHERE project_id = ? AND first_preview = 0 AND updated_at >= ? AND review_of IS NULL`,
     )
       .bind(projectId, fromUnix)
       .all<{ human_seconds: number }>(),

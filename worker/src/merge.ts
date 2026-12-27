@@ -33,6 +33,7 @@ interface TicketRow {
   status: string;
   project_id: string | null;
   merged_into: number | null;
+  bot_id: string | null;
 }
 
 const OPEN = new Set(['new', 'approved', 'review']);
@@ -62,7 +63,7 @@ async function copyFiles(env: Env, fromTicket: number, messageId: number): Promi
 }
 
 export async function mergeTickets(env: Env, targetId: number, sourceIds: number[], opts: { run?: boolean } = {}): Promise<MergeResult> {
-  const select = 'SELECT id, title, title_en, status, project_id, merged_into FROM tickets WHERE id = ?';
+  const select = 'SELECT id, title, title_en, status, project_id, merged_into, bot_id FROM tickets WHERE id = ?';
   const target = await env.DB.prepare(select).bind(targetId).first<TicketRow>();
   if (!target) return { ok: false, error: 'not_found' };
   if (target.merged_into) return { ok: false, error: 'target_merged' };
@@ -115,8 +116,9 @@ export async function mergeTickets(env: Env, targetId: number, sourceIds: number
       env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, 'system', 'Status changed to “Approved”.', 0, ?)`)
         .bind(targetId, t),
     ]);
-    // The merge approved the target: paid work starts, so say so.
-    await enqueueAgentEventSafely(env, {
+    // The merge approved the target: paid work starts, so say so — unless a
+    // bot owns it, whose work never reaches the attention lane.
+    if (!target.bot_id) await enqueueAgentEventSafely(env, {
       // A merged target leaves `approved` only by moving on, and coming back
       // requires another merge; the key names the merge round so a replayed
       // request cannot double-emit while a later merge still reports itself.

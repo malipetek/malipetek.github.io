@@ -1220,6 +1220,25 @@ test('a foreign origin is refused before any row is read', async () => {
   assert.equal(allowed.headers.get('access-control-allow-origin'), 'https://ptechsolutions.net');
 });
 
+test('/app/projects/:id counts never include review handoffs', async () => {
+  const { sql, env } = fixture();
+  const auth = await bearerFor(sql, OWNER);
+  const before = await get(env, `/app/projects/${PROJECT}`, auth);
+  assert.equal(before.status, 200);
+  const baseline = before.body.project.counts;
+
+  // Internal review work on the same project, in countable statuses.
+  sql.exec(`
+    INSERT INTO tickets (user_id, project_id, title, status, kind, created_at, updated_at, review_of, review_run_id, bot_id) VALUES
+      ('${ADMIN}', '${PROJECT}', 'Review: shipped work', 'done', 'system', 3000, 3000, 1, 1, 'review'),
+      ('${ADMIN}', '${PROJECT}', 'Review: queued work', 'approved', 'system', 3001, 3001, 2, 1, 'review');
+  `);
+
+  const after = await get(env, `/app/projects/${PROJECT}`, auth);
+  assert.equal(after.status, 200);
+  assert.deepEqual(after.body.project.counts, baseline, 'review_of rows stay out of every project count');
+});
+
 /* ——————————————————————— sanity ——————————————————————— */
 
 test('the sub-app exports exactly the documented routes', () => {

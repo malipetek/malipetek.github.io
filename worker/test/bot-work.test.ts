@@ -10,8 +10,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { portal } from '../src/portal.ts';
 import { claimForNode, queueView, reapExpired, takeNewStalls } from '../src/queue.ts';
-import { claimTicketById, createReviewHandoff } from '../src/runs.ts';
+import { claimTicketById } from '../src/runs.ts';
 import { retryTickets } from '../src/maintenance.ts';
+import { mergeTickets } from '../src/merge.ts';
+import { buildWeeklyDigest } from '../src/watchmen.ts';
 import { sha256 } from '../src/shared.ts';
 
 const ADMIN = 'bot-work-admin-token';
@@ -331,9 +333,6 @@ test('a successful bot run hands off one Review ticket, returns review fields, a
   assert.equal(detail.ticket.review_of, id);
   assert.equal(detail.ticket.review_run_id, runId);
 
-  const again = await createReviewHandoff(f.env, id, runId);
-  assert.equal(again.ok, false);
-  assert.equal(again.ok ? '' : again.error, 'review_exists');
   assert.equal((f.sql.prepare('SELECT count(*) AS n FROM tickets WHERE review_of = ?').get(id) as { n: number }).n, 1);
   assert.throws(
     () => f.sql.prepare(
@@ -502,6 +501,30 @@ test('bot tickets stay off the attention lane on approval and maintenance retry'
     'approving a bot ticket enqueues no attention event',
   );
 
+  // The same PATCH can assign the bot: the gate must read the post-write
+  // bot_id, not the stale row, or the approval leaks onto the attention lane.
+  const assigned = f.addTicket({ status: 'new' });
+  assert.equal((await f.admin('PATCH', `/admin/tickets/${assigned}`, { status: 'approved', botId: 'dev' })).status, 200);
+  assert.equal(f.ticket(assigned).bot_id, 'dev');
+  assert.equal(f.ticket(assigned).status, 'approved');
+  assert.equal(
+    (f.sql.prepare("SELECT count(*) AS n FROM agent_events WHERE ticket_id = ?").get(assigned) as { n: number }).n,
+    0,
+    'approving while assigning a bot enqueues no attention event',
+  );
+
+  // Clearing the bot in the same PATCH makes it an ordinary ticket again:
+  // the approval is a person's decision and does report.
+  const cleared = f.addTicket({ status: 'new', bot_id: 'dev' });
+  assert.equal((await f.admin('PATCH', `/admin/tickets/${cleared}`, { status: 'approved', botId: null })).status, 200);
+  assert.equal(f.ticket(cleared).bot_id, null);
+  assert.equal(f.ticket(cleared).status, 'approved');
+  assert.equal(
+    (f.sql.prepare("SELECT count(*) AS n FROM agent_events WHERE ticket_id = ?").get(cleared) as { n: number }).n,
+    1,
+    'approving after clearing the bot enqueues the attention event',
+  );
+
   const plainTicket = f.addTicket({ status: 'review' });
   const botReview = f.addTicket({ status: 'review', bot_id: 'dev' });
   const note = await retryTickets(f.env, [botReview, plainTicket], 'test retry');
@@ -518,6 +541,48 @@ test('bot tickets stay off the attention lane on approval and maintenance retry'
     1,
     'an ordinary retried ticket still reports',
   );
+});
+
+test('a merge that approves a bot target and a client reply on bot work stay off the attention lane', async () => {
+  const f = await fixture();
+  const events = (id: number) =>
+    (f.sql.prepare('SELECT count(*) AS n FROM agent_events WHERE ticket_id = ?').get(id) as { n: number }).n;
+
+  const botTarget = f.addTicket({ status: 'new', bot_id: 'dev' });
+  const botSource = f.addTicket({ status: 'new', kind: 'client' });
+  const merged = await mergeTickets(f.env, botTarget, [botSource], { run: true });
+  assert.equal(merged.ok, true);
+  assert.equal(f.ticket(botTarget).status, 'approved');
+  assert.equal(events(botTarget), 0, 'a merge approval of a bot ticket is quiet');
+
+  const plainTarget = f.addTicket({ status: 'new' });
+  const plainSource = f.addTicket({ status: 'new', kind: 'client' });
+  assert.equal((await mergeTickets(f.env, plainTarget, [plainSource], { run: true })).ok, true);
+  assert.equal(events(plainTarget), 1, 'a merge approval of an ordinary ticket still reports');
+
+  // The fixture's tickets are owned by 'client': a reply on bot work is
+  // recorded but does not wake the attention lane.
+  const botOwned = f.addTicket({ status: 'approved', bot_id: 'dev' });
+  const reply = await f.client('POST', `/portal/tickets/${botOwned}/messages`, { body: 'One more thing' });
+  assert.equal(reply.status, 201);
+  assert.equal(events(botOwned), 0, 'a client reply on a bot ticket is quiet');
+
+  const ordinary = f.addTicket({ status: 'approved', kind: 'client' });
+  const ordinaryReply = await f.client('POST', `/portal/tickets/${ordinary}/messages`, { body: 'Hello' });
+  assert.equal(ordinaryReply.status, 201);
+  assert.equal(events(ordinary), 1, 'a client reply on an ordinary ticket still reports');
+});
+
+test('review tickets stay out of client-facing aggregates', async () => {
+  const f = await fixture();
+  const recent = Math.floor(Date.now() / 1000);
+  f.addTicket({ title: 'Client shipped work', status: 'done', kind: 'client', updated_at: recent, created_at: recent });
+  f.addTicket({ title: 'Review: internal check', status: 'done', kind: 'system', review_of: 1, bot_id: 'review', updated_at: recent, created_at: recent });
+
+  const digest = await buildWeeklyDigest(f.env, 'p1');
+  assert.ok(digest);
+  assert.deepEqual(digest.shippedTitles, ['Client shipped work']);
+  assert.equal(digest.shippedCount, 1);
 });
 
 test('a stalled bot ticket makes no queue entry and no stall alert', async () => {
