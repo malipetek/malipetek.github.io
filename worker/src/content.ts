@@ -130,7 +130,9 @@ export const SLOP: { pattern: RegExp; reason: string }[] = [
     reason: 'clears its throat ("here\'s what", "the truth is"...)',
   },
   {
-    pattern: /\b(delve|tapestry|testament|game[- ]?changer|seamless(ly)?|leverag(e|es|ing)|unlock(s|ing)?|elevate[sd]?|empower(s|ing)?|supercharg\w*|robust|pivotal|ever[- ]evolving|in today'?s|in a world where|at its core|additionally|crucial|enhanc\w*|foster\w*|landscapes?|showcas\w*|underscor\w*|vibrant)\b/i,
+    // "Foster" and "landscape" stay in the unslop guidance: they can also be
+    // a surname or an ordinary word, so this hard gate cannot reject them.
+    pattern: /\b(delve|tapestry|testament|game[- ]?changer|seamless(ly)?|leverag(e|es|ing)|unlock(s|ing)?|elevate[sd]?|empower(s|ing)?|supercharg\w*|robust|pivotal|ever[- ]evolving|in today'?s|in a world where|at its core|additionally|crucial|enhanc\w*|showcas\w*|underscor\w*|vibrant)\b/i,
     reason: 'uses stock AI vocabulary',
   },
   {
