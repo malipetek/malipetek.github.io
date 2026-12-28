@@ -10,12 +10,15 @@
    node it reaches, so the diagram never sits still.
 
    And the easter egg: once the last wire is drawn the diagram holds
-   for five seconds — then the figure is released into Saturn's vortex
-   around the portrait (~12000 dots on fifteen fine concentric
-   ringlets in 3D). Every node rides the same flow that turns the ring:
-   its angle advances by ω(r) (faster inside) with the ring's spin-up,
-   while its radius drifts to a ringlet, so the figure shears and each
-   node becomes a ring dot where the flow leaves it. A few dots are web
+   for five seconds — then the vortex takes it. One law governs every
+   body in the egg: the dots and the thirteen diagram nodes alike turn
+   at ω(r) (faster inside) with the ring's spin-up, breathe on the same
+   wobble clocks, and each sits in its own slightly tilted orbital
+   plane — which is what gives the swarm its scattered, three-dimensional
+   volume. The figure is special only in its initial conditions: its
+   angle is swept round to a small cluster at the left of the portrait
+   and its radius drifts there over five seconds; its nodes land as
+   ring dots and carry on with the swarm for good. A few dots are web
    nodes: short threads fade in and out between nearby nodes, some
    never reaching full ink, and some nodes never take a thread.
 
@@ -135,6 +138,7 @@ interface SwarmDot {
   yo: number;      // height off the disk plane, in eye radii
   op: number;      // baseline opacity of its ring band
   link: boolean;   // a web node: takes links (bigger and brighter)
+  ci: number; si: number; cr: number; sr: number;  // its orbit plane, precomputed
 }
 
 type M3 = [number, number, number, number, number, number, number, number, number];
@@ -402,7 +406,7 @@ export class HeroNetwork {
     // four bands with a clear gap between the inner rings and the A ring,
     // tilted in depth and turning as one.
     const nDots = narrow ? 3200 : 12000;
-    const dotInc = 0.9;
+    const dotInc = 1.06;
     const dotRoll = 0.4;
     const dots: SwarmDot[] = [];
     for (let i = 0; i < nDots; i++) {
@@ -412,13 +416,18 @@ export class HeroNetwork {
       // a web node: six in a hundred dots carry threads, and a fifth of
       // those never take one at all
       const link = rnd() < 0.06;
+      // every dot is in its own orbital plane: the shared tilt, slightly
+      // scattered — that scatter is what makes the cloud a volume
+      const inc = dotInc + (rnd() - 0.5) * 0.48;
+      const roll = dotRoll + (rnd() - 0.5) * 0.3;
       dots.push({
         r,
         a: rnd() * TAU,
-        w: 0.3 + 0.55 * (1 - rn) + (rnd() - 0.5) * 0.015,
-        inc: dotInc,
-        roll: dotRoll,
-        yo: (rnd() - 0.5) * (0.9 + 0.8 * (r / 20)),
+        w: this.vortexOmega(r) + (rnd() - 0.5) * 0.015,
+        inc,
+        roll,
+        ci: Math.cos(inc), si: Math.sin(inc), cr: Math.cos(roll), sr: Math.sin(roll),
+        yo: (rnd() - 0.5) * (0.35 + 0.35 * (r / 20)),
         size: (0.85 + rnd() * 1.45) * g.sz * (link ? 1.45 : 1),
         accent: rnd() < (link ? 0.12 : 0.05),
         phase: rnd() * TAU,
@@ -828,7 +837,9 @@ export class HeroNetwork {
         const mt = this.meltTo![i];
         this.linkNodes.push(this.swarmDots.length);
         this.swarmDots.push({
-          r: mt.r, a: mt.a, w: mt.w, inc: 0.9, roll: 0.4, yo: mt.yo,
+          r: mt.r, a: mt.a, w: mt.w, inc: mt.inc, roll: mt.roll, yo: mt.yo,
+          ci: Math.cos(mt.inc), si: Math.sin(mt.inc),
+          cr: Math.cos(mt.roll), sr: Math.sin(mt.roll),
           size: mt.size * 1.45, accent: mt.accent, phase: mt.phase,
           appear: -1e9, lonely: false, op: mt.op, link: true,
         });
@@ -841,18 +852,16 @@ export class HeroNetwork {
     const dx = new Float32Array(n);
     const dy = new Float32Array(n);
     const dsz = new Float32Array(n);
-    const cR = Math.cos(0.4), sR = Math.sin(0.4);
-    const cI = Math.cos(0.9), sI = Math.sin(0.9);
     for (let i = 0; i < n; i++) {
       const d = this.swarmDots[i];
       const th = d.a + d.w * spin + 0.02 * Math.sin(t * 0.6 + d.phase);
       const rr = d.r * (1 + 0.02 * Math.sin(t * 0.5 + d.phase * 1.7));
       const px = Math.cos(th) * rr;
       const py = Math.sin(th) * rr;
-      const qx = px * cR - py * sR;
-      const qy = px * sR + py * cR + d.yo + 0.08 * Math.sin(t * 0.5 + d.phase) * (d.r / 5);
-      const wy = qy * cI;
-      const wz = qy * sI;
+      const qx = px * d.cr - py * d.sr;
+      const qy = px * d.sr + py * d.cr + d.yo + 0.05 * Math.sin(t * 0.5 + d.phase) * (d.r / 5);
+      const wy = qy * d.ci;
+      const wz = qy * d.si;
       const s = Math.min(2.4, zoom * D / Math.max(1.2, D - wz));
       dx[i] = eye.x + qx * s * er;
       dy[i] = eye.y + wy * s * er;
@@ -967,11 +976,11 @@ export class HeroNetwork {
     // the flow it rides: release radius/angle, destination radius,
     // angular sweep to the left, and the release projection scale
     r0: number; th0: number; rd: number; s0: number; delta: number;
-    lag: number; turb: number;
+    inc: number; roll: number;
   }[] | null = null;
 
   /** the ring's angular speed law, the very one the dots turn at */
-  private flowOmega(r: number): number {
+  private vortexOmega(r: number): number {
     const rn = clamp((r - RING_INNER) / (RING_OUTER - RING_INNER), 0, 1);
     return 0.3 + 0.55 * (1 - rn);
   }
@@ -983,7 +992,7 @@ export class HeroNetwork {
     let acc = 0;
     for (let k = 0; k < N; k++) {
       const u = (p * (k + 0.5)) / N;
-      acc += this.flowOmega(r0 + (rd - r0) * smooth(u));
+      acc += this.vortexOmega(r0 + (rd - r0) * smooth(u));
     }
     return (acc * p * (JOIN_T - 0.9)) / N;
   }
@@ -993,34 +1002,38 @@ export class HeroNetwork {
     const nn = this.nodes.length;
     const D = 56;
     const cR = Math.cos(0.4), sR = Math.sin(0.4);
-    const cI = Math.cos(0.9), sI = Math.sin(0.9);
+    const cI = Math.cos(1.06), sI = Math.sin(1.06);
     const spinT = JOIN_T - 0.9;
     const t0 = this.switchAt;
     const tJoin = t0 + JOIN_T;
 
     // the figure gathers into a small cluster to the LEFT of the portrait:
     // the diagram scaled about the centre into this point
-    const rc = 8.2, thc = Math.PI - 0.1, k = 0.1;
+    const rc = 8.2, thc = Math.PI - 0.1, k = 0.085;
     const cxD = rc * Math.cos(thc), cyD = rc * Math.sin(thc);
 
     const out: {
       r: number; a: number; w: number; yo: number;
       phase: number; size: number; accent: boolean; op: number; lonely: boolean;
       r0: number; th0: number; rd: number; s0: number; delta: number;
-      lag: number; turb: number;
+      inc: number; roll: number;
     }[] = [];
     for (let i = 0; i < nn; i++) {
       const nd = this.nodes[i];
       // where the diagram leaves the node at the moment of release (bob in)
       const lx = (nd.x - eye.x + Math.sin(t0 * 0.21 + nd.phase) * 2.2) / er;
       const ly = (nd.y - eye.y + Math.cos(t0 * 0.17 + nd.phase * 1.3) * 2.2) / er;
+      // this node's orbit plane (same distribution as the dots)
+      const inc = 1.06 + (Math.random() - 0.5) * 0.48;
+      const roll = 0.4 + (Math.random() - 0.5) * 0.3;
+      const ci = Math.cos(inc), si = Math.sin(inc), cr = Math.cos(roll), sr = Math.sin(roll);
       // invert tilt + roll + perspective: the point in the vortex plane
       // whose projection is exactly the diagram node
-      const qy = (ly * D) / (cI * D + ly * sI);
-      const s0 = D / (D - qy * sI);
+      const qy = (ly * D) / (ci * D + ly * si);
+      const s0 = D / (D - qy * si);
       const qx = lx / s0;
-      const px = qx * cR + qy * sR;
-      const py = -qx * sR + qy * cR;
+      const px = qx * cr + qy * sr;
+      const py = -qx * sr + qy * cr;
       const r0 = Math.hypot(px, py) || 0.001;
       const th0 = Math.atan2(py, px);
 
@@ -1031,25 +1044,20 @@ export class HeroNetwork {
       const thDes = Math.atan2(tpy, tpx);
       const phase = Math.random() * TAU;
       const rn = clamp((rd - RING_INNER) / (RING_OUTER - RING_INNER), 0, 1);
-      const w = 0.3 + 0.55 * (1 - rn) + (Math.random() - 0.5) * 0.03;
+      const w = 0.3 + 0.55 * (1 - rn) + (Math.random() - 0.5) * 0.015;
       const r = rd / (1 + 0.02 * Math.sin(tJoin * 0.5 + phase * 1.7));
       const a = thDes - w * spinT - 0.02 * Math.sin(tJoin * 0.6 + phase);
       const g = ringAt(rd);
       // how far the vortex carries it round to the left (with the spin)
       let delta = (thDes - th0) % TAU;
       if (delta < 0) delta += TAU;
-      // a little chaos: some take an extra winding, arrivals are staggered,
-      // and every arc gets a random turbulence wobble
-      if (Math.random() < 0.28) delta += TAU;
-      const lag = Math.random() * 0.85;
-      const turb = (Math.random() - 0.5) * 0.14;
       out.push({
         r, a, w, yo: 0, phase,
         size: (0.9 + Math.random() * 1.2) * g.sz,
         accent: Math.random() < 0.1,
         op: Math.max(g.op, 0.85),
         lonely: false,
-        r0, th0, rd, s0, delta, lag, turb,
+        r0, th0, rd, s0, delta, inc, roll,
       });
     }
     this.meltTo = out;
@@ -1077,24 +1085,30 @@ export class HeroNetwork {
     const n = this.nodes.length;
     const targets = this.meltTo!;
     const cR = Math.cos(0.4), sR = Math.sin(0.4);
-    const cI = Math.cos(0.9), sI = Math.sin(0.9);
+    const cI = Math.cos(1.06), sI = Math.sin(1.06);
 
     const e = clamp(st / JOIN_T, 0, 1);
+    const pq = smooth(e);
 
     const sx: number[] = [], sy: number[] = [], ss: number[] = [], sf: number[] = [];
     for (let i = 0; i < n; i++) {
       const mt = targets[i];
-      const ei = clamp(st / Math.max(0.5, JOIN_T - mt.lag), 0, 1);
-      const r = mt.r0 + (mt.rd - mt.r0) * smooth(ei);
+      const r = mt.r0 + (mt.rd - mt.r0) * pq;
       // ws the vortex carries it: the angular progress follows the ring's
       // own ω(r) all the way round to the left-hand landing point
       const phi1 = this.flowPhi(mt.r0, mt.rd, 1) || 1;
-      const th = mt.th0 + mt.delta * (this.flowPhi(mt.r0, mt.rd, ei) / phi1)
-        + mt.turb * Math.sin(Math.PI * ei) * Math.sin(ei * 7 + mt.phase);
-      const px = Math.cos(th) * r, py = Math.sin(th) * r;
-      const qx = px * cR - py * sR;
-      const qy = px * sR + py * cR + smooth(ei) * 0.08 * Math.sin(t * 0.5 + mt.phase) * (mt.rd / 5);
-      const wy = qy * cI, wz = qy * sI;
+      const th = mt.th0 + mt.delta * (this.flowPhi(mt.r0, mt.rd, e) / phi1);
+      // the same wobble the dots breathe, switched on as the node detaches
+      const tJoin = this.switchAt + JOIN_T;
+      const wob = smooth(e);
+      const thw = th + 0.02 * wob * (Math.sin(t * 0.6 + mt.phase) - Math.sin(tJoin * 0.6 + mt.phase));
+      const rw = r * (1 + 0.02 * wob * (Math.sin(t * 0.5 + mt.phase * 1.7) - Math.sin(tJoin * 0.5 + mt.phase * 1.7)));
+      const ci = Math.cos(mt.inc), si = Math.sin(mt.inc);
+      const cr = Math.cos(mt.roll), sr = Math.sin(mt.roll);
+      const px = Math.cos(thw) * rw, py = Math.sin(thw) * rw;
+      const qx = px * cr - py * sr;
+      const qy = px * sr + py * cr + wob * 0.05 * Math.sin(t * 0.5 + mt.phase) * (mt.rd / 5);
+      const wy = qy * ci, wz = qy * si;
       const s = Math.min(2.4, zoom * D / Math.max(1.2, D - wz));
       sx.push(eye.x + qx * s * er);
       sy.push(eye.y + wy * s * er);
@@ -1147,12 +1161,11 @@ export class HeroNetwork {
     /* the nodes: diagram shapes first, shrinking with the projection;
        in the last stretch each turns into the filled dot that the swarm
        takes over exactly (dotR = its final dot radius) */
+    const m = smooth(clamp((e - 0.8) / 0.2, 0, 1));
+    const qe = smooth(e);
     for (let i = 0; i < n; i++) {
       const nd = this.nodes[i];
       const mt = targets[i];
-      const ei = clamp(st / Math.max(0.5, JOIN_T - mt.lag), 0, 1);
-      const m = smooth(clamp((ei - 0.8) / 0.2, 0, 1));
-      const qe = smooth(ei);
       const s = ss[i];
       const f = sf[i];
       const dep = clamp(f, 0.5, 1.25);
