@@ -30,7 +30,7 @@
 import { PAPERS, drawPaper, type PaperPal } from './paper';
 
 const TAU = Math.PI * 2;
-const JOIN_T = 5.5;
+const JOIN_T = 5.0;
 const RING_INNER = 5;
 const RING_OUTER = 20.2;
 /** Saturn's ringlets: each is a thin concentric track of dots —
@@ -62,19 +62,6 @@ const RING_SHARE = RINGLETS.reduce((a, g) => a + g.share, 0);
 function pickRinglet(rnd: () => number): Ringlet {
   let pick = rnd() * RING_SHARE;
   for (let i = 0; i < RINGLETS.length; i++) {
-    const g = RINGLETS[i];
-    if (pick < g.share || i === RINGLETS.length - 1) return g;
-    pick -= g.share;
-  }
-  return RINGLETS[RINGLETS.length - 1];
-}
-/** only the far outer ringlets (A and F) — where the released figure must go */
-const OUTER_FROM = RINGLETS.findIndex((g) => g.r >= 17.5);
-function pickOuterRinglet(rnd: () => number): Ringlet {
-  let sum = 0;
-  for (let i = OUTER_FROM; i < RINGLETS.length; i++) sum += RINGLETS[i].share;
-  let pick = rnd() * sum;
-  for (let i = OUTER_FROM; i < RINGLETS.length; i++) {
     const g = RINGLETS[i];
     if (pick < g.share || i === RINGLETS.length - 1) return g;
     pick -= g.share;
@@ -978,8 +965,8 @@ export class HeroNetwork {
     r: number; a: number; w: number; yo: number;
     phase: number; size: number; accent: boolean; op: number; lonely: boolean;
     // the flow it rides: release radius/angle, destination radius,
-    // and the projection scale at release (so sizes stay continuous)
-    r0: number; th0: number; rd: number; s0: number;
+    // angular sweep to the left, and the release projection scale
+    r0: number; th0: number; rd: number; s0: number; delta: number;
   }[] | null = null;
 
   /** the ring's angular speed law, the very one the dots turn at */
@@ -1008,10 +995,17 @@ export class HeroNetwork {
     const cI = Math.cos(1.06), sI = Math.sin(1.06);
     const spinT = JOIN_T - 0.9;
     const t0 = this.switchAt;
+    const tJoin = t0 + JOIN_T;
+
+    // the figure gathers into a small cluster to the LEFT of the portrait:
+    // the diagram scaled about the centre into this point
+    const rc = 8.2, thc = Math.PI - 0.1, k = 0.085;
+    const cxD = rc * Math.cos(thc), cyD = rc * Math.sin(thc);
+
     const out: {
       r: number; a: number; w: number; yo: number;
       phase: number; size: number; accent: boolean; op: number; lonely: boolean;
-      r0: number; th0: number; rd: number; s0: number;
+      r0: number; th0: number; rd: number; s0: number; delta: number;
     }[] = [];
     for (let i = 0; i < nn; i++) {
       const nd = this.nodes[i];
@@ -1028,23 +1022,27 @@ export class HeroNetwork {
       const r0 = Math.hypot(px, py) || 0.001;
       const th0 = Math.atan2(py, px);
 
-      // the outer-ring dot it travels all the way out to
-      const g = pickOuterRinglet(Math.random);
-      const rd = g.r + (Math.random() - 0.5) * 2 * g.w;
-      const rn = clamp((rd - RING_INNER) / (RING_OUTER - RING_INNER), 0, 1);
-      const w = 0.3 + 0.55 * (1 - rn) + (Math.random() - 0.5) * 0.008;
+      // the left-hand cluster dot it becomes
+      const lx0 = (nd.x - eye.x) / er, ly0 = (nd.y - eye.y) / er;
+      const tpx = cxD + lx0 * k, tpy = cyD + ly0 * k;
+      const rd = Math.hypot(tpx, tpy) || 0.001;
+      const thDes = Math.atan2(tpy, tpx);
       const phase = Math.random() * TAU;
-      const thEnd = th0 + this.flowPhi(r0, rd, 1);
-      const tJoin = t0 + JOIN_T;
+      const rn = clamp((rd - RING_INNER) / (RING_OUTER - RING_INNER), 0, 1);
+      const w = 0.3 + 0.55 * (1 - rn) + (Math.random() - 0.5) * 0.015;
       const r = rd / (1 + 0.02 * Math.sin(tJoin * 0.5 + phase * 1.7));
-      const a = thEnd - w * spinT - 0.02 * Math.sin(tJoin * 0.6 + phase);
+      const a = thDes - w * spinT - 0.02 * Math.sin(tJoin * 0.6 + phase);
+      const g = ringAt(rd);
+      // how far the vortex carries it round to the left (with the spin)
+      let delta = (thDes - th0) % TAU;
+      if (delta < 0) delta += TAU;
       out.push({
         r, a, w, yo: 0, phase,
         size: (0.9 + Math.random() * 1.2) * g.sz,
         accent: Math.random() < 0.1,
         op: Math.max(g.op, 0.85),
         lonely: false,
-        r0, th0, rd, s0,
+        r0, th0, rd, s0, delta,
       });
     }
     this.meltTo = out;
@@ -1075,16 +1073,16 @@ export class HeroNetwork {
     const cI = Math.cos(1.06), sI = Math.sin(1.06);
 
     const e = clamp(st / JOIN_T, 0, 1);
-    const spinT = JOIN_T - 0.9;
-    const spinNow = st < 1.8 ? (st * st) / 3.6 : st - 0.9;
-    const p = clamp(spinNow / spinT, 0, 1);
-    const pq = smooth(p);
+    const pq = smooth(e);
 
     const sx: number[] = [], sy: number[] = [], ss: number[] = [], sf: number[] = [];
     for (let i = 0; i < n; i++) {
       const mt = targets[i];
       const r = mt.r0 + (mt.rd - mt.r0) * pq;
-      const th = mt.th0 + this.flowPhi(mt.r0, mt.rd, p);
+      // ws the vortex carries it: the angular progress follows the ring's
+      // own ω(r) all the way round to the left-hand landing point
+      const phi1 = this.flowPhi(mt.r0, mt.rd, 1) || 1;
+      const th = mt.th0 + mt.delta * (this.flowPhi(mt.r0, mt.rd, e) / phi1);
       const px = Math.cos(th) * r, py = Math.sin(th) * r;
       const qx = px * cR - py * sR;
       const qy = px * sR + py * cR + smooth(e) * 0.05 * Math.sin(t * 0.5 + mt.phase) * (mt.rd / 5);
@@ -1101,7 +1099,12 @@ export class HeroNetwork {
        become dots */
     const ea = 1 - smooth(clamp((st - (JOIN_T - 0.6)) / 0.6, 0, 1));
     if (ea > 0.001) {
-      const hubX = eye.x, hubY = eye.y;
+      // the hub of the figure travels left with it (same vortex-plane point)
+      const hubR = 8.2 * smooth(e), hubA = Math.PI - 0.1;
+      const hpx = Math.cos(hubA) * hubR, hpy = Math.sin(hubA) * hubR;
+      const hqx = hpx * cR - hpy * sR, hqy = hpx * sR + hpy * cR;
+      const hwz = hqy * sI, hs = Math.min(2.4, zoom * D / Math.max(1.2, D - hwz));
+      const hubX = eye.x + hqx * hs * er, hubY = eye.y + hqy * cI * hs * er;
       const ck = smooth(clamp(e / 0.9, 0, 1));
       for (let ei = 0; ei < this.edges.length; ei++) {
         const ee = this.edges[ei];
