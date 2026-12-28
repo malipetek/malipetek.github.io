@@ -11,7 +11,7 @@
 
    And the easter egg: once the last wire is drawn the diagram holds
    for five seconds — then the figure is released into Saturn's vortex
-   around the portrait (~24000 dots on fifteen fine concentric
+   around the portrait (~12000 dots on fifteen fine concentric
    ringlets in 3D). Every node rides the same flow that turns the ring:
    its angle advances by ω(r) (faster inside) with the ring's spin-up,
    while its radius drifts to a ringlet, so the figure shears and each
@@ -30,7 +30,7 @@
 import { PAPERS, drawPaper, type PaperPal } from './paper';
 
 const TAU = Math.PI * 2;
-const JOIN_T = 4.5;
+const JOIN_T = 5.5;
 const RING_INNER = 5;
 const RING_OUTER = 20.2;
 /** Saturn's ringlets: each is a thin concentric track of dots —
@@ -69,7 +69,7 @@ function pickRinglet(rnd: () => number): Ringlet {
   return RINGLETS[RINGLETS.length - 1];
 }
 /** only the far outer ringlets (A and F) — where the released figure must go */
-const OUTER_FROM = RINGLETS.findIndex((g) => g.r >= 13);
+const OUTER_FROM = RINGLETS.findIndex((g) => g.r >= 17.5);
 function pickOuterRinglet(rnd: () => number): Ringlet {
   let sum = 0;
   for (let i = OUTER_FROM; i < RINGLETS.length; i++) sum += RINGLETS[i].share;
@@ -414,13 +414,13 @@ export class HeroNetwork {
     // the swarm: Saturn's rings around the portrait — a flat, dense disk in
     // four bands with a clear gap between the inner rings and the A ring,
     // tilted in depth and turning as one.
-    const nDots = narrow ? 6000 : 24000;
+    const nDots = narrow ? 3200 : 12000;
     const dotInc = 1.06;
     const dotRoll = 0.4;
     const dots: SwarmDot[] = [];
     for (let i = 0; i < nDots; i++) {
       const g = pickRinglet(rnd);
-      const r = g.r + (rnd() - 0.5) * 3.2 * g.w;
+      const r = g.r + (rnd() - 0.5) * 3.8 * g.w;
       const rn = clamp((r - RING_INNER) / (RING_OUTER - RING_INNER), 0, 1);
       // a web node: six in a hundred dots carry threads, and a fifth of
       // those never take one at all
@@ -431,7 +431,7 @@ export class HeroNetwork {
         w: 0.3 + 0.55 * (1 - rn) + (rnd() - 0.5) * 0.015,
         inc: dotInc,
         roll: dotRoll,
-        yo: (rnd() - 0.5) * (0.09 + 0.12 * (r / 20)),
+        yo: (rnd() - 0.5) * (0.35 + 0.35 * (r / 20)),
         size: (0.85 + rnd() * 1.45) * g.sz * (link ? 1.45 : 1),
         accent: rnd() < (link ? 0.12 : 0.05),
         phase: rnd() * TAU,
@@ -863,7 +863,7 @@ export class HeroNetwork {
       const px = Math.cos(th) * rr;
       const py = Math.sin(th) * rr;
       const qx = px * cR - py * sR;
-      const qy = px * sR + py * cR + d.yo + 0.03 * Math.sin(t * 0.5 + d.phase) * (d.r / 5);
+      const qy = px * sR + py * cR + d.yo + 0.05 * Math.sin(t * 0.5 + d.phase) * (d.r / 5);
       const wy = qy * cI;
       const wz = qy * sI;
       const s = Math.min(2.4, zoom * D / Math.max(1.2, D - wz));
@@ -1087,7 +1087,7 @@ export class HeroNetwork {
       const th = mt.th0 + this.flowPhi(mt.r0, mt.rd, p);
       const px = Math.cos(th) * r, py = Math.sin(th) * r;
       const qx = px * cR - py * sR;
-      const qy = px * sR + py * cR + smooth(e) * 0.03 * Math.sin(t * 0.5 + mt.phase) * (mt.rd / 5);
+      const qy = px * sR + py * cR + smooth(e) * 0.05 * Math.sin(t * 0.5 + mt.phase) * (mt.rd / 5);
       const wy = qy * cI, wz = qy * sI;
       const s = Math.min(2.4, zoom * D / Math.max(1.2, D - wz));
       sx.push(eye.x + qx * s * er);
