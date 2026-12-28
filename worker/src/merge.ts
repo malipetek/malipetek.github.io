@@ -17,6 +17,7 @@
  * Only tickets of one project, none running, none already closed.
  */
 import { now, type Env } from './shared.ts';
+import { closeReviewStatements } from './runs.ts';
 import { enqueueAgentEventSafely } from './agentEvents.ts';
 import { storeFiles, type Upload } from './files.ts';
 
@@ -105,6 +106,7 @@ export async function mergeTickets(env: Env, targetId: number, sourceIds: number
       env.DB.prepare(`UPDATE tickets SET status = 'done', merged_into = ?, price_cents = NULL, updated_at = ? WHERE id = ?`).bind(targetId, t, id),
       env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, 'system', ?, 0, ?)`)
         .bind(id, `Merged into #${targetId}, where this request is done together with others.`, t),
+      ...closeReviewStatements(env, id, t),
     ]);
     merged.push(id);
   }
@@ -115,6 +117,7 @@ export async function mergeTickets(env: Env, targetId: number, sourceIds: number
       env.DB.prepare(`UPDATE tickets SET status = 'approved', proposed = 0, updated_at = ? WHERE id = ?`).bind(t, targetId),
       env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, 'system', 'Status changed to “Approved”.', 0, ?)`)
         .bind(targetId, t),
+      ...closeReviewStatements(env, targetId, t),
     ]);
     // The merge approved the target: paid work starts, so say so — unless a
     // bot owns it, whose work never reaches the attention lane.

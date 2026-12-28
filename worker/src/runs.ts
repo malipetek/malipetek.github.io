@@ -302,7 +302,44 @@ async function brief(env: Env, ticketId: number): Promise<BriefMessage[]> {
   )
     .bind(ticketId)
     .all<BriefMessage & { id: number }>();
-  return withFiles(env, ticketId, results ?? [], true);
+  const { results: verdicts } = await env.DB.prepare(
+    `SELECT 'review' AS author, 'Review of run ' || t.review_run_id || ': ' || r.summary AS body, 1 AS internal, r.finished_at AS created_at
+       ${REVIEW_VERDICTS} ORDER BY r.id`,
+  )
+    .bind(ticketId)
+    .all<BriefMessage>();
+  const messages: BriefMessage[] = await withFiles(env, ticketId, results ?? [], true);
+  return verdicts?.length ? [...messages, ...verdicts].sort((a, b) => a.created_at - b.created_at) : messages;
+}
+
+/**
+ * Finished reviews of one ticket (bind its id). A review the owner's decision
+ * closed first is `declined`, and its late report is not a verdict.
+ */
+const REVIEW_VERDICTS = `FROM tickets t JOIN ticket_runs r ON r.ticket_id = t.id AND r.status = 'ok'
+      WHERE t.review_of = ? AND t.status IN ('review', 'done')`;
+
+/** Whether a review of this ticket finished after `since` (unix seconds). */
+export async function reviewedSince(env: Env, ticketId: number, since: number): Promise<boolean> {
+  return Boolean(await env.DB.prepare(`SELECT 1 ${REVIEW_VERDICTS} AND r.finished_at > ? LIMIT 1`).bind(ticketId, since).first());
+}
+
+/**
+ * Settle a ticket's open reviews when the work is decided on or sent back: a
+ * finished review is done, one that has not reported has nothing left to
+ * judge, and a running one is told to stop. Safe to repeat.
+ */
+export function closeReviewStatements(env: Env, ticketId: number, t: number) {
+  return [
+    env.DB.prepare(
+      `UPDATE ticket_runs SET cancel_requested = 1, lease_expires_at = MIN(COALESCE(lease_expires_at, ?), ?)
+        WHERE status = 'running' AND ticket_id IN (SELECT id FROM tickets WHERE review_of = ?)`,
+    ).bind(t + 60, t + 60, ticketId),
+    env.DB.prepare(
+      `UPDATE tickets SET status = CASE WHEN status = 'review' THEN 'done' ELSE 'declined' END, updated_at = ?
+        WHERE review_of = ? AND status NOT IN ('done', 'declined')`,
+    ).bind(t, ticketId),
+  ];
 }
 
 /** Everything a claim returns about the ticket it took. */
@@ -397,7 +434,7 @@ function reviewHandoffStatement(env: Env, ticketId: number, botId: string, runId
             t.project_id, ?, 'approved', 'system', 'dsh', t.priority, t.requires, 'auto',
             ?, ?, 'review', t.id, ?
        FROM tickets t
-      WHERE t.id = ? AND t.bot_id = ? AND t.bot_id <> 'review'
+      WHERE t.id = ? AND t.bot_id = ? AND t.bot_id <> 'review' AND t.status = 'in_progress'
         AND EXISTS (SELECT 1 FROM ticket_runs r WHERE r.id = ? AND r.ticket_id = t.id)
         AND NOT EXISTS (SELECT 1 FROM tickets r WHERE r.review_of = t.id AND r.review_run_id = ?)
      RETURNING id`,
@@ -428,9 +465,9 @@ export async function finishRun(
   report: RunReport,
   owner?: RunOwner,
 ): Promise<{ ok: true; costMicroUsd: number; title: string; late: boolean; runId: number; loopBroken: boolean; reviewTicketId: number | null } | { ok: false; error: string }> {
-  const ticket = await env.DB.prepare(`SELECT id, title, title_en, status, bot_id FROM tickets WHERE id = ?`)
+  const ticket = await env.DB.prepare(`SELECT id, title, title_en, status, bot_id, review_of, review_run_id FROM tickets WHERE id = ?`)
     .bind(ticketId)
-    .first<{ id: number; title: string; title_en: string | null; status: string; bot_id: string | null }>();
+    .first<{ id: number; title: string; title_en: string | null; status: string; bot_id: string | null; review_of: number | null; review_run_id: number | null }>();
   if (!ticket) return { ok: false, error: 'not_found' };
 
   const botTicket = typeof ticket.bot_id === 'string' && ticket.bot_id.length > 0;
@@ -569,19 +606,38 @@ export async function finishRun(
     const runId = open?.id ?? (await newestRunId(env, ticketId));
     return { ok: true, costMicroUsd: billable ? costMicroUsd : 0, title: ticket.title, late: true, runId, loopBroken: false, reviewTicketId: null };
   }
-  statements.push(
+  // The owner can move the ticket between the read above and this batch. Each
+  // statement below checks the status itself, and the move to review goes last,
+  // so a decision made meanwhile stands and nothing is handed off.
+  const guarded = (query: string, ...values: unknown[]) =>
+    env.DB.prepare(`${query} WHERE EXISTS (SELECT 1 FROM tickets WHERE id = ? AND status = 'in_progress')`).bind(...values, ticketId);
+  const costIndex = statements.length;
+  if (costMicroUsd > 0) {
     // Re-runs add up: the client pays for every run it took.
-    env.DB.prepare(`UPDATE tickets SET status = 'review', ai_micro_usd = ai_micro_usd + ?, updated_at = ? WHERE id = ?`).bind(
-      costMicroUsd,
-      t,
-      ticketId,
-    ),
-    env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, created_at) VALUES (?, 'system', ?, ?)`).bind(
+    statements.push(
+      env.DB.prepare(`UPDATE tickets SET ai_micro_usd = ai_micro_usd + ? WHERE id = ? AND status NOT IN ('done', 'declined')`).bind(costMicroUsd, ticketId),
+    );
+  }
+  statements.push(
+    guarded(
+      `INSERT INTO ticket_messages (ticket_id, author, body, created_at) SELECT ?, 'system', ?, ?`,
       ticketId,
       'Status changed to “In review”.',
       t,
     ),
   );
+  // The verdict belongs on the ticket it judges. The next run reads it from the
+  // review itself (see brief), so the note keeps its real author.
+  if (ticket.review_of !== null) {
+    statements.push(
+      guarded(
+        `INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) SELECT ?, 'runner', ?, 1, ?`,
+        ticket.review_of,
+        `Review #${ticketId} of run ${ticket.review_run_id ?? '?'}${report.ok ? '' : ' did not finish'}:\n\n${report.summary}`,
+        t,
+      ),
+    );
+  }
 
   // A successful bot run hands off to Review in the same batch: the run close,
   // the ticket move and the handoff ticket commit or roll back together, so a
@@ -589,13 +645,21 @@ export async function finishRun(
   // ticket always has an open run here (owner claims require one), so open.id
   // is the run the handoff names.
   const wantsHandoff = report.ok && botTicket && ticket.bot_id !== 'review' && open !== null;
+  const handoffIndex = statements.length;
   if (wantsHandoff) {
     statements.push(reviewHandoffStatement(env, ticketId, ticket.bot_id as string, open!.id, reviewTitle(ticket.title, ticket.title_en), t));
   }
+  statements.push(
+    env.DB.prepare(`UPDATE tickets SET status = 'review', updated_at = ? WHERE id = ? AND status = 'in_progress'`).bind(t, ticketId),
+  );
 
   const batch = await env.DB.batch(statements);
   const runId = open?.id ?? (await newestRunId(env, ticketId));
-  const handoffRow = wantsHandoff ? (batch[statements.length - 1]?.results?.[0] as { id?: number } | undefined) : undefined;
+  if (!batch[statements.length - 1]?.meta?.changes) {
+    const billed = costMicroUsd > 0 && Boolean(batch[costIndex]?.meta?.changes);
+    return { ok: true, costMicroUsd: billed ? costMicroUsd : 0, title: ticket.title, late: true, runId, loopBroken: false, reviewTicketId: null };
+  }
+  const handoffRow = wantsHandoff ? (batch[handoffIndex]?.results?.[0] as { id?: number } | undefined) : undefined;
   const reviewTicketId = typeof handoffRow?.id === 'number' ? handoffRow.id : null;
 
   // Phase 1 control-plane hooks: append-only decision journal (P8) and
