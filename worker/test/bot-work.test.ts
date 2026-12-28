@@ -676,6 +676,7 @@ test('a decision made while the report is being stored stands: no reopening, no 
     f.env.DB.batch = async (list: unknown[]) => { f.env.DB.batch = batch; move(); return batch(list); };
     const res = await f.admin('POST', `/admin/tickets/${ticketId}/run-result`, { runId, sessionId, executor: 'dsh', ok: true, summary: 'Raced', costUsd: 0.5 });
     assert.equal(res.status, 200);
+    assert.equal(((await res.json()) as { costMicroUsd: number }).costMicroUsd, 0, 'nothing billed is reported as billed');
     assert.equal(f.run(runId).status, 'ok', 'the run itself is still recorded');
   }
   assert.equal(f.ticket(reviewId).status, 'declined');

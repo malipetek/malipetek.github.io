@@ -611,6 +611,7 @@ export async function finishRun(
   // so a decision made meanwhile stands and nothing is handed off.
   const guarded = (query: string, ...values: unknown[]) =>
     env.DB.prepare(`${query} WHERE EXISTS (SELECT 1 FROM tickets WHERE id = ? AND status = 'in_progress')`).bind(...values, ticketId);
+  const costIndex = statements.length;
   if (costMicroUsd > 0) {
     // Re-runs add up: the client pays for every run it took.
     statements.push(
@@ -655,7 +656,8 @@ export async function finishRun(
   const batch = await env.DB.batch(statements);
   const runId = open?.id ?? (await newestRunId(env, ticketId));
   if (!batch[statements.length - 1]?.meta?.changes) {
-    return { ok: true, costMicroUsd, title: ticket.title, late: true, runId, loopBroken: false, reviewTicketId: null };
+    const billed = costMicroUsd > 0 && Boolean(batch[costIndex]?.meta?.changes);
+    return { ok: true, costMicroUsd: billed ? costMicroUsd : 0, title: ticket.title, late: true, runId, loopBroken: false, reviewTicketId: null };
   }
   const handoffRow = wantsHandoff ? (batch[handoffIndex]?.results?.[0] as { id?: number } | undefined) : undefined;
   const reviewTicketId = typeof handoffRow?.id === 'number' ? handoffRow.id : null;
