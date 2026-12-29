@@ -148,6 +148,13 @@ const {
     margin-top: calc(-1 * clamp(2rem, 6vw, 4rem));
     height: max(420px, min(92vh, 860px));
     touch-action: pan-y;
+    /* The vellum before the lazy canvas chunk paints it (paper.ts uses the
+       same base): first paint is already warm paper, not the page ground. */
+    background: #f2e9d6;
+  }
+
+  :root[data-theme='dark'] .hero-network {
+    background: #1a1610;
   }
 
   @supports (height: 1svh) {
@@ -253,7 +260,25 @@ const {
     font-weight: 500;
     letter-spacing: 0.18em;
     text-transform: uppercase;
-    color: var(--ink-faint);
+    /* A touch stronger than --ink-faint: the vortex's inner ringlets pass
+       behind the caption, and a soft vellum halo holds the small caps clear
+       of the stipple. */
+    color: var(--ink-soft);
+    text-shadow:
+      0 0 2px #f2e9d6,
+      0 0 4px #f2e9d6,
+      0 0 7px #f2e9d6,
+      0 0 11px #f2e9d6,
+      0 0 15px #f2e9d6;
+  }
+
+  :root[data-theme='dark'] .medal-label {
+    text-shadow:
+      0 0 2px #1a1610,
+      0 0 4px #1a1610,
+      0 0 7px #1a1610,
+      0 0 11px #1a1610,
+      0 0 15px #1a1610;
   }
 
   /* The vellum fades into the page's own ground at every edge, so the
