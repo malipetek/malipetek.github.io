@@ -5730,25 +5730,50 @@ portal.get('/admin/projects/:id/cloudflare', async (c) => {
   if (!project) return reply(c, { error: 'not_found' }, 404);
   const target = readDeployTarget(project.deploy_target);
   const projectRepo = normalizeRepo(project.repo);
+  const projectDomains = ((await c.env.DB.prepare(
+    "SELECT custom_domain FROM sites WHERE project_id = ? AND custom_domain IS NOT NULL AND trim(custom_domain) != ''",
+  ).bind(id).all<{ custom_domain: string }>()).results ?? []).map((row) => row.custom_domain);
   c.header('Cache-Control', 'no-store');
   // The grants of the owner, the people on the project and PTech admins.
   const grants = await projectGrants(c.env, id);
-  if (!grants.length && !project.owner_user_id) return reply(c, { connected: false, needsOwner: true, connections: [], owner: null, projectRepo, detected: null, target });
+  if (!grants.length && !project.owner_user_id) return reply(c, { connected: false, needsOwner: true, connections: [], accounts: [], owner: null, projectRepo, detected: null, target });
   const connections: ConnectionSummary[] = grants.map((g) => ({ id: g.id, email: g.email, accounts: grantedAccounts(g), owner: Boolean(g.is_owner) }));
   const requested = Number(c.req.query('connection')) || null;
   if (requested && !connections.some((conn) => conn.id === requested)) return reply(c, { error: 'connection_not_on_project' }, 400);
+  const rawAccount = c.req.query('account');
+  const requestedAccount = rawAccount === undefined ? null : rawAccount.trim();
   const chosen = pickConnection(connections, { requested, target });
   if (chosen) {
+    const accounts = chosen.accounts;
+    if (requestedAccount !== null && !accounts.some((account) => account.id === requestedAccount)) {
+      return reply(c, { error: 'account_not_in_grant' }, 400);
+    }
     const token = await cloudflareAccess(c.env, chosen.id).catch(() => null);
-    if (!token) return reply(c, { connected: false, via: 'oauth', lapsed: true, connectionId: chosen.id, connections, owner: project.owner_email, projectRepo, detected: null, target });
-    const accountId = (requested ? null : target?.connectionId === chosen.id ? target.accountId : null) ?? chosen.accounts[0]?.id ?? '';
-    // A grant from before Pages was asked for answers "not allowed": the client reconnects.
-    const { pages, workers, workerBuilds, domains, detected } = await readHosting(accountId, token, projectRepo, target);
-    return reply(c, { connected: true, via: 'oauth', connectionId: chosen.id, accountId, connections, owner: project.owner_email, projectRepo, detected, pages, workers, workerBuilds, domains, target });
+    if (!token) return reply(c, { connected: false, via: 'oauth', lapsed: true, connectionId: chosen.id, connections, accounts, owner: project.owner_email, projectRepo, detected: null, target });
+    let accountId: string | null = requestedAccount;
+    if (!accountId && target?.connectionId === chosen.id && target.accountId && accounts.some((account) => account.id === target.accountId)) {
+      accountId = target.accountId;
+    }
+    let hosting: HostingRead | null = null;
+    if (!accountId) {
+      const reads = await Promise.all(accounts.map(async (account) => ({ id: account.id, listings: await readAccountListings(account.id, token) })));
+      const matches = reads.filter(({ listings }) => accountHasProjectSite(listings, projectRepo, projectDomains));
+      if (matches.length === 1) {
+        accountId = matches[0].id;
+        hosting = finishHosting(matches[0].listings, projectRepo, projectDomains, target);
+      }
+    } else {
+      hosting = await readHosting(accountId, token, projectRepo, projectDomains, target);
+    }
+    if (!accountId || !hosting) {
+      return reply(c, { connected: true, via: 'oauth', connectionId: chosen.id, accountId: null, accounts, connections, owner: project.owner_email, projectRepo, detected: null, pages: null, workers: null, workerBuilds: null, domains: null, target });
+    }
+    return reply(c, { connected: true, via: 'oauth', connectionId: chosen.id, accountId, accounts, connections, owner: project.owner_email, projectRepo, ...hosting, target });
   }
+  if (requestedAccount !== null) return reply(c, { error: 'account_not_in_grant' }, 400);
   const rows = (await c.env.DB.prepare(`SELECT name, value_enc FROM project_secrets WHERE project_id=? AND name IN ('CLOUDFLARE_ACCOUNT_ID','CLOUDFLARE_API_TOKEN')`)
     .bind(id).all<{ name: string; value_enc: string }>()).results ?? [];
-  if (rows.length < 2) return reply(c, { connected: false, connections, owner: project.owner_email, projectRepo, detected: null, target });
+  if (rows.length < 2) return reply(c, { connected: false, connections, accounts: [], owner: project.owner_email, projectRepo, detected: null, target });
   if (!hasVaultKey(c.env)) return reply(c, { error: 'secrets_unavailable' }, 503);
   let accountId = '';
   let token = '';
@@ -5761,13 +5786,51 @@ portal.get('/admin/projects/:id/cloudflare', async (c) => {
   } catch {
     return reply(c, { error: 'secrets_unavailable' }, 503);
   }
-  const { pages, workers, workerBuilds, domains, detected } = await readHosting(accountId, token, projectRepo, target);
-  return reply(c, { connected: true, via: 'token', accountId, connections, owner: project.owner_email, projectRepo, detected, pages, workers, workerBuilds, domains, target });
+  const hosting = await readHosting(accountId, token, projectRepo, projectDomains, target);
+  return reply(c, { connected: true, via: 'token', accountId, accounts: [], connections, owner: project.owner_email, projectRepo, ...hosting, target });
 });
 
-/** Resources of one kind that a host on the account's domains points at. */
-const servedBy = (domains: Awaited<ReturnType<typeof listDomains>>, kind: 'pages' | 'workers') =>
-  domains.ok ? domains.items.filter((d) => d.kind === kind).map((d) => d.name) : [];
+type HostingListings = {
+  pages: Awaited<ReturnType<typeof listPages>>;
+  workers: Awaited<ReturnType<typeof listWorkers>>;
+  workerBuilds: Awaited<ReturnType<typeof listWorkerBuilds>>;
+  domains: Awaited<ReturnType<typeof listDomains>>;
+};
+type HostingRead = HostingListings & { detected: ReturnType<typeof detectProviderBuild> };
+
+const canonicalDomain = (value: string) => value.trim().toLowerCase().replace(/\.$/, '');
+
+function accountHasProjectSite(read: HostingListings, projectRepo: string | null, projectDomains: string[]): boolean {
+  const domains = new Set(projectDomains.map(canonicalDomain).filter(Boolean));
+  if (domains.size) {
+    if (read.pages.ok && read.pages.items.some((page) => page.domains.some((domain) => domains.has(canonicalDomain(domain))))) return true;
+    if (read.domains.ok && read.domains.items.some((entry) => {
+      const host = canonicalDomain(entry.host);
+      return domains.has(host) || [...domains].some((domain) => host.startsWith(`${domain}/`));
+    })) return true;
+  }
+  if (projectRepo) {
+    const repo = projectRepo.toLowerCase();
+    if (read.pages.ok && read.pages.items.some((page) => page.source.repo?.toLowerCase() === repo)) return true;
+    if (read.workerBuilds.ok && read.workerBuilds.items.some((worker) => worker.repo.toLowerCase() === repo)) return true;
+  }
+  return false;
+}
+
+async function readAccountListings(accountId: string, token: string): Promise<HostingListings> {
+  const [pages, workers, domains] = await Promise.all([listPages(accountId, token), listWorkers(accountId, token), listDomains(accountId, token)]);
+  const workerBuilds = await listWorkerBuilds(accountId, token, workers.ok ? workers.items : []);
+  return { pages, workers, workerBuilds, domains };
+}
+
+function finishHosting(read: HostingListings, projectRepo: string | null, projectDomains: string[], target: ReturnType<typeof readDeployTarget>): HostingRead {
+  const detected = detectProviderBuild(read.pages.ok ? read.pages.items : null, projectRepo, {
+    projectDomains,
+    workers: read.workerBuilds.ok ? read.workerBuilds.items : null,
+    target,
+  });
+  return { ...read, detected };
+}
 
 /**
  * Everything one hosting read reports, and which resource the provider itself
@@ -5776,16 +5839,14 @@ const servedBy = (domains: Awaited<ReturnType<typeof listDomains>>, kind: 'pages
  * A grant from before Pages or Workers Builds was asked for answers "not
  * allowed" for that listing: the client reconnects.
  */
-async function readHosting(accountId: string, token: string, projectRepo: string | null, target: ReturnType<typeof readDeployTarget>) {
-  const [pages, workers, domains] = await Promise.all([listPages(accountId, token), listWorkers(accountId, token), listDomains(accountId, token)]);
-  const workerBuilds = await listWorkerBuilds(accountId, token, workers.ok ? workers.items : []);
-  const detected = detectProviderBuild(pages.ok ? pages.items : null, projectRepo, {
-    served: servedBy(domains, 'pages'),
-    servedWorkers: servedBy(domains, 'workers'),
-    workers: workerBuilds.ok ? workerBuilds.items : null,
-    target,
-  });
-  return { pages, workers, workerBuilds, domains, detected };
+async function readHosting(
+  accountId: string,
+  token: string,
+  projectRepo: string | null,
+  projectDomains: string[],
+  target: ReturnType<typeof readDeployTarget>,
+): Promise<HostingRead> {
+  return finishHosting(await readAccountListings(accountId, token), projectRepo, projectDomains, target);
 }
 
 /**

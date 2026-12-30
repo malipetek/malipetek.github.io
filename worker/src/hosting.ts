@@ -365,12 +365,14 @@ export function normalizeRepo(repo: string | null | undefined): string | null {
  * fleet and the superagent need it. Only an unambiguous answer counts.
  *
  * First choice: exactly one git-connected Pages project or Worker whose repo
- * is the project's. Otherwise, when the project's site is already live there
- * (exactly one git-built resource serves a custom domain, or is the current
- * deploy target) from another repo, that resource is named with `repoDiffers`:
- * the code lives in `repo`, not in what the project records (an onboarding
- * stub, a fork), and adopting it means recording `repo` too (rule 4: onboarding
- * adopts what the client already has).
+ * is the project's. Otherwise, when the project's own site is already live
+ * there (exactly one git-built resource serves one of the project's domains or
+ * is the current deploy target) from another repo, that resource is named with
+ * `repoDiffers`: the code lives in `repo`, not in what the project records (an
+ * onboarding stub, a fork), and adopting it means recording `repo` too (rule 4:
+ * onboarding adopts what the client already has). Account-wide DNS or the only
+ * built project in the account is not evidence: the account may hold several
+ * unrelated sites.
  */
 export type ProviderBuilt = {
   provider: 'cloudflare';
@@ -386,20 +388,18 @@ export type ProviderBuilt = {
 
 type Built = { kind: 'pages' | 'workers'; name: string; repo: string; productionBranch: string | null; live: boolean };
 
-const servesCustomDomain = (p: PagesProject) => p.domains.some((d) => !/\.pages\.dev$/i.test(d));
+const canonicalDomain = (domain: string) => domain.trim().toLowerCase().replace(/\.$/, '');
 
 export function detectProviderBuild(
   pages: PagesProject[] | null | undefined,
   projectRepo: string | null,
   {
-    served = [],
-    servedWorkers = [],
+    projectDomains = [],
     workers = [],
     target = null,
-  }: { served?: string[]; servedWorkers?: string[]; workers?: WorkerBuild[] | null; target?: DeployTarget | null } = {},
+  }: { projectDomains?: string[]; workers?: WorkerBuild[] | null; target?: DeployTarget | null } = {},
 ): ProviderBuilt | null {
-  const servedPages = new Set(served.map((n) => n.toLowerCase()));
-  const servedScripts = new Set(servedWorkers.map((n) => n.toLowerCase()));
+  const ownDomains = new Set(projectDomains.map(canonicalDomain).filter(Boolean));
   const isTarget = (kind: 'pages' | 'workers', name: string) => target?.kind === kind && target.name === name;
   const built: Built[] = [
     ...(pages ?? [])
@@ -407,11 +407,11 @@ export function detectProviderBuild(
       .map((p) => ({
         kind: 'pages' as const, name: p.name, repo: String(p.source.repo).toLowerCase(),
         productionBranch: p.source.productionBranch ?? p.productionBranch,
-        live: servesCustomDomain(p) || servedPages.has(p.name.toLowerCase()) || isTarget('pages', p.name),
+        live: p.domains.some((d) => ownDomains.has(canonicalDomain(d))) || isTarget('pages', p.name),
       })),
     ...(workers ?? []).map((w) => ({
       kind: 'workers' as const, name: w.name, repo: w.repo.toLowerCase(), productionBranch: w.productionBranch,
-      live: servedScripts.has(w.name.toLowerCase()) || isTarget('workers', w.name),
+      live: isTarget('workers', w.name),
     })),
   ];
   const said = (b: Built, extra: Partial<ProviderBuilt> = {}): ProviderBuilt => ({

@@ -60,6 +60,41 @@ function stubCloudflare() {
   return () => { globalThis.fetch = real; };
 }
 
+type AccountListings = {
+  pages?: unknown[];
+  workers?: unknown[];
+  workerBuilds?: Record<string, unknown>;
+  workerDomains?: unknown[];
+  zones?: unknown[];
+  zonesData?: Record<string, { routes?: unknown[]; dns?: unknown[] }>;
+};
+
+/** A Cloudflare fake keyed by account id, for multi-account hosting reads. */
+function hostedCloudflare(byAccount: Record<string, AccountListings>) {
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (url: string | URL | Request) => {
+    const u = String(url);
+    const account = decodeURIComponent(/\/accounts\/([^/]+)\//.exec(u)?.[1] ?? '');
+    const data = byAccount[account] ?? {};
+    const body = (result: unknown) => new Response(JSON.stringify({ success: true, result }), { status: 200 });
+    if (u.includes('/pages/projects')) return body(data.pages ?? []);
+    if (u.includes('/workers/scripts')) return body(data.workers ?? []);
+    if (u.includes('/workers/domains')) return body(data.workerDomains ?? []);
+    if (u.includes('/builds/workers/')) {
+      const tag = u.split('/builds/workers/')[1];
+      const build = data.workerBuilds?.[tag];
+      return build ? body(build) : new Response(JSON.stringify({ success: false }), { status: 404 });
+    }
+    if (u.includes('/zones?account.id=')) return body(data.zones ?? []);
+    const routes = /\/zones\/([^/]+)\/workers\/routes/.exec(u);
+    if (routes) return body(data.zonesData?.[routes[1]]?.routes ?? []);
+    const dns = /\/zones\/([^/]+)\/dns_records/.exec(u);
+    if (dns) return body(data.zonesData?.[dns[1]]?.dns ?? []);
+    return body([]);
+  }) as typeof fetch;
+  return () => { globalThis.fetch = real; };
+}
+
 test('connectionForAccount resolves the project’s grants, falling back only to the same person', async () => {
   const f = await fixture();
   const { env, ids } = f;
@@ -98,6 +133,14 @@ test('the hosting read lists the live grants of the project’s people, never a 
     assert.ok(!('onProject' in body.connections[0]));
     // No target and no request: the owner's newest live grant is the resolved one.
     assert.equal(body.connectionId, Math.max(...body.connections.map((c: any) => c.id)));
+    // With no site evidence the accounts are listed and no account is guessed.
+    assert.equal(body.accountId, null);
+    assert.deepEqual(body.accounts, [{ id: OTHER_ACCOUNT, name: 'Other Account' }]);
+    assert.equal(body.detected, null);
+    assert.equal(body.pages, null);
+    assert.equal(body.workers, null);
+    assert.equal(body.workerBuilds, null);
+    assert.equal(body.domains, null);
     // The slug heuristic is gone: nothing matches grants by email or account name.
     // ?connection= may name one of the owner's grants…
     const asked = await request('GET', '/admin/projects/a/cloudflare?connection=' + Math.min(...body.connections.map((c: any) => c.id)));
@@ -123,13 +166,15 @@ test('a project with no owner is told to set one, and no one’s grants are list
   const res = await request('GET', '/admin/projects/b/cloudflare');
   assert.equal(res.status, 200);
   const body = await res.json() as any;
-  assert.deepEqual(body, { connected: false, needsOwner: true, connections: [], owner: null, projectRepo: null, detected: null, target: null });
+  assert.deepEqual(body, { connected: false, needsOwner: true, connections: [], accounts: [], owner: null, projectRepo: null, detected: null, target: null });
 });
 
 test('the hosting read names the project repo and the one Pages project the provider builds from it', async () => {
   const f = await fixture();
   const request = await adminRequest(f);
-  f.sql.exec("UPDATE projects SET repo='https://github.com/PetekKoleji/petekkoleji.com' WHERE id='a'");
+  f.sql.exec(`UPDATE projects SET repo='https://github.com/PetekKoleji/petekkoleji.com' WHERE id='a';
+    INSERT INTO sites(id, project_id, slug, is_primary, state, host, custom_domain, created_at, updated_at)
+    VALUES ('site-a', 'a', 'petekkoleji', 1, 'ready', 'cloudflare', 'petekkoleji.com', 1, 1);`);
   const real = globalThis.fetch;
   globalThis.fetch = (async (url: string | URL | Request) => {
     const body = (result: unknown) => new Response(JSON.stringify({ success: true, result }), { status: 200 });
@@ -155,6 +200,164 @@ test('the hosting read names the project repo and the one Pages project the prov
     assert.deepEqual(stub.detected, { provider: 'cloudflare', kind: 'pages', name: 'petekkoleji', productionBranch: 'main', builds: 'provider', repo: 'petekkoleji/petekkoleji.com', repoDiffers: true });
   } finally {
     globalThis.fetch = real;
+  }
+});
+
+test('the hosting read picks the project’s own account from a multi-account grant, never the first account', async () => {
+  const f = await fixture();
+  const request = await adminRequest(f);
+  const newest = f.sql.prepare("SELECT id FROM cloudflare_connections WHERE user_id='owner' AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1").get() as any;
+  const accounts = [
+    { id: ACCOUNT, name: 'Petekkoleji2023@gmail.com’s Account' },
+    { id: OTHER_ACCOUNT, name: 'Özeltur' },
+  ];
+  f.sql.prepare('UPDATE cloudflare_connections SET accounts=? WHERE id=?').run(JSON.stringify(accounts), newest.id);
+  f.sql.exec(`UPDATE projects SET repo=NULL WHERE id='a';
+    INSERT INTO sites(id, project_id, slug, is_primary, state, host, custom_domain, created_at, updated_at)
+    VALUES ('site-a', 'a', 'ozeltur-website', 1, 'ready', 'cloudflare', 'ozeltur.com.tr', 1, 1);`);
+  const restore = hostedCloudflare({
+    [ACCOUNT]: {
+      pages: [
+        { name: 'petekkoleji', production_branch: 'main', domains: ['petekkoleji.com', 'petekkoleji.pages.dev'],
+          source: { type: 'github', config: { owner: 'petekkoleji', repo_name: 'petekkoleji.com', production_branch: 'main', preview_deployment_setting: 'all' } } },
+      ],
+      workers: [{ id: 'petekkoleji-api', modified_on: '2025-01-01T00:00:00Z' }],
+      workerDomains: [{ hostname: 'petekkoleji.com', service: 'petekkoleji-api' }],
+      zones: [{ id: 'z-pet', name: 'petekkoleji.com' }],
+      zonesData: { 'z-pet': { dns: [{ type: 'CNAME', name: 'petekkoleji.com', content: 'petekkoleji.pages.dev' }] } },
+    },
+    [OTHER_ACCOUNT]: {
+      pages: [
+        { name: 'ozeltur-website', production_branch: 'main', domains: ['ozeltur.com.tr', 'ozeltur-website.pages.dev'],
+          source: { type: 'github', config: { owner: 'malipetek', repo_name: 'ozeltur-website', production_branch: 'main', preview_deployment_setting: 'all' } } },
+      ],
+      workers: [{ id: 'ozeltur-api', modified_on: '2026-01-01T00:00:00Z' }],
+      workerDomains: [{ hostname: 'ozeltur.com.tr', service: 'ozeltur-api' }],
+      zones: [{ id: 'z-oz', name: 'ozeltur.com.tr' }],
+      zonesData: { 'z-oz': { dns: [{ type: 'CNAME', name: 'ozeltur.com.tr', content: 'ozeltur-website.pages.dev' }] } },
+    },
+  });
+  try {
+    const res = await request('GET', '/admin/projects/a/cloudflare');
+    assert.equal(res.status, 200);
+    const body = await res.json() as any;
+    assert.equal(body.connected, true);
+    assert.deepEqual(body.accounts, accounts);
+    assert.equal(body.accountId, OTHER_ACCOUNT);
+    assert.deepEqual(body.pages.items.map((p: any) => p.name), ['ozeltur-website']);
+    assert.deepEqual(body.workers.items.map((w: any) => w.name), ['ozeltur-api']);
+    assert.ok(body.domains.items.every((d: any) => d.host.endsWith('ozeltur.com.tr')));
+    assert.deepEqual(body.detected, {
+      provider: 'cloudflare', kind: 'pages', name: 'ozeltur-website', productionBranch: 'main', builds: 'provider',
+      repo: 'malipetek/ozeltur-website', repoDiffers: true,
+    });
+    const returned = JSON.stringify({ pages: body.pages, workers: body.workers, workerBuilds: body.workerBuilds, domains: body.domains, detected: body.detected });
+    assert.doesNotMatch(returned, /petekkoleji/i);
+
+    // ?account= names an account in the chosen grant; anything else is refused.
+    const picked = await request('GET', `/admin/projects/a/cloudflare?account=${ACCOUNT}`);
+    assert.equal(picked.status, 200);
+    const pickedBody = await picked.json() as any;
+    assert.equal(pickedBody.accountId, ACCOUNT);
+    assert.deepEqual(pickedBody.pages.items.map((p: any) => p.name), ['petekkoleji']);
+    const bad = await request('GET', '/admin/projects/a/cloudflare?account=ffffffffffffffffffffffffffffffff');
+    assert.equal(bad.status, 400);
+    assert.equal(((await bad.json()) as any).error, 'account_not_in_grant');
+  } finally {
+    restore();
+  }
+});
+
+test('the hosting read returns a chooser and no account data when no granted account holds the project site', async () => {
+  const f = await fixture();
+  const request = await adminRequest(f);
+  const newest = f.sql.prepare("SELECT id FROM cloudflare_connections WHERE user_id='owner' AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1").get() as any;
+  const accounts = [
+    { id: ACCOUNT, name: 'Petekkoleji2023' },
+    { id: OTHER_ACCOUNT, name: 'Özeltur' },
+  ];
+  f.sql.prepare('UPDATE cloudflare_connections SET accounts=? WHERE id=?').run(JSON.stringify(accounts), newest.id);
+  f.sql.exec(`UPDATE projects SET repo='https://github.com/malipetek/elsewhere' WHERE id='a';
+    INSERT INTO sites(id, project_id, slug, is_primary, state, host, custom_domain, created_at, updated_at)
+    VALUES ('site-a', 'a', 'elsewhere', 1, 'ready', 'cloudflare', 'elsewhere.example', 1, 1);`);
+  const restore = hostedCloudflare({
+    [ACCOUNT]: { pages: [{ name: 'petekkoleji', production_branch: 'main', domains: ['petekkoleji.com'], source: { type: null } }] },
+    [OTHER_ACCOUNT]: { pages: [{ name: 'ozeltur-website', production_branch: 'main', domains: ['ozeltur.com.tr'], source: { type: null } }] },
+  });
+  try {
+    const res = await request('GET', '/admin/projects/a/cloudflare');
+    assert.equal(res.status, 200);
+    const body = await res.json() as any;
+    assert.equal(body.connected, true);
+    assert.equal(body.via, 'oauth');
+    assert.deepEqual(body.accounts, accounts);
+    assert.equal(body.accountId, null);
+    assert.equal(body.detected, null);
+    assert.equal(body.pages, null);
+    assert.equal(body.workers, null);
+    assert.equal(body.workerBuilds, null);
+    assert.equal(body.domains, null);
+  } finally {
+    restore();
+  }
+});
+
+test('the hosting read resolves by the project repo, its domains listing, or a matching deploy target', async () => {
+  const f = await fixture();
+  const request = await adminRequest(f);
+  const newest = f.sql.prepare("SELECT id FROM cloudflare_connections WHERE user_id='owner' AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1").get() as any;
+  const accounts = [{ id: ACCOUNT, name: 'Petekkoleji' }, { id: OTHER_ACCOUNT, name: 'Özeltur' }];
+  f.sql.prepare('UPDATE cloudflare_connections SET accounts=? WHERE id=?').run(JSON.stringify(accounts), newest.id);
+  f.sql.exec("UPDATE projects SET repo='https://github.com/malipetek/ozeltur-website' WHERE id='a'");
+  const restore = hostedCloudflare({
+    [ACCOUNT]: {
+      pages: [{ name: 'petekkoleji', production_branch: 'main', domains: ['petekkoleji.com'],
+        source: { type: 'github', config: { owner: 'petekkoleji', repo_name: 'petekkoleji.com', production_branch: 'main' } } }],
+    },
+    [OTHER_ACCOUNT]: {
+      pages: [{ name: 'ozeltur-website', production_branch: 'main', domains: ['ozeltur.com.tr'],
+        source: { type: 'github', config: { owner: 'malipetek', repo_name: 'ozeltur-website', production_branch: 'main' } } }],
+    },
+  });
+  try {
+    // The repo in the second account wins over the first account's unrelated site.
+    const byRepo = await (await request('GET', '/admin/projects/a/cloudflare')).json() as any;
+    assert.equal(byRepo.accountId, OTHER_ACCOUNT);
+    assert.deepEqual(byRepo.detected, {
+      provider: 'cloudflare', kind: 'pages', name: 'ozeltur-website', productionBranch: 'main', builds: 'provider',
+      repo: 'malipetek/ozeltur-website',
+    });
+
+    // A custom domain found only in an account's DNS/Worker domains also resolves it.
+    f.sql.exec(`UPDATE projects SET repo=NULL WHERE id='a';
+      INSERT INTO sites(id, project_id, slug, is_primary, state, host, custom_domain, created_at, updated_at)
+      VALUES ('site-a', 'a', 'ozeltur-website', 1, 'ready', 'cloudflare', 'ozeltur.com.tr', 1, 1);`);
+    const restoreDomains = hostedCloudflare({
+      [ACCOUNT]: { zones: [{ id: 'z-pet', name: 'petekkoleji.com' }] },
+      [OTHER_ACCOUNT]: {
+        pages: [{ name: 'ozeltur-upload', production_branch: 'main', domains: [] }],
+        workerDomains: [{ hostname: 'ozeltur.com.tr', service: 'ozeltur-site' }],
+      },
+    });
+    try {
+      const byDomain = await (await request('GET', '/admin/projects/a/cloudflare')).json() as any;
+      assert.equal(byDomain.accountId, OTHER_ACCOUNT);
+      assert.equal(byDomain.pages.ok, true);
+    } finally {
+      restoreDomains();
+    }
+
+    // The recorded deploy target's account wins when its grant matches.
+    f.sql.exec(`UPDATE projects SET repo=NULL, deploy_target='${JSON.stringify({
+      provider: 'cloudflare', kind: 'pages', name: 'petekkoleji', productionBranch: 'main', builds: 'provider',
+      connectionId: newest.id, accountId: ACCOUNT,
+    })}' WHERE id='a';`);
+    const byTarget = await (await request('GET', '/admin/projects/a/cloudflare')).json() as any;
+    assert.equal(byTarget.accountId, ACCOUNT);
+    assert.equal(byTarget.detected.name, 'petekkoleji');
+    assert.equal(byTarget.detected.repoDiffers, true);
+  } finally {
+    restore();
   }
 });
 

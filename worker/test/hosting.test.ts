@@ -76,29 +76,35 @@ test('hosting: detected is the one Pages project the provider builds from the pr
   assert.equal(detectProviderBuild([], 'a/b'), null);
 });
 
-test('hosting: a live Pages site built from another repo is named with repoDiffers', () => {
+test('hosting: a Pages site built from another repo is named with repoDiffers only for this project’s domain or target', () => {
   const pages = (name: string, repo: string | null, domains: string[] = []) => ({
     name, subdomain: `${name}.pages.dev`, productionBranch: 'main', domains: [`${name}.pages.dev`, ...domains],
     source: { type: repo ? 'github' as const : null, repo, productionBranch: repo ? 'main' : null, previews: Boolean(repo) },
   });
   // The project records an empty onboarding stub; the school's site is built from its own repo.
   const live = pages('petekkoleji', 'petekkoleji/petekkoleji.com', ['petekkoleji.com']);
-  assert.deepEqual(detectProviderBuild([live], 'malipetek/petekkoleji'), {
+  const diff = {
     provider: 'cloudflare', kind: 'pages', name: 'petekkoleji', productionBranch: 'main', builds: 'provider',
     repo: 'petekkoleji/petekkoleji.com', repoDiffers: true,
-  });
-  // No recorded repo at all: the same answer.
-  assert.equal(detectProviderBuild([live], null)?.repoDiffers, true);
-  // Served through DNS only, or already the deploy target: still the live site.
+  };
+  // Another site's custom domain, or the only built project in the account, is not evidence.
+  assert.equal(detectProviderBuild([live], 'malipetek/petekkoleji'), null);
+  assert.equal(detectProviderBuild([live], null), null);
+  assert.equal(detectProviderBuild([live], 'malipetek/petekkoleji', { projectDomains: ['ozeltur.com.tr'] }), null);
+  // This project's own site domain, or the recorded deploy target, is the live site.
+  assert.deepEqual(detectProviderBuild([live], 'malipetek/petekkoleji', { projectDomains: ['petekkoleji.com'] }), diff);
+  assert.equal(detectProviderBuild([live], null, { projectDomains: ['PETEKKOLEJI.COM.'] })?.repoDiffers, true);
   const bare = pages('site', 'o/site');
-  assert.equal(detectProviderBuild([bare], 'x/y', { served: ['site'] })?.name, 'site');
-  assert.equal(detectProviderBuild([bare], 'x/y', { target: { provider: 'cloudflare', kind: 'pages', name: 'site', productionBranch: 'main' } })?.name, 'site');
-  // A git-built project that serves nothing, or two live ones, or a direct upload: nothing to say.
+  assert.deepEqual(detectProviderBuild([bare], 'x/y', { target: { provider: 'cloudflare', kind: 'pages', name: 'site', productionBranch: 'main' } }), {
+    provider: 'cloudflare', kind: 'pages', name: 'site', productionBranch: 'main', builds: 'provider',
+    repo: 'o/site', repoDiffers: true,
+  });
+  // No evidence, two live sites, or a direct upload: nothing to say.
   assert.equal(detectProviderBuild([bare], 'x/y'), null);
-  assert.equal(detectProviderBuild([live, pages('other', 'o/other', ['other.com'])], 'x/y'), null);
-  assert.equal(detectProviderBuild([pages('upload', null, ['petekkoleji.com'])], 'x/y'), null);
-  // An exact repo match still wins over a live site built elsewhere.
-  assert.equal(detectProviderBuild([live, pages('mine', 'x/y')], 'x/y')?.name, 'mine');
+  assert.equal(detectProviderBuild([live, pages('other', 'o/other', ['other.com'])], 'x/y', { projectDomains: ['petekkoleji.com', 'other.com'] }), null);
+  assert.equal(detectProviderBuild([pages('upload', null, ['petekkoleji.com'])], 'x/y', { projectDomains: ['petekkoleji.com'] }), null);
+  // An exact repo match anywhere in the account still wins.
+  assert.equal(detectProviderBuild([live, pages('mine', 'x/y')], 'x/y', { projectDomains: ['petekkoleji.com'] })?.name, 'mine');
 });
 
 test('hosting: a refused call names the permission the token lacks, and never echoes the token', async () => {
@@ -144,20 +150,18 @@ test('hosting: Workers Builds names the repo a Worker is built from, by its tag'
   assert.doesNotMatch(JSON.stringify(refused), /secret-token/);
 });
 
-test('hosting: a live Worker built by Workers Builds is detected like a Pages project', () => {
+test('hosting: a Worker built by Workers Builds is detected from its repo or the deploy target', () => {
   const worker = { name: 'petekkoleji', repo: 'PetekKoleji/petekkoleji.com', productionBranch: 'main', previews: true };
   // Same repo as the project records: named without repoDiffers.
   assert.deepEqual(detectProviderBuild([], 'petekkoleji/petekkoleji.com', { workers: [worker] }), {
     provider: 'cloudflare', kind: 'workers', name: 'petekkoleji', productionBranch: 'main', builds: 'provider', repo: 'petekkoleji/petekkoleji.com',
   });
-  // Another repo, but a domain routes to it: the live site, repoDiffers.
-  assert.deepEqual(detectProviderBuild(null, 'malipetek/petekkoleji', { workers: [worker], servedWorkers: ['petekkoleji'] }), {
+  // The recorded deploy target is the live site, repoDiffers.
+  assert.deepEqual(detectProviderBuild(null, 'malipetek/petekkoleji', { workers: [worker], target: { provider: 'cloudflare', kind: 'workers', name: 'petekkoleji', productionBranch: 'main' } }), {
     provider: 'cloudflare', kind: 'workers', name: 'petekkoleji', productionBranch: 'main', builds: 'provider', repo: 'petekkoleji/petekkoleji.com', repoDiffers: true,
   });
   // Served by nothing and not the target: nothing to say.
   assert.equal(detectProviderBuild(null, 'malipetek/petekkoleji', { workers: [worker] }), null);
-  // The current Worker target counts as live.
-  assert.equal(detectProviderBuild(null, null, { workers: [worker], target: { provider: 'cloudflare', kind: 'workers', name: 'petekkoleji', productionBranch: 'main' } })?.kind, 'workers');
 });
 
 test('hosting: a deploy target is a Pages project or a Worker, with a production branch', () => {
