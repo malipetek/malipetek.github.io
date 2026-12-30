@@ -7,12 +7,16 @@
  *   0 .. buildEnd     nodes ink in; 51 wires draw one after another, each
  *                     starting a stream of ink pulses the moment it is done
  *    buildEnd ..      labels fade; hold (~5 s) with pulses still running
- *    holdEnd ..       the vortex: the figure swings left, shears, flattens
- *                     into the tilted ring while the Saturn swarm condenses;
- *                     wires stretch, break and dissolve; nodes soften into
- *                     dots and stay in the swarm for ever
+ *    holdEnd ..       the grand vortex (4.8 s): the figure is picked up, opens
+ *                     out and is carried left and up across the plate, turning
+ *                     far round the portrait, shearing, stretching its wires
+ *                     into long arcs; the swarm ignites, blooms past its
+ *                     resting radius and spins up on the same flow; the wires
+ *                     break and dissolve, nodes soften into dots, the bloom
+ *                     settles and the figure is reeled into its ringlets
  *    vortexEnd ..     settled swarm: all dots (the 13 node-dots included)
- *                     orbit under omegaForRadius, threads come and go.
+ *                     orbit under omegaForRadius, uneven ringlets breathe and
+ *                     drift, stray grains cross the gaps, threads come and go.
  *
  * The build and hold are cheap (13 nodes, 51 wires, ~80 pulses). The swarm is
  * 5,400 stipple dots drawn through 16 batched paths (8 ink levels x 2 inks),
@@ -85,6 +89,14 @@ export interface HeroMetrics {
   nodeDotMarks: number;
   /** hair-thin threads visible in the last drawn frame */
   threadsShown: number;
+  /** vortex progress 0..1 (0 before release, 1 once joined) */
+  vortexProgress: number;
+  /** swirl radial bloom at the current time (1 = resting radius, peaks ~1.27) */
+  swirlScale: number;
+  /** current displacement of the figure's centre from its resting layout, px */
+  figureSweep: { x: number; y: number };
+  /** extra flow time (seconds of spin-up) the vortex has accrued */
+  flowBoostTime: number;
   /** canvas opacity currently applied (reveal * scroll fade) */
   webOpacity: number;
   scrollFade: number;
@@ -124,6 +136,8 @@ export interface HeroNetworkDebug {
   };
   /** last drawn state of the node-dots (empty before they soften) */
   nodeDots(): NodeDotSample[];
+  /** current screen position of every node mark from the last draw */
+  nodePositions(): { id: string; x: number; y: number; glyph: number; dot: number }[];
   timeline: typeof TIMELINE;
 }
 
@@ -134,39 +148,99 @@ declare global {
 }
 
 /* ————————————————————————————————————————————————
-   The vortex choreography (all fractions of the 4.2 s vortex)
+   The vortex choreography (p = fraction of the 4.8 s vortex)
    ———————————————————————————————————————————————— */
 
-const VORTEX_PRE_DRIFT = 0.04; // fraction of driftX/Y shown as a pre-echo lean
-const VORTEX_PRE_ANGLE = 0.018; // rad of CCW lean before the vortex lets go
-const RADIAL_START = 0.26;
+const VORTEX_PRE_ANGLE = 0.016; // rad of lean in the 2 s before the figure lets go
+const VORTEX_PRE_DRIFT_PX = 8; // px the figure leans left before release
+const RADIAL_START = 0.34;
 const RADIAL_END = 0.97;
-const DRIFT_RISE_END = 0.3;
-const DRIFT_FALL_START = 0.55;
-const DRIFT_FALL_END = 0.98;
+const DRIFT_RISE_END = 0.4;
+const DRIFT_FALL_START = 0.6;
+const DRIFT_FALL_END = 0.985;
+const DRIFT_ARC = 0.28; // extra lift while the figure swings out left
+const ADVECT_DESKTOP = 1.0; // rad the whole figure is carried round the portrait
+const ADVECT_COMPACT = 0.6;
+const ADVECT_START = 0.03;
+const ADVECT_SPAN = 0.92;
+const EXPAND_DESKTOP = 0.15; // the figure opens up before the vortex draws it in
+const EXPAND_COMPACT = 0.1;
+const FLOW_BOOST_DESKTOP = 0.9; // spin-up of the shared vortex flow during the take
+const FLOW_BOOST_COMPACT = 0.7;
+const BLOOM_BASE = 0.8; // the pre-echo ring sits tight around the portrait
+const BLOOM_PEAK = 1.27; // then the vortex blooms past its resting radius
+const BLOOM_UP_END = 0.38;
+const BLOOM_DOWN_START = 0.5;
+const REVEAL_RAMP = 0.32;
+const REVEAL_STAGGER = 0.16;
+const PRE_REVEAL = 0.18;
 
 /** Fraction of the view-plane radius that has become the tilted swirl. */
 const radialEase = (p: number): number => smoothstep(RADIAL_START, RADIAL_END, p);
 
-/** Leftward/downward swing of the whole figure; 0 at release, peak ~p=.42, 0 at join. */
+/** Leftward/upward swing of the whole figure; 0 at release, peak ~p=.46, 0 at join. */
 const driftMain = (p: number): number =>
   smoothstep(0, DRIFT_RISE_END, p) * (1 - smoothstep(DRIFT_FALL_START, DRIFT_FALL_END, p));
 
-const PRE_REVEAL = 0.16; // how much of the swarm shimmers before the vortex
+/** The figure opens outward a little as the vortex picks it up. */
+const expandAt = (p: number, compact: boolean): number =>
+  1 + (compact ? EXPAND_COMPACT : EXPAND_DESKTOP) * Math.sin(Math.PI * clamp(p / 0.55, 0, 1));
+
+/** Swirl radial bloom: tight, huge, then settling to its resting radius. */
+const bloomAt = (p: number): number =>
+  BLOOM_BASE +
+  (BLOOM_PEAK - BLOOM_BASE) * smoothstep(0, BLOOM_UP_END, p) -
+  (BLOOM_PEAK - 1) * smoothstep(BLOOM_DOWN_START, 1, p);
+
+/** Angular advection of the whole figure (rad) + its derivative w.r.t. p. */
+const advectRate = (p: number, compact: boolean): number => {
+  const u = clamp((p - ADVECT_START) / ADVECT_SPAN, 0, 1);
+  return ((compact ? ADVECT_COMPACT : ADVECT_DESKTOP) * 6 * u * (1 - u)) / ADVECT_SPAN;
+};
+
+/** Shared vortex flow: everyone spins up together during the take, then relaxes. */
+const flowRateAt = (p: number, compact: boolean): number =>
+  1 +
+  (compact ? FLOW_BOOST_COMPACT : FLOW_BOOST_DESKTOP) *
+    smoothstep(0, 0.16, p) *
+    (1 - smoothstep(0.46, 0.99, p));
+
 const SWIRL_LEVELS = 8;
 const PERSP = 0.16; // near-side scale gain of the tilted ring
 const Z_LIFT = 0.92; // how strongly height above the ring plane lifts on screen
 const SIZE_SCALE = 1.24; // ink grain radius multiplier
-const NODE_TABLE_STEPS = 72;
+const NODE_TABLE_STEPS = 96;
 const SWIRL_WARP_SPEED = 0.22;
 const SWIRL_WARP2_SPEED = 0.17;
 const SWIRL_Z_SPEED = 0.19;
 
 /* Loose ringlet brightness: the wide bands carry the ink, narrow ones glint. */
-const BAND_BRIGHT = [0.95, 0.9, 0.82, 0.96, 0.82, 0.92, 0.84, 0.94, 0.82, 0.88] as const;
+const BAND_BRIGHT = [0.93, 0.9, 0.84, 0.97, 0.84, 0.92, 0.86, 0.95, 0.84, 0.89] as const;
 const DUST_BRIGHT = 0.34;
+/* Uneven bands: each ringlet fades in and out around its azimuth and narrows
+   where it fades — some stay near-continuous, others break into arcs. */
+const BAND_GATE_AMP = [0.66, 0.32, 0.76, 0.26, 0.6, 0.36, 0.7, 0.28, 0.6, 0.46] as const;
+const BAND_GATE_K = [2, 3, 3, 5, 2, 4, 3, 4, 2, 3] as const;
 
 const fract = (x: number): number => x - Math.floor(x);
+/** Independent deterministic 0..1 hashes from one particle index (chaos seeds). */
+const hash = (i: number, salt: number): number =>
+  fract(Math.sin(i * (12.9898 + salt * 3.173) + 4.1414 + salt * 7.37) * 43758.5453);
+
+/* persp^0.62 lookup for grain size (near-side grains read a little bigger). */
+const PERSP_LUT_N = 128;
+const PERSP_SIZE_LUT = (() => {
+  const lut = new Float32Array(PERSP_LUT_N + 1);
+  for (let i = 0; i <= PERSP_LUT_N; i++) {
+    const x = -1 + (2 * i) / PERSP_LUT_N;
+    lut[i] = Math.pow(1 + PERSP * x, 0.62);
+  }
+  return lut;
+})();
+const perspSize = (sp: number): number => {
+  const i = ((sp + 1) * 0.5 * PERSP_LUT_N + 0.5) | 0;
+  return PERSP_SIZE_LUT[i < 0 ? 0 : i > PERSP_LUT_N ? PERSP_LUT_N : i];
+};
 
 /* ————————————————————————————————————————————————
    Per-frame scratch / precomputed swarm arrays
@@ -174,22 +248,44 @@ const fract = (x: number): number => x - Math.floor(x);
 
 interface SwarmData {
   n: number;
-  r: Float32Array;
+  /** ringlet centre radius (dust: its sampled radius) */
+  baseR: Float32Array;
+  /** radial offset inside the ringlet (dust: 0) */
+  rOff: Float32Array;
   phi0: Float32Array;
   omega: Float32Array;
   z: Float32Array;
   size: Float32Array;
-  twSpeed: Float32Array;
-  twPhase: Float32Array;
+  bright: Float32Array;
+  stag: Float32Array;
+  preBase: Float32Array;
+  /* coherent band waves */
   rAmp: Float32Array;
   rWavePhase: Float32Array;
   rHalfAmp: Float32Array;
   rBandPhase: Float32Array;
   zAmp: Float32Array;
   zPhase: Float32Array;
-  bright: Float32Array;
-  stag: Float32Array;
-  preBase: Float32Array;
+  /* uneven bands: azimuthal brightness gate that also widens/narrows the band */
+  gateAmp: Float32Array;
+  gateK: Float32Array;
+  gatePhase: Float32Array;
+  gateSpeed: Float32Array;
+  gateNorm: Float32Array;
+  /* uneven density: a small angular wobble clumps grains along each band */
+  angAmp: Float32Array;
+  angK: Float32Array;
+  angPhase: Float32Array;
+  angSpeed: Float32Array;
+  /* turbulence: slow in/out and up/down meander per grain */
+  turbAmp: Float32Array;
+  turbSpeed: Float32Array;
+  turbPhase: Float32Array;
+  zTurbAmp: Float32Array;
+  /* wanderers: eccentric orbits that cross the ringlets */
+  eccAmp: Float32Array;
+  eccK: Float32Array;
+  eccPhase: Float32Array;
   carmine: Uint8Array;
 }
 
@@ -209,62 +305,126 @@ interface ParticleSample {
 function buildSwarmData(scene: SceneConfig): SwarmData {
   const ps = scene.particles;
   const n = ps.length;
+  const bands = scene.bands;
+  const nb = bands.length;
+  const span = scene.rOut - scene.rIn;
   const f = () => new Float32Array(n);
   const d: SwarmData = {
     n,
-    r: f(),
+    baseR: f(),
+    rOff: f(),
     phi0: f(),
     omega: f(),
     z: f(),
     size: f(),
-    twSpeed: f(),
-    twPhase: f(),
+    bright: f(),
+    stag: f(),
+    preBase: f(),
     rAmp: f(),
     rWavePhase: f(),
     rHalfAmp: f(),
     rBandPhase: f(),
     zAmp: f(),
     zPhase: f(),
-    bright: f(),
-    stag: f(),
-    preBase: f(),
+    gateAmp: f(),
+    gateK: f(),
+    gatePhase: f(),
+    gateSpeed: f(),
+    gateNorm: f(),
+    angAmp: f(),
+    angK: f(),
+    angPhase: f(),
+    angSpeed: f(),
+    turbAmp: f(),
+    turbSpeed: f(),
+    turbPhase: f(),
+    zTurbAmp: f(),
+    eccAmp: f(),
+    eccK: f(),
+    eccPhase: f(),
     carmine: new Uint8Array(n),
   };
 
   for (let i = 0; i < n; i++) {
     const p = ps[i];
-    const band = p.band >= 0 ? scene.bands[p.band] : null;
-    const rnd = fract(p.twinkle * 1.6180339 + i * 0.371);
-    d.r[i] = p.r;
+    const band = p.band >= 0 ? bands[p.band] : null;
+    const h1 = hash(i, 1);
+    const h2 = hash(i, 2);
+    const h3 = hash(i, 3);
+    const h4 = hash(i, 4);
+    const h5 = hash(i, 5);
+    const h6 = hash(i, 6);
+    const h7 = hash(i, 7);
+    const h8 = hash(i, 8);
+
+    const base = band ? band.r : p.r;
+    d.baseR[i] = base;
+    d.rOff[i] = p.r - base;
     d.phi0[i] = p.phi0;
-    d.omega[i] = p.omega;
+    /* Within-band speed jitter: the ringlets slowly clump and thin out. */
+    d.omega[i] = p.omega * (0.93 + 0.14 * h1);
     d.z[i] = p.z;
     d.size[i] = p.size * SIZE_SCALE;
-    d.twSpeed[i] = 0.34 + 0.56 * fract(i * 0.6180339 + 0.17);
-    d.twPhase[i] = p.twinkle * 1.7 + i * 0.61;
+
     if (band) {
-      d.rAmp[i] = band.warpAmp;
-      d.rWavePhase[i] = band.wavePhase;
-      d.rHalfAmp[i] = band.halfWidth * 0.2;
-      d.rBandPhase[i] = band.phase;
-      d.zAmp[i] = band.zAmp * 0.42;
-      d.zPhase[i] = band.zPhase;
-      d.bright[i] = (BAND_BRIGHT[p.band] ?? 0.7) * (0.92 + 0.16 * rnd);
-      d.stag[i] = 0.02 + (p.band / scene.bands.length) * 0.23 + rnd * 0.1;
-      d.preBase[i] = PRE_REVEAL * clamp(1 - p.band / scene.bands.length, 0.28, 1);
+      const bi = p.band;
+      d.rAmp[i] = band.warpAmp * (0.85 + 0.3 * h2);
+      d.rWavePhase[i] = band.wavePhase + (h3 - 0.5) * 0.35;
+      d.rHalfAmp[i] = band.halfWidth * 0.2 * (0.8 + 0.4 * h4);
+      d.rBandPhase[i] = band.phase + (h5 - 0.5) * 0.35;
+      d.zAmp[i] = band.zAmp * 0.42 * (0.8 + 0.4 * h6);
+      d.zPhase[i] = band.zPhase + (h7 - 0.5) * 0.35;
+      d.gateAmp[i] = BAND_GATE_AMP[bi % BAND_GATE_AMP.length];
+      d.gateK[i] = BAND_GATE_K[bi % BAND_GATE_K.length];
+      d.bright[i] = (BAND_BRIGHT[bi % BAND_BRIGHT.length] ?? 0.74) * (0.88 + 0.24 * h8);
+      d.stag[i] = 0.012 + (bi / nb) * REVEAL_STAGGER + h1 * 0.05;
+      d.preBase[i] = PRE_REVEAL * clamp(1 - (bi / nb) * 0.82, 0.25, 1);
+      d.turbAmp[i] = 0.8 + 2.4 * h2;
+      d.zTurbAmp[i] = 1.0 + 3.0 * h3;
+      d.angAmp[i] = 0.035 + 0.055 * h2;
+      d.angK[i] = h3 > 0.5 ? 2 : 3;
     } else {
-      d.rAmp[i] = 0;
-      d.rWavePhase[i] = 0;
-      d.rHalfAmp[i] = 0;
-      d.rBandPhase[i] = 0;
-      d.zAmp[i] = 0;
-      d.zPhase[i] = 0;
-      d.bright[i] = DUST_BRIGHT + 0.14 * rnd;
-      d.stag[i] = 0.1 + rnd * 0.2;
-      d.preBase[i] = PRE_REVEAL * 0.32;
+      d.rAmp[i] = span * 0.004 * (0.5 + h2);
+      d.rWavePhase[i] = h3 * TAU;
+      d.zAmp[i] = span * 0.018 * (0.4 + h4);
+      d.zPhase[i] = h5 * TAU;
+      d.gateAmp[i] = 0.34;
+      d.gateK[i] = 3;
+      d.bright[i] = DUST_BRIGHT + 0.15 * h8;
+      d.stag[i] = 0.06 + h1 * 0.12;
+      d.preBase[i] = PRE_REVEAL * 0.3;
+      d.turbAmp[i] = 1.0 + 3.0 * h2;
+      d.zTurbAmp[i] = 1.5 + 4.5 * h3;
+      d.angAmp[i] = 0.02 + 0.04 * h2;
+      d.angK[i] = 2;
     }
-    const h = fract(Math.sin(i * 12.9898 + 4.1414) * 43758.5453);
-    if (h < 0.045) {
+    d.angPhase[i] = h6 * TAU;
+    d.angSpeed[i] = 0.06 + 0.08 * h7;
+    d.gatePhase[i] = (band ? band.phase * 1.9 : h4 * TAU) + (h5 - 0.5) * 0.9;
+    d.gateSpeed[i] = 0.025 + 0.06 * h6;
+    d.gateNorm[i] = 1 / (1 - 0.42 * d.gateAmp[i]);
+    d.turbSpeed[i] = 0.28 + 0.45 * h7;
+    d.turbPhase[i] = h8 * TAU;
+
+    /* A tenth of the grains are wanderers on eccentric orbits that cross the
+       ringlets; another slice carries a mild wobble, dust drifts freely. */
+    if (band && h4 < 0.06) {
+      d.eccAmp[i] = span * (0.04 + 0.075 * h6);
+      d.eccK[i] = h6 < 0.5 ? 1 : 2;
+      d.eccPhase[i] = h7 * TAU;
+      d.bright[i] *= 0.9;
+      d.turbAmp[i] *= 1.5;
+    } else if (band && h4 < 0.16) {
+      d.eccAmp[i] = 2 + 4.5 * h6;
+      d.eccK[i] = h6 > 0.5 ? 3 : 2;
+      d.eccPhase[i] = h7 * TAU;
+    } else if (!band && h4 < 0.18) {
+      d.eccAmp[i] = 5 + 18 * h6;
+      d.eccK[i] = h6 < 0.5 ? 1 : 2;
+      d.eccPhase[i] = h7 * TAU;
+    }
+
+    if (h5 < 0.04) {
       d.carmine[i] = 1;
       d.bright[i] *= 0.9;
     }
@@ -272,19 +432,35 @@ function buildSwarmData(scene: SceneConfig): SwarmData {
   return d;
 }
 
+/** Integrate each node's angular path: boosted own vortex sweep + advection. */
 function buildNodeRuntime(scene: SceneConfig): NodeRuntime[] {
   const dur = scene.vortexEnd - scene.holdEnd;
+  const compact = scene.compact;
   return scene.nodes.map((node) => {
     const table = new Float32Array(NODE_TABLE_STEPS + 1);
     let acc = 0;
     for (let k = 1; k <= NODE_TABLE_STEPS; k++) {
-      const p = k / NODE_TABLE_STEPS;
-      const r = lerp(node.planeR0, node.targetR, radialEase(p));
-      acc += omegaForRadius(r, scene.rIn, scene.rOut) * (dur / NODE_TABLE_STEPS);
+      const pm = (k - 0.5) / NODE_TABLE_STEPS;
+      const r = lerp(node.planeR0 * expandAt(pm, compact), node.targetR * bloomAt(pm), radialEase(pm));
+      acc += omegaForRadius(r, scene.rIn, scene.rOut) * flowRateAt(pm, compact) * (dur / NODE_TABLE_STEPS);
+      acc += advectRate(pm, compact) / NODE_TABLE_STEPS;
       table[k] = acc;
     }
     return { node, table, endAngle: acc };
   });
+}
+
+/** Flow-time offset (seconds of extra spin) accumulated by vortex progress p. */
+function buildFlowTable(scene: SceneConfig): Float32Array {
+  const dur = scene.vortexEnd - scene.holdEnd;
+  const table = new Float32Array(NODE_TABLE_STEPS + 1);
+  let acc = 0;
+  for (let k = 1; k <= NODE_TABLE_STEPS; k++) {
+    const pm = (k - 0.5) / NODE_TABLE_STEPS;
+    acc += (flowRateAt(pm, scene.compact) - 1) * (dur / NODE_TABLE_STEPS);
+    table[k] = acc;
+  }
+  return table;
 }
 
 /** Angle advance of a node at vortex progress p (linear between table steps). */
@@ -409,6 +585,7 @@ function createHeroNetwork(root: HTMLElement) {
   let scene: SceneConfig | null = null;
   let swarm: SwarmData | null = null;
   let nodeRuntime: NodeRuntime[] = [];
+  let flowTable = new Float32Array(NODE_TABLE_STEPS + 1);
   let stillTime = 0;
 
   /* — swarm buckets — */
@@ -547,6 +724,7 @@ function createHeroNetwork(root: HTMLElement) {
     });
     swarm = buildSwarmData(scene);
     nodeRuntime = buildNodeRuntime(scene);
+    flowTable = buildFlowTable(scene);
     stillTime = scene.buildEnd + 0.12;
 
     const nodeCount = scene.nodes.length;
@@ -643,17 +821,20 @@ function createHeroNetwork(root: HTMLElement) {
     const qs = squash * sinT;
     const qc = squash * cosT;
     const vortexEnd = scene.vortexEnd;
+    const compact = scene.compact;
     const pre2 = preE * preE;
     const post = t >= holdEnd;
     const radial = post ? radialEase(p) : 0;
-    const driftK = post
-      ? driftMain(p) + VORTEX_PRE_DRIFT * (1 - smoothstep(0, 0.32, p))
-      : VORTEX_PRE_DRIFT * pre2;
-    const preAng = post
-      ? VORTEX_PRE_ANGLE * (1 - smoothstep(0, 0.32, p))
-      : VORTEX_PRE_ANGLE * pre2;
+    const preFrac = VORTEX_PRE_DRIFT_PX / Math.max(1, scene.driftX);
+    const main = post ? driftMain(p) : 0;
+    const driftK = post ? main + preFrac * (1 - smoothstep(0, 0.34, p)) : preFrac * pre2;
     const dxDrift = -scene.driftX * driftK;
-    const dyDrift = scene.driftY * driftK;
+    const dyDrift = scene.driftY * driftK + scene.driftY * DRIFT_ARC * Math.sin(Math.PI * main);
+    const preAng = post
+      ? VORTEX_PRE_ANGLE * (1 - smoothstep(0, 0.34, p))
+      : VORTEX_PRE_ANGLE * pre2;
+    const bloom = post ? bloomAt(p) : 1;
+    const expand = expandAt(p, compact);
     const settled = p >= 1;
 
     for (let i = 0; i < nodes.length; i++) {
@@ -679,7 +860,7 @@ function createHeroNetwork(root: HTMLElement) {
           band.warpAmp * Math.sin(2 * ang + band.wavePhase + t * SWIRL_WARP_SPEED) +
           band.halfWidth * 0.2 * Math.sin(3 * ang + band.phase - t * SWIRL_WARP2_SPEED);
         const zw = band.zAmp * 0.42 * Math.sin(2 * ang + band.zPhase + t * SWIRL_Z_SPEED);
-        r = lerp(n.planeR0, n.targetR + rw, radial);
+        r = lerp(n.planeR0 * expand, n.targetR * bloom + rw, radial);
         z = (n.z0 + zw) * radial;
         persp = 1 + PERSP * Math.sin(ang);
       }
@@ -700,11 +881,11 @@ function createHeroNetwork(root: HTMLElement) {
       const ua = clamp((t - n.appearAt) / 0.55, 0, 1);
       const appearA = smoothstep(0, 0.6, ua);
       const appearScale = 0.35 + 0.65 * easeOutCubic(ua) + 0.07 * Math.sin(Math.PI * ua) * (1 - ua);
-      const glyphFade = post ? 1 - smoothstep(0.03, 0.5, p) : 1;
-      const glyphScale = post ? 1 - 0.5 * smoothstep(0.03, 0.5, p) : 1;
+      const glyphFade = post ? 1 - smoothstep(0.16, 0.62, p) : 1;
+      const glyphScale = post ? 1 - 0.5 * smoothstep(0.16, 0.62, p) : 1;
       nGlyphA[i] = appearA * glyphFade;
       nGlyphScale[i] = appearScale * glyphScale;
-      nDotMix[i] = post ? smoothstep(0.02, 0.42, p) : 0;
+      nDotMix[i] = post ? smoothstep(0.12, 0.56, p) : 0;
       nDotR[i] =
         post
           ? lerp(0.75, n.dotR * 1.1, nDotMix[i]) * Math.pow(persp, 0.62)
@@ -744,11 +925,21 @@ function createHeroNetwork(root: HTMLElement) {
 
   const sampleOut: ParticleSample = { x: 0, y: 0, rev: 0, depth: 0 };
 
+  /** Swirl bloom progress at vortex p — used by the renderer and by metrics. */
+  function flowOffsetAt(p: number): number {
+    const x = clamp(p, 0, 1) * NODE_TABLE_STEPS;
+    const i = Math.floor(x);
+    if (i >= NODE_TABLE_STEPS) return flowTable[NODE_TABLE_STEPS];
+    return flowTable[i] + (flowTable[i + 1] - flowTable[i]) * (x - i);
+  }
+
   function sampleSwirl(
     i: number,
     t: number,
+    flow: number,
     p: number,
     pre2: number,
+    bloom: number,
     cx: number,
     cy: number,
     cosT: number,
@@ -758,25 +949,70 @@ function createHeroNetwork(root: HTMLElement) {
     out: ParticleSample,
   ): void {
     const sw = swarm!;
-    const phi = sw.phi0[i] + sw.omega[i] * t;
+    const rFloor = scene!.rIn * 0.9;
+    const rCeil = scene!.rOut * 1.18;
+    const phi = sw.phi0[i] + sw.omega[i] * flow;
     const s = Math.sin(phi);
     const c = Math.cos(phi);
-    const r =
-      sw.r[i] +
+    const gateSin = Math.sin(sw.gateK[i] * phi + sw.gatePhase[i] + t * sw.gateSpeed[i]);
+    const jit = sw.angAmp[i] * Math.sin(sw.angK[i] * phi + sw.angPhase[i] + t * sw.angSpeed[i]);
+    const cp = c - s * jit;
+    const sp = s + c * jit;
+    let r =
+      sw.baseR[i] +
+      sw.rOff[i] * (0.72 + 0.56 * (0.5 + 0.5 * gateSin)) +
       sw.rAmp[i] * Math.sin(2 * phi + sw.rWavePhase[i] + t * SWIRL_WARP_SPEED) +
       sw.rHalfAmp[i] * Math.sin(3 * phi + sw.rBandPhase[i] - t * SWIRL_WARP2_SPEED);
-    const z = sw.z[i] + sw.zAmp[i] * Math.sin(2 * phi + sw.zPhase[i] + t * SWIRL_Z_SPEED);
-    const persp = 1 + PERSP * s;
-    const u = r * c;
-    const v = r * s;
+    const ecc = sw.eccAmp[i];
+    if (ecc !== 0) r += ecc * Math.sin(sw.eccK[i] * phi + sw.eccPhase[i]);
+    const turbSin = Math.sin(t * sw.turbSpeed[i] + sw.turbPhase[i]);
+    r += sw.turbAmp[i] * turbSin;
+    if (r < rFloor) r = rFloor;
+    else if (r > rCeil) r = rCeil;
+    r *= bloom;
+    const z =
+      sw.z[i] +
+      sw.zAmp[i] * Math.sin(2 * phi + sw.zPhase[i] + t * SWIRL_Z_SPEED) +
+      sw.zTurbAmp[i] * turbSin * 0.9;
+    const persp = 1 + PERSP * sp;
+    const u = r * cp;
+    const v = r * sp;
     out.x = cx + (u * cosT - v * qs) * persp;
     out.y = cy + (u * sinT + v * qc - z * Z_LIFT) * persp;
-    out.depth = 0.68 + 0.42 * (0.5 + 0.5 * s);
+    out.depth = 0.68 + 0.42 * (0.5 + 0.5 * sp);
     const preA = sw.preBase[i] * pre2;
-    let u2 = (p - sw.stag[i]) * 2;
+    let u2 = (p - sw.stag[i]) / REVEAL_RAMP;
     u2 = u2 < 0 ? 0 : u2 > 1 ? 1 : u2;
     const sm = u2 * u2 * (3 - 2 * u2);
     out.rev = preA + (1 - preA) * sm;
+  }
+
+  /**
+   * Engraved orbit guides that ride the bloom: the plate's fixed dashed rings
+   * breathe outward with the vortex and settle back, then fade into the paper.
+   */
+  function drawBloomGuides(t: number, p: number, bloom: number, cx: number, cy: number): void {
+    if (!scene || !webCtx) return;
+    const crest = smoothstep(0.0, 0.15, p) * (1 - smoothstep(0.62, 0.96, p));
+    if (crest <= 0.015) return;
+    const ctx = webCtx;
+    const orbits = [0.31, 0.6, 0.87];
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(scene.tilt);
+    ctx.scale(1, scene.squash);
+    for (let k = 0; k < orbits.length; k++) {
+      const rr = lerp(scene.rIn, scene.rOut, orbits[k]) * bloom;
+      ctx.strokeStyle = rgba(palette.ink, (k === 1 ? 0.17 : 0.27) * crest);
+      ctx.lineWidth = 0.76;
+      ctx.setLineDash(k === 1 ? [1.6, 7.4] : [2.6, 6.4]);
+      ctx.lineDashOffset = (k % 2 === 0 ? 1 : -1) * (t * 18 + k * 13);
+      ctx.beginPath();
+      ctx.arc(0, 0, rr, 0, TAU);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.restore();
   }
 
   function drawSwarm(
@@ -795,6 +1031,13 @@ function createHeroNetwork(root: HTMLElement) {
     const sinT = scene.sinT;
     const qs = scene.squash * sinT;
     const qc = scene.squash * cosT;
+    const rFloor = scene.rIn * 0.9;
+    const rCeil = scene.rOut * 1.18;
+    const bloom = bloomAt(p);
+    const swell = clamp((bloom - 1) / (BLOOM_PEAK - 1), 0, 1);
+    const swellA = 1 + 0.18 * swell;
+    const swellS = 1 + 0.1 * swell;
+    const flow = t + flowOffsetAt(p);
 
     const levelsArr = levels;
     const aMin = levelsArr[0];
@@ -806,29 +1049,54 @@ function createHeroNetwork(root: HTMLElement) {
     const bR = bucketR;
     const counts = bucketCount;
     counts.fill(0);
+    const invRamp = 1 / REVEAL_RAMP;
 
     /* — dots — */
     for (let i = 0; i < count; i++) {
-      const phi = sw.phi0[i] + sw.omega[i] * t;
-      const s = Math.sin(phi);
-      const c = Math.cos(phi);
       const preA = sw.preBase[i] * pre2;
-      let u2 = (p - sw.stag[i]) * 2;
+      let u2 = (p - sw.stag[i]) * invRamp;
       u2 = u2 < 0 ? 0 : u2 > 1 ? 1 : u2;
       const sm = u2 * u2 * (3 - 2 * u2);
       const rev = preA + (1 - preA) * sm;
-      const r =
-        sw.r[i] +
+      if (rev <= 0.002) continue;
+      /* cheap cull: even a fully lit, near-side grain cannot clear the ink
+         floor at this reveal → skip all the trigonometry (big pre-echo win) */
+      if (rev * sw.bright[i] * 1.75 < aFloor) continue;
+
+      const phi = sw.phi0[i] + sw.omega[i] * flow;
+      const s = Math.sin(phi);
+      const c = Math.cos(phi);
+
+      /* uneven ringlets: one azimuthal wave gates brightness and width */
+      const gateSin = Math.sin(sw.gateK[i] * phi + sw.gatePhase[i] + t * sw.gateSpeed[i]);
+      const gate =
+        sw.gateNorm[i] * (1 - sw.gateAmp[i] + sw.gateAmp[i] * (0.5 + 0.5 * gateSin));
+      const jit = sw.angAmp[i] * Math.sin(sw.angK[i] * phi + sw.angPhase[i] + t * sw.angSpeed[i]);
+      const cp = c - s * jit;
+      const sp = s + c * jit;
+      let r =
+        sw.baseR[i] +
+        sw.rOff[i] * (0.72 + 0.56 * (0.5 + 0.5 * gateSin)) +
         sw.rAmp[i] * Math.sin(2 * phi + sw.rWavePhase[i] + t * SWIRL_WARP_SPEED) +
         sw.rHalfAmp[i] * Math.sin(3 * phi + sw.rBandPhase[i] - t * SWIRL_WARP2_SPEED);
-      const z = sw.z[i] + sw.zAmp[i] * Math.sin(2 * phi + sw.zPhase[i] + t * SWIRL_Z_SPEED);
-      const persp = 1 + PERSP * s;
-      const u = r * c;
-      const v = r * s;
+      const ecc = sw.eccAmp[i];
+      if (ecc !== 0) r += ecc * Math.sin(sw.eccK[i] * phi + sw.eccPhase[i]);
+      const turbSin = Math.sin(t * sw.turbSpeed[i] + sw.turbPhase[i]);
+      r += sw.turbAmp[i] * turbSin;
+      if (r < rFloor) r = rFloor;
+      else if (r > rCeil) r = rCeil;
+      r *= bloom;
+
+      const z =
+        sw.z[i] +
+        sw.zAmp[i] * Math.sin(2 * phi + sw.zPhase[i] + t * SWIRL_Z_SPEED) +
+        sw.zTurbAmp[i] * turbSin * 0.9;
+      const persp = 1 + PERSP * sp;
+      const u = r * cp;
+      const v = r * sp;
       const x = cx + (u * cosT - v * qs) * persp;
       const y = cy + (u * sinT + v * qc - z * Z_LIFT) * persp;
-      const twinkle = 0.88 + 0.12 * Math.sin(t * sw.twSpeed[i] + sw.twPhase[i]);
-      const a = sw.bright[i] * (0.68 + 0.42 * (0.5 + 0.5 * s)) * twinkle * rev;
+      const a = sw.bright[i] * (0.68 + 0.42 * (0.5 + 0.5 * sp)) * gate * rev * swellA;
       if (a < aFloor) continue;
       let k = ((a - aMin) * bScale + 0.5) | 0;
       if (k < 0) k = 0;
@@ -837,7 +1105,7 @@ function createHeroNetwork(root: HTMLElement) {
       const at = counts[bi];
       bX[bi][at] = x;
       bY[bi][at] = y;
-      bR[bi][at] = sw.size[i] * Math.pow(persp, 0.62);
+      bR[bi][at] = sw.size[i] * swellS * perspSize(sp);
       counts[bi] = at + 1;
     }
 
@@ -848,7 +1116,7 @@ function createHeroNetwork(root: HTMLElement) {
       for (let i = 0; i < nodes.length; i++) {
         const mix = nDotMix[i];
         if (mix <= 0.02) continue;
-        const a = 0.92 * mix;
+        const a = 0.92 * mix * swellA;
         if (a < aFloor) continue;
         let k = ((a - aMin) * bScale + 0.5) | 0;
         if (k < 0) k = 0;
@@ -874,7 +1142,7 @@ function createHeroNetwork(root: HTMLElement) {
     /* — 16 batched fills: 8 ink levels × 2 inks — */
     // At Retina density the largest stipple grains get true arcs so they stay
     // round; on 1x plates rect grains are already sub-pixel-round and cheap.
-    const roundLimit = view.dpr >= 1.5 ? 1.25 : 1.55;
+    const roundLimit = view.dpr >= 1.5 ? 1.36 : 1.55;
     for (let bi = 0; bi < SWIRL_LEVELS * 2; bi++) {
       const at = counts[bi];
       if (!at) continue;
@@ -899,21 +1167,24 @@ function createHeroNetwork(root: HTMLElement) {
       ctx.fill();
     }
 
-    /* — hair-thin threads between same-band neighbours, coming and going — */
+    /* — the plate's orbit guides ride the bloom — */
+    drawBloomGuides(t, p, bloom, cx, cy);
+
+    /* — hair-thin threads: a web that comes and goes between neighbours — */
     const threads = scene.threads;
     let shownThreads = 0;
     if (threads.length && p > 0.02) {
       ctx.lineCap = "round";
       const a: ParticleSample = sampleOut;
       const b: ParticleSample = { x: 0, y: 0, rev: 0, depth: 0 };
+      const vis = smoothstep(0.16, 0.62, p);
       for (let ti = 0; ti < threads.length; ti++) {
         const th = threads[ti];
         const wave = 0.5 - 0.5 * Math.cos(TAU * (t / th.period + th.offset));
-        const vis = smoothstep(0.12, 0.55, p);
-        sampleSwirl(th.a, t, p, pre2, cx, cy, cosT, sinT, qs, qc, a);
-        sampleSwirl(th.b, t, p, pre2, cx, cy, cosT, sinT, qs, qc, b);
+        sampleSwirl(th.a, t, flow, p, pre2, bloom, cx, cy, cosT, sinT, qs, qc, a);
+        sampleSwirl(th.b, t, flow, p, pre2, bloom, cx, cy, cosT, sinT, qs, qc, b);
         const finalAlpha =
-          th.alpha * 3.05 * Math.pow(wave, 0.72) * vis * Math.min(a.rev, b.rev);
+          th.alpha * 2.95 * Math.pow(wave, 0.72) * vis * Math.min(a.rev, b.rev);
         if (finalAlpha < 0.004) continue;
         shownThreads++;
         const dx = b.x - a.x;
@@ -1066,18 +1337,20 @@ function createHeroNetwork(root: HTMLElement) {
       ctx.lineCap = "round";
 
       if (dissolve > 0.06) {
-        // the wire fractures at its two joints first, then into flecks
+        // the wire fractures at its two joints first, then breaks into flecks
         const gap = dissolve * 0.075;
         const segs: [number, number][] = [
           [0, w.gapA - gap],
           [w.gapA + gap, w.gapB - gap],
           [w.gapB + gap, 1],
         ];
-        ctx.setLineDash([
-          Math.max(1, 26 * (1 - dissolve)),
-          1 + 21 * dissolve,
-        ]);
-        ctx.lineDashOffset = w.seed * 23;
+        if (dissolve > 0.22) {
+          ctx.setLineDash([
+            Math.max(1, 26 * (1 - dissolve)),
+            1 + 21 * dissolve,
+          ]);
+          ctx.lineDashOffset = w.seed * 23;
+        }
         for (let s = 0; s < segs.length; s++) {
           const a = segs[s][0];
           const b = Math.min(segs[s][1], progress);
@@ -1585,6 +1858,24 @@ function createHeroNetwork(root: HTMLElement) {
         if (!reducedMotion && t >= scene.vortexEnd) joined = scene.nodes.length;
         for (let i = 0; i < nDotMix.length; i++) if (nDotMix[i] > 0.02) marks++;
       }
+      let vp = 0;
+      let swirlScale = 1;
+      let sweepX = 0;
+      let sweepY = 0;
+      let flowBoost = 0;
+      if (scene && !reducedMotion) {
+        vp = clamp((t - scene.holdEnd) / (scene.vortexEnd - scene.holdEnd), 0, 1);
+        swirlScale = vp > 0 ? bloomAt(vp) : 1;
+        const preFrac = VORTEX_PRE_DRIFT_PX / Math.max(1, scene.driftX);
+        const main = vp > 0 ? driftMain(vp) : 0;
+        const k =
+          vp > 0
+            ? main + preFrac * (1 - smoothstep(0, 0.34, vp))
+            : 0;
+        sweepX = -scene.driftX * k;
+        sweepY = scene.driftY * k + scene.driftY * DRIFT_ARC * Math.sin(Math.PI * main);
+        flowBoost = vp > 0 ? flowOffsetAt(vp) : 0;
+      }
       return {
         mounted: true,
         phase: getPhase(t),
@@ -1614,6 +1905,10 @@ function createHeroNetwork(root: HTMLElement) {
         joinedNodes: joined,
         nodeDotMarks: marks,
         threadsShown,
+        vortexProgress: vp,
+        swirlScale,
+        figureSweep: { x: sweepX, y: sweepY },
+        flowBoostTime: flowBoost,
         webOpacity: lastWebOpacity,
         scrollFade,
         pointer: { x: panX, y: panY },
@@ -1707,6 +2002,16 @@ function createHeroNetwork(root: HTMLElement) {
     },
     nodeDots(): NodeDotSample[] {
       return nodeDotsDebug.map((d) => ({ ...d }));
+    },
+    nodePositions(): { id: string; x: number; y: number; glyph: number; dot: number }[] {
+      if (!scene) return [];
+      return scene.nodes.map((n, i) => ({
+        id: n.id,
+        x: nX[i],
+        y: nY[i],
+        glyph: nGlyphA[i],
+        dot: nDotMix[i],
+      }));
     },
   };
 

@@ -126,8 +126,8 @@ export const TIMELINE = {
   hold: 5,
   labelOutDelay: 0.28,
   labelOutDur: 0.95,
-  preEchoDur: 1.8,
-  vortex: 4.2,
+  preEchoDur: 2,
+  vortex: 4.8,
   webFade: 0.6,
 } as const;
 
@@ -186,8 +186,10 @@ export function omegaForRadius(r: number, rIn: number, rOut: number): number {
 }
 
 /* Ten loose ringlets + inter-band dust — a Saturn-like alternation of tight
-   bright rings and dark gaps. c/w/z/warp are fractions of the ring's radial
-   span / outer radius, so the same bands fit every plate. */
+   bright rings and dark gaps, deliberately uneven: widths, gaps, brightness
+   and share jump around so the swirl never reads as a perfect target.
+   c/w/z/warp are fractions of the ring's radial span / outer radius, so the
+   same bands fit every plate. */
 interface BandDef {
   c: number;
   w: number;
@@ -198,20 +200,20 @@ interface BandDef {
 }
 
 const BAND_DEFS: readonly BandDef[] = [
-  { c: 0.06, w: 0.027, share: 0.06, z: 0.068, warp: 0.01, size: 0.92 },
-  { c: 0.145, w: 0.038, share: 0.1, z: 0.06, warp: 0.012, size: 0.94 },
-  { c: 0.245, w: 0.025, share: 0.07, z: 0.072, warp: 0.01, size: 0.96 },
-  { c: 0.345, w: 0.046, share: 0.13, z: 0.055, warp: 0.013, size: 0.95 },
-  { c: 0.46, w: 0.025, share: 0.065, z: 0.072, warp: 0.01, size: 0.98 },
-  { c: 0.56, w: 0.05, share: 0.15, z: 0.055, warp: 0.014, size: 1.0 },
-  { c: 0.675, w: 0.029, share: 0.075, z: 0.07, warp: 0.011, size: 1.02 },
-  { c: 0.775, w: 0.056, share: 0.16, z: 0.055, warp: 0.014, size: 1.04 },
-  { c: 0.875, w: 0.024, share: 0.065, z: 0.07, warp: 0.01, size: 1.05 },
-  { c: 0.955, w: 0.029, share: 0.07, z: 0.06, warp: 0.012, size: 1.02 },
+  { c: 0.05, w: 0.022, share: 0.06, z: 0.07, warp: 0.016, size: 0.9 },
+  { c: 0.122, w: 0.048, share: 0.11, z: 0.064, warp: 0.02, size: 0.94 },
+  { c: 0.218, w: 0.019, share: 0.05, z: 0.08, warp: 0.014, size: 0.96 },
+  { c: 0.31, w: 0.06, share: 0.15, z: 0.06, warp: 0.024, size: 0.95 },
+  { c: 0.43, w: 0.03, share: 0.07, z: 0.075, warp: 0.018, size: 0.98 },
+  { c: 0.522, w: 0.044, share: 0.11, z: 0.062, warp: 0.021, size: 1.0 },
+  { c: 0.632, w: 0.021, share: 0.055, z: 0.078, warp: 0.015, size: 1.02 },
+  { c: 0.74, w: 0.068, share: 0.165, z: 0.057, warp: 0.026, size: 1.04 },
+  { c: 0.868, w: 0.034, share: 0.085, z: 0.07, warp: 0.019, size: 1.05 },
+  { c: 0.962, w: 0.023, share: 0.05, z: 0.066, warp: 0.016, size: 1.02 },
 ];
 
-const BAND_SHARE_TOTAL = BAND_DEFS.reduce((sum, b) => sum + b.share, 0); // 0.92
-const DUST_SHARE = 1 - BAND_SHARE_TOTAL;
+const BAND_SHARE_TOTAL = BAND_DEFS.reduce((sum, b) => sum + b.share, 0); // 0.905
+const DUST_SHARE = 1 - BAND_SHARE_TOTAL; // 0.095 — loose dust between the ringlets
 
 /* ————————————————————————————————————————————————
    Scene types
@@ -688,40 +690,46 @@ export function buildScene(input: SceneInput): SceneConfig {
         const z = gaussian(swirlRand) * band.zAmp * 0.62;
         let size = (0.68 + swirlRand() * 0.44) * band.size;
         /* a few heavier grains, like ink that pooled on the plate */
-        if (swirlRand() < 0.04) size *= 1.45 + swirlRand() * 0.45;
+        if (swirlRand() < 0.035) size *= 1.45 + swirlRand() * 0.45;
         pushParticle(bi, false, r, z, size);
       }
     }
 
     for (let k = 0; k < dustCount; k++) {
       const r = lerp(rIn, rOut, swirlRand());
-      const z = gaussian(swirlRand) * rOut * 0.038;
-      const size = 0.52 + swirlRand() * 0.34;
+      const z = gaussian(swirlRand) * rOut * 0.045;
+      const size = 0.5 + swirlRand() * 0.34;
       pushParticle(-1, true, r, z, size);
     }
 
-    /* Hair-thin threads between a few same-band neighbours. Same band = same
-       omega, so they stay neighbours as the whole ring turns. */
-    const targetThreads = compact ? 7 : 15;
+    /* Hair-thin threads: mostly between same-ringlet neighbours (same omega,
+       so they stay neighbours), the rest bridging a gap into the next band. */
+    const targetThreads = compact ? 11 : 22;
     let attempts = 0;
-    while (threads.length < targetThreads && attempts < 6000) {
+    while (threads.length < targetThreads && attempts < 14000) {
       attempts++;
       const ia = Math.floor(swirlRand() * particles.length);
       const ib = Math.floor(swirlRand() * particles.length);
       if (ia === ib) continue;
       const a = particles[ia];
       const b = particles[ib];
-      if (a.dust || b.dust || a.band !== b.band) continue;
-      if (Math.abs(wrapAngle(a.phi0 - b.phi0)) > 0.27) continue;
-      if (Math.abs(a.r - b.r) > (rOut - rIn) * 0.09) continue;
+      if (a.dust || b.dust) continue;
+      const bandGap = Math.abs(a.band - b.band);
+      if (bandGap > 1) continue;
+      /* span the gap on roughly a third of the web */
+      if (bandGap === 1 && swirlRand() > 0.45) continue;
+      const span = Math.abs(wrapAngle(a.phi0 - b.phi0));
+      if (span > (bandGap === 0 ? 0.26 : 0.17)) continue;
+      const dr = Math.abs(a.r - b.r);
+      if (dr > (bandGap === 0 ? (rOut - rIn) * 0.085 : (rOut - rIn) * 0.18)) continue;
       if (threads.some((t) => t.a === ia || t.a === ib || t.b === ia || t.b === ib)) continue;
       threads.push({
         a: ia,
         b: ib,
-        period: 6.5 + swirlRand() * 5.5,
+        period: 5.5 + swirlRand() * 5.5,
         offset: swirlRand() * 10,
-        alpha: 0.1 + swirlRand() * 0.11,
-        bow: (swirlRand() - 0.5) * 22 * nodeScale,
+        alpha: 0.1 + swirlRand() * 0.12,
+        bow: (swirlRand() - 0.5) * 26 * nodeScale,
       });
     }
   }
@@ -754,7 +762,9 @@ export function buildScene(input: SceneInput): SceneConfig {
     preEchoStart,
     labelFadeStart,
     labelFadeDur,
-    driftX: compact ? 36 : 155 * geomScale,
-    driftY: compact ? 12 : 56 * geomScale,
+    /* The long sweep: the figure is carried left and lifted across the open
+       plate before the vortex reels it back into the ring. */
+    driftX: compact ? clamp(center.x * 0.22, 36, 70) : clamp(center.x * 0.45, 200, 500),
+    driftY: compact ? -clamp(height * 0.04, 14, 30) : -clamp(height * 0.12, 45, 115),
   };
 }
