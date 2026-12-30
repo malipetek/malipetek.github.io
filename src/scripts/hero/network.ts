@@ -7,7 +7,7 @@
  *   0 .. buildEnd     nodes ink in; 51 wires draw one after another, each
  *                     starting a stream of ink pulses the moment it is done
  *    buildEnd ..      labels fade; hold (~5 s) with pulses still running
- *    holdEnd ..       the grand vortex (4.8 s): the figure is picked up, opens
+ *    holdEnd ..       the grand vortex (24 s, slow motion): the figure is picked up, opens
  *                     out and is carried left and up across the plate, turning
  *                     far round the portrait, shearing, stretching its wires
  *                     into long arcs; the swarm ignites, blooms past its
@@ -95,8 +95,10 @@ export interface HeroMetrics {
   swirlScale: number;
   /** current displacement of the figure's centre from its resting layout, px */
   figureSweep: { x: number; y: number };
-  /** extra flow time (seconds of spin-up) the vortex has accrued */
-  flowBoostTime: number;
+  /** shared vortex flow rate at the current time (1 = resting swirl speed) */
+  flowRate: number;
+  /** flow-clock seconds elapsed since the vortex began (slower than real time) */
+  flowAdvance: number;
   /** canvas opacity currently applied (reveal * scroll fade) */
   webOpacity: number;
   scrollFade: number;
@@ -165,8 +167,14 @@ const ADVECT_START = 0.03;
 const ADVECT_SPAN = 0.92;
 const EXPAND_DESKTOP = 0.15; // the figure opens up before the vortex draws it in
 const EXPAND_COMPACT = 0.1;
-const FLOW_BOOST_DESKTOP = 0.9; // spin-up of the shared vortex flow during the take
-const FLOW_BOOST_COMPACT = 0.7;
+/* Shared vortex flow rate, relative to the resting swirl's speed. The slowed
+   vortex opens nearly still, eases up through the sweep and bloom, then
+   accelerates into the resting spin as the figure joins — ending at exactly
+   1x so the hand-off to the eternal swirl is seamless. */
+const FLOW_START_DESKTOP = 0.08;
+const FLOW_MID_DESKTOP = 0.42;
+const FLOW_START_COMPACT = 0.12;
+const FLOW_MID_COMPACT = 0.4;
 const BLOOM_BASE = 0.8; // the pre-echo ring sits tight around the portrait
 const BLOOM_PEAK = 1.27; // then the vortex blooms past its resting radius
 const BLOOM_UP_END = 0.38;
@@ -198,12 +206,16 @@ const advectRate = (p: number, compact: boolean): number => {
   return ((compact ? ADVECT_COMPACT : ADVECT_DESKTOP) * 6 * u * (1 - u)) / ADVECT_SPAN;
 };
 
-/** Shared vortex flow: everyone spins up together during the take, then relaxes. */
-const flowRateAt = (p: number, compact: boolean): number =>
-  1 +
-  (compact ? FLOW_BOOST_COMPACT : FLOW_BOOST_DESKTOP) *
-    smoothstep(0, 0.16, p) *
-    (1 - smoothstep(0.46, 0.99, p));
+/** Shared vortex flow rate (x resting speed) at vortex progress p. */
+const flowRateAt = (p: number, compact: boolean): number => {
+  const start = compact ? FLOW_START_COMPACT : FLOW_START_DESKTOP;
+  const mid = compact ? FLOW_MID_COMPACT : FLOW_MID_DESKTOP;
+  return (
+    start +
+    (mid - start) * smoothstep(0.05, 0.5, p) +
+    (1 - mid) * smoothstep(0.55, 0.99, p)
+  );
+};
 
 const SWIRL_LEVELS = 8;
 const PERSP = 0.16; // near-side scale gain of the tilted ring
@@ -450,14 +462,14 @@ function buildNodeRuntime(scene: SceneConfig): NodeRuntime[] {
   });
 }
 
-/** Flow-time offset (seconds of extra spin) accumulated by vortex progress p. */
+/** Flow-clock seconds elapsed since release, at vortex progress p. */
 function buildFlowTable(scene: SceneConfig): Float32Array {
   const dur = scene.vortexEnd - scene.holdEnd;
   const table = new Float32Array(NODE_TABLE_STEPS + 1);
   let acc = 0;
   for (let k = 1; k <= NODE_TABLE_STEPS; k++) {
     const pm = (k - 0.5) / NODE_TABLE_STEPS;
-    acc += (flowRateAt(pm, scene.compact) - 1) * (dur / NODE_TABLE_STEPS);
+    acc += flowRateAt(pm, scene.compact) * (dur / NODE_TABLE_STEPS);
     table[k] = acc;
   }
   return table;
@@ -616,13 +628,16 @@ function createHeroNetwork(root: HTMLElement) {
   let targetPanX = 0;
   let targetPanY = 0;
 
+  /* — the caption's soft clearing in the stipple — */
+  const labelGuard = { cx: 0, cy: 0, rx: 0, ry: 0 };
+
   /* — scroll fade — */
   let lastWebOpacity = -1;
   let lastGroundOpacity = -1;
   let scrollFade = 1;
   let scrollRaf = 0;
 
-  const pulseFadeFor = (p: number): number => 1 - smoothstep(0, 0.12, p);
+  const pulseFadeFor = (p: number): number => 1 - smoothstep(0, 0.09, p);
 
   /* ————————————————————————————————————————————
      Environment reads
@@ -689,6 +704,21 @@ function createHeroNetwork(root: HTMLElement) {
       styles[k] = rgba(palette.ink, levels[k]);
       styles[SWIRL_LEVELS + k] = rgba(palette.carmine, levels[k] * 0.95);
     }
+  }
+
+  /** Measure the small "welcome to acceleration" caption so the stipple can
+      leave a soft paper clearing around it (keeps the caps legible over the
+      swirl without a visual pill). */
+  function measureLabelGuard(): void {
+    const el = root.querySelector<HTMLElement>(".medal-label");
+    if (!el) return;
+    const hr = root.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return;
+    labelGuard.cx = r.left - hr.left + r.width / 2;
+    labelGuard.cy = r.top - hr.top + r.height / 2;
+    labelGuard.rx = r.width / 2 + 10;
+    labelGuard.ry = 13;
   }
 
   function paintGround(): void {
@@ -768,6 +798,7 @@ function createHeroNetwork(root: HTMLElement) {
     ].join("|");
 
     paintGround();
+    measureLabelGuard();
   }
 
   function relayout(): void {
@@ -881,11 +912,11 @@ function createHeroNetwork(root: HTMLElement) {
       const ua = clamp((t - n.appearAt) / 0.55, 0, 1);
       const appearA = smoothstep(0, 0.6, ua);
       const appearScale = 0.35 + 0.65 * easeOutCubic(ua) + 0.07 * Math.sin(Math.PI * ua) * (1 - ua);
-      const glyphFade = post ? 1 - smoothstep(0.16, 0.62, p) : 1;
-      const glyphScale = post ? 1 - 0.5 * smoothstep(0.16, 0.62, p) : 1;
+      const glyphFade = post ? 1 - smoothstep(0.22, 0.72, p) : 1;
+      const glyphScale = post ? 1 - 0.5 * smoothstep(0.22, 0.72, p) : 1;
       nGlyphA[i] = appearA * glyphFade;
       nGlyphScale[i] = appearScale * glyphScale;
-      nDotMix[i] = post ? smoothstep(0.12, 0.56, p) : 0;
+      nDotMix[i] = post ? smoothstep(0.16, 0.66, p) : 0;
       nDotR[i] =
         post
           ? lerp(0.75, n.dotR * 1.1, nDotMix[i]) * Math.pow(persp, 0.62)
@@ -898,7 +929,7 @@ function createHeroNetwork(root: HTMLElement) {
     nGlow.fill(0);
     nRippleAge.fill(-1);
     if (!scene) return;
-    if (t >= holdEnd + scene.vortexEnd * 0.03) return;
+    if (t >= holdEnd + (scene.vortexEnd - holdEnd) * 0.11) return;
     if (t < 0) return;
     const rippleWindow = 0.55;
     const wires = scene.wires;
@@ -925,12 +956,21 @@ function createHeroNetwork(root: HTMLElement) {
 
   const sampleOut: ParticleSample = { x: 0, y: 0, rev: 0, depth: 0 };
 
-  /** Swirl bloom progress at vortex p — used by the renderer and by metrics. */
+  /** Flow-clock seconds elapsed since release (slower than real time in the vortex). */
   function flowOffsetAt(p: number): number {
     const x = clamp(p, 0, 1) * NODE_TABLE_STEPS;
     const i = Math.floor(x);
     if (i >= NODE_TABLE_STEPS) return flowTable[NODE_TABLE_STEPS];
     return flowTable[i] + (flowTable[i + 1] - flowTable[i]) * (x - i);
+  }
+
+  /** Shared flow clock: real time before release, slowed through the vortex,
+      then advancing at real speed forever (the resting swirl's speed). */
+  function flowClockAt(t: number, p: number): number {
+    if (!scene || t <= scene.holdEnd) return t;
+    const flowEnd = scene.holdEnd + flowTable[NODE_TABLE_STEPS];
+    if (t >= scene.vortexEnd) return flowEnd + (t - scene.vortexEnd);
+    return scene.holdEnd + flowOffsetAt(p);
   }
 
   function sampleSwirl(
@@ -1037,7 +1077,7 @@ function createHeroNetwork(root: HTMLElement) {
     const swell = clamp((bloom - 1) / (BLOOM_PEAK - 1), 0, 1);
     const swellA = 1 + 0.18 * swell;
     const swellS = 1 + 0.1 * swell;
-    const flow = t + flowOffsetAt(p);
+    const flow = flowClockAt(t, p);
 
     const levelsArr = levels;
     const aMin = levelsArr[0];
@@ -1096,7 +1136,18 @@ function createHeroNetwork(root: HTMLElement) {
       const v = r * sp;
       const x = cx + (u * cosT - v * qs) * persp;
       const y = cy + (u * sinT + v * qc - z * Z_LIFT) * persp;
-      const a = sw.bright[i] * (0.68 + 0.42 * (0.5 + 0.5 * sp)) * gate * rev * swellA;
+      let a = sw.bright[i] * (0.68 + 0.42 * (0.5 + 0.5 * sp)) * gate * rev * swellA;
+      if (labelGuard.rx > 0) {
+        /* soft paper clearing around the medallion caption */
+        const lgx = (x - labelGuard.cx) / labelGuard.rx;
+        const lgy = (y - labelGuard.cy) / labelGuard.ry;
+        const lgd = lgx * lgx + lgy * lgy;
+        if (lgd < 1.75) {
+          if (lgd < 0.68) continue;
+          const lu = (lgd - 0.68) / (1.75 - 0.68);
+          a *= lu * lu * (3 - 2 * lu);
+        }
+      }
       if (a < aFloor) continue;
       let k = ((a - aMin) * bScale + 0.5) | 0;
       if (k < 0) k = 0;
@@ -1820,7 +1871,9 @@ function createHeroNetwork(root: HTMLElement) {
 
   if (document.fonts?.ready) {
     document.fonts.ready.then(() => {
-      if (!disposed && !running) redrawIdle();
+      if (disposed) return;
+      measureLabelGuard();
+      if (!running) redrawIdle();
     });
   }
 
@@ -1862,7 +1915,8 @@ function createHeroNetwork(root: HTMLElement) {
       let swirlScale = 1;
       let sweepX = 0;
       let sweepY = 0;
-      let flowBoost = 0;
+      let flowRate = 1;
+      let flowAdvance = 0;
       if (scene && !reducedMotion) {
         vp = clamp((t - scene.holdEnd) / (scene.vortexEnd - scene.holdEnd), 0, 1);
         swirlScale = vp > 0 ? bloomAt(vp) : 1;
@@ -1874,7 +1928,14 @@ function createHeroNetwork(root: HTMLElement) {
             : 0;
         sweepX = -scene.driftX * k;
         sweepY = scene.driftY * k + scene.driftY * DRIFT_ARC * Math.sin(Math.PI * main);
-        flowBoost = vp > 0 ? flowOffsetAt(vp) : 0;
+        if (t > scene.holdEnd) {
+          if (t < scene.vortexEnd) {
+            flowRate = flowRateAt(vp, scene.compact);
+            flowAdvance = flowOffsetAt(vp);
+          } else {
+            flowAdvance = flowTable[NODE_TABLE_STEPS] + (t - scene.vortexEnd);
+          }
+        }
       }
       return {
         mounted: true,
@@ -1908,7 +1969,8 @@ function createHeroNetwork(root: HTMLElement) {
         vortexProgress: vp,
         swirlScale,
         figureSweep: { x: sweepX, y: sweepY },
-        flowBoostTime: flowBoost,
+        flowRate,
+        flowAdvance,
         webOpacity: lastWebOpacity,
         scrollFade,
         pointer: { x: panX, y: panY },

@@ -127,7 +127,7 @@ export const TIMELINE = {
   labelOutDelay: 0.28,
   labelOutDur: 0.95,
   preEchoDur: 2,
-  vortex: 4.8,
+  vortex: 24,
   webFade: 0.6,
 } as const;
 
