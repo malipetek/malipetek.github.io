@@ -92,6 +92,48 @@ async function authenticatedFixture(identity = 'dev') {
   return {...f,request};
 }
 
+test('responsibility requires both portal membership and owner or explicit approver role', async () => {
+  const { sql, request } = await authenticatedFixture('owner');
+  const read = () => request('GET', '/portal/projects/a/responsibility');
+  const denied = async () => {
+    const response = await read();
+    assert.equal(response.status, 404);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await response.json(), { error: 'not_found' });
+  };
+  assert.equal((await read()).status, 200);
+  sql.exec(`DELETE FROM user_projects WHERE user_id='owner'`);
+  await denied();
+  sql.exec(`UPDATE projects SET owner_user_id=NULL WHERE id='a';
+    INSERT INTO user_projects(user_id,project_id,project_role) VALUES ('owner','a','approver')`);
+  const response = await read();
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.equal((await response.json() as any).projectId, 'a');
+  for (const role of ['reporter', 'unexpected', 'owner']) {
+    sql.prepare('UPDATE user_projects SET project_role=?').run(role);
+    await denied();
+  }
+});
+
+test('workbench responsibility is scoped to assigned GETs and sanitizes failed reads', async () => {
+  const path = '/admin/projects/a/responsibility';
+  const { sql, request, env } = await authenticatedFixture();
+  assert.equal((await request('GET', path)).status, 200);
+  assert.equal((await request('GET', '/admin/projects/b/responsibility')).status, 403);
+  assert.equal(await authorizeWorkbenchRoute(env, dev, 'POST', path), false);
+  sql.exec(`DELETE FROM project_memberships WHERE user_id='dev'`);
+  assert.equal((await request('GET', path)).status, 403);
+  const admin = await authenticatedFixture('admin');
+  assert.equal((await admin.request('GET', path)).status, 200);
+  assert.equal((await admin.request('GET', '/admin/projects/missing/responsibility')).status, 404);
+  admin.sql.exec('DROP TABLE watchman_runs');
+  const failed = await admin.request('GET', path);
+  assert.equal(failed.status, 503);
+  assert.equal(failed.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await failed.json(), { error: 'assessment_unavailable' });
+});
+
 test('project solutions and credentials honor admin scope and client membership', async () => {
   const { sql, env, request: admin } = await authenticatedFixture('admin');
   const requestFor = async (id: string) => {
