@@ -153,7 +153,7 @@ import { accessRequestMail, agentLinks, googleIdentityEmail, inviteAgentPrompt, 
 import { registerProjectCollaborationRoutes } from './projectCollaboration.ts';
 import { portalBotsFor, registerBotAdminRoutes, type PortalBotView } from './botsAdmin.ts';
 import { ensureRepo, useClientRepo, installationToken, verifyProjectGitHub } from './ghapp.ts';
-import { accessFor, authorizeWorkbenchRoute, canWorkProject, isSuperAdmin, ownsProject, projectScope, sealProjectSecret, openProjectSecret } from './projectAccess.ts';
+import { accessFor, authorizeWorkbenchRoute, canWorkProject, isSuperAdmin, ownsProject, projectClientOwned, projectScope, sealProjectSecret, openProjectSecret } from './projectAccess.ts';
 import { hasVaultKey } from './vault.ts';
 import { moveSite, moveTicket, promotePrimary } from './move.ts';
 import { runIntake } from './intake.ts';
@@ -4447,7 +4447,17 @@ portal.patch('/admin/tickets/:id', async (c) => {
   const t = now();
   const statements = [];
   if (projectId !== undefined) {
-    statements.push(env.DB.prepare('UPDATE tickets SET project_id = ?, updated_at = ? WHERE id = ?').bind(projectId, t, ticket.id));
+    // A ticket's auto delivery follows its project: moving it somewhere the
+    // flag is off, or onto a client's project, clears it so a verdict queued
+    // before the move cannot ship work the destination never opted into.
+    let autoDeliver = ticket.auto_deliver;
+    if (autoDeliver === 1 && projectId !== ticket.project_id) {
+      const destination = projectId === null
+        ? null
+        : await env.DB.prepare('SELECT auto_deliver FROM projects WHERE id = ?').bind(projectId).first<{ auto_deliver: number }>();
+      if (destination?.auto_deliver !== 1 || projectId === null || (await projectClientOwned(env, projectId))) autoDeliver = 0;
+    }
+    statements.push(env.DB.prepare('UPDATE tickets SET project_id = ?, auto_deliver = ?, updated_at = ? WHERE id = ?').bind(projectId, autoDeliver, t, ticket.id));
   }
   if (siteId !== undefined) {
     statements.push(env.DB.prepare('UPDATE tickets SET site_id = ?, updated_at = ? WHERE id = ?').bind(siteId, t, ticket.id));
@@ -5114,6 +5124,10 @@ portal.post('/admin/work', async (c) => {
     if (body.autoDeliver !== true) return reply(c, { error: 'bad_auto_deliver' }, 400);
     originSessionId = cleanSessionId(body.originSessionId);
     if (!originSessionId) return reply(c, { error: 'bad_session_id' }, 400);
+    /* Only bot tickets get a review handoff, and only an approved one runs —
+     * without both, an auto ticket would park where no verdict can reach it. */
+    if (!botId || botId === 'review') return reply(c, { error: 'bot_required' }, 400);
+    if (body.approve === false) return reply(c, { error: 'approve_required' }, 400);
     autoDeliver = true;
   }
   const title = cleanText(body?.title, MAX_TITLE_CHARS);
@@ -6036,30 +6050,6 @@ portal.post('/admin/projects/:id/git-token', async (c) => {
     return reply(c,{...token,repo:`${repo[1]}/${repo[2]}`});
   } catch { return reply(c,{error:'github_token_unavailable'},502); }
 });
-
-/**
- * Auto delivery is for PTech-owned work only. A project counts as a client's
- * when it names a non-admin owner, a non-admin account is attached to it, or a
- * non-admin created it. Ownership that cannot be read fails closed the same way.
- */
-async function projectClientOwned(env: Env, projectId: string): Promise<boolean> {
-  const row = await env.DB.prepare(
-    `SELECT p.owner_user_id, p.created_by,
-            (SELECT u.role FROM users u WHERE u.id = p.owner_user_id) AS owner_role,
-            (SELECT u.role FROM users u WHERE u.id = p.created_by) AS creator_role,
-            EXISTS (SELECT 1 FROM user_projects up LEFT JOIN users u ON u.id = up.user_id
-                     WHERE up.project_id = p.id AND (u.id IS NULL OR u.role <> 'admin')) AS client_attached
-       FROM projects p WHERE p.id = ?`,
-  )
-    .bind(projectId)
-    .first<{ owner_user_id: string | null; created_by: string | null; owner_role: string | null; creator_role: string | null; client_attached: number }>();
-  if (!row) return true;
-  return (
-    row.client_attached === 1 ||
-    (row.owner_user_id !== null && row.owner_role !== 'admin') ||
-    (row.created_by !== null && row.creator_role !== 'admin')
-  );
-}
 
 /**
  * One edit endpoint for a project. `ownerUserId` moves ownership (rule 2):

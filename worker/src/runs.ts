@@ -15,6 +15,7 @@ import { ADMIN_LEASE_SECONDS, getSettings } from './queue.ts';
 import { consecutiveFailedRunsSinceHuman, LOOP_BREAKER_LIMIT } from './factory.ts';
 import { withFiles, type FileMeta } from './files.ts';
 import { ensureProjectTenant } from './grants.ts';
+import { projectClientOwned } from './projectAccess.ts';
 import { appendJournal } from './changePolicy.ts';
 import { recordMeterEvent } from './meter.ts';
 import { enqueueAgentEventSafely } from './agentEvents.ts';
@@ -630,27 +631,55 @@ export async function finishRun(
   // A successful review of an auto-deliver ticket acts on its verdict instead
   // of waiting for the owner: ship closes the source and asks the fleet to land
   // it, fix sends it back to the queue inside the same attempt cap the reaper
-  // uses. Every source write is guarded on the source still being in review,
-  // so a ticket the owner moved meanwhile is never touched.
+  // uses. Eligibility is checked again here, at verdict time: the project flag
+  // may have been switched off, the ticket may have been moved onto a client's
+  // project, or the run the review judged may no longer be the newest — any of
+  // those holds the source in review for a person instead of acting. Every
+  // source write is guarded on the source still being in review and this
+  // review ticket still being in progress, so a decision the owner made
+  // meanwhile is never overwritten.
   let autoDeliver: 'land' | 'retry' | 'hold' | null = null;
+  let autoHoldReason: string | null = null;
   let source: { id: number; human_seconds: number; ai_micro_usd: number; first_preview: number } | null = null;
-  let sourceAttempts = 0;
-  let maxAttempts = 0;
   if (report.ok && verdict !== null && ticket.review_of !== null) {
-    source = await env.DB.prepare(
-      `SELECT id, human_seconds, ai_micro_usd, first_preview FROM tickets WHERE id = ? AND auto_deliver = 1`,
+    const row = await env.DB.prepare(
+      `SELECT t.id, t.kind, t.project_id, t.human_seconds, t.ai_micro_usd, t.first_preview,
+              (SELECT p.auto_deliver FROM projects p WHERE p.id = t.project_id) AS project_auto_deliver,
+              (SELECT r.id FROM ticket_runs r WHERE r.ticket_id = t.id ORDER BY r.started_at DESC, r.id DESC LIMIT 1) AS latest_run_id
+         FROM tickets t WHERE t.id = ? AND t.auto_deliver = 1`,
     )
       .bind(ticket.review_of)
-      .first<{ id: number; human_seconds: number; ai_micro_usd: number; first_preview: number }>();
-    if (source) {
-      if (verdict === 'ship') autoDeliver = 'land';
-      else {
-        ({ maxAttempts } = await getSettings(env));
-        sourceAttempts = Number(
+      .first<{
+        id: number;
+        kind: string;
+        project_id: string | null;
+        human_seconds: number;
+        ai_micro_usd: number;
+        first_preview: number;
+        project_auto_deliver: number | null;
+        latest_run_id: number | null;
+      }>();
+    if (row) {
+      source = { id: row.id, human_seconds: row.human_seconds, ai_micro_usd: row.ai_micro_usd, first_preview: row.first_preview };
+      if (row.kind !== 'system' || row.project_auto_deliver !== 1 || (await projectClientOwned(env, row.project_id ?? ''))) {
+        autoDeliver = 'hold';
+        autoHoldReason = 'Auto delivery no longer applies to this ticket or its project; it stays in review for a person.';
+      } else if (ticket.review_run_id !== null && row.latest_run_id !== ticket.review_run_id) {
+        autoDeliver = 'hold';
+        autoHoldReason = 'This review judged an older run; the ticket stays in review for a person.';
+      } else if (verdict === 'ship') {
+        autoDeliver = 'land';
+      } else {
+        const { maxAttempts } = await getSettings(env);
+        const sourceAttempts = Number(
           (await env.DB.prepare('SELECT count(*) AS n FROM ticket_runs WHERE ticket_id = ? AND released = 0').bind(source.id).first<{ n: number }>())
             ?.n ?? 0,
         );
         autoDeliver = sourceAttempts < maxAttempts ? 'retry' : 'hold';
+        autoHoldReason =
+          autoDeliver === 'hold'
+            ? `Review asked for a fix, but the ticket already used its ${maxAttempts} attempts; it stays in review for a person.`
+            : null;
       }
     }
   }
@@ -695,12 +724,17 @@ export async function finishRun(
     statements.push(reviewHandoffStatement(env, ticketId, ticket.bot_id as string, open!.id, reviewTitle(ticket.title, ticket.title_en), t));
   }
 
-  /* The auto-delivery writes on the source ticket. The note goes first and the
-   * status update second: both check the source is still in review, and the
-   * check must run before the update flips it, so an intervening owner move
-   * leaves both unwritten. `autoGuardIndex` is the statement whose change count
-   * says whether the verdict applied. */
-  const autoGuard = `WHERE EXISTS (SELECT 1 FROM tickets WHERE id = ? AND status = 'review' AND auto_deliver = 1)`;
+  /* The auto-delivery writes on the source ticket. Every one is guarded twice:
+   * the source must still be in review, and this review ticket must still be
+   * in progress — an owner who declined or moved either one between the read
+   * and the batch leaves every write unapplied. The note goes first and the
+   * status update second so the check runs before the flip it protects.
+   * `autoGuardIndex` is the statement whose change count says whether the
+   * verdict applied. */
+  const autoGuard = `WHERE EXISTS (SELECT 1 FROM tickets WHERE id = ? AND status = 'review' AND auto_deliver = 1)
+    AND EXISTS (SELECT 1 FROM tickets WHERE id = ? AND status = 'in_progress')`;
+  const autoSourceWhere = `WHERE id = ? AND status = 'review' AND auto_deliver = 1
+    AND EXISTS (SELECT 1 FROM tickets WHERE id = ? AND status = 'in_progress')`;
   let autoGuardIndex = -1;
   if (autoDeliver === 'land' && source) {
     const doneBill = billOf({
@@ -714,11 +748,12 @@ export async function finishRun(
         'Status changed to “Done”.',
         t,
         source.id,
+        ticketId,
       ),
       env.DB.prepare(
         `UPDATE tickets SET status = 'done', price_cents = ?, land_requested_at = ?, landed_ref = NULL, landed_sha = NULL,
-                client_waiting_since = NULL, updated_at = ? WHERE id = ? AND status = 'review' AND auto_deliver = 1`,
-      ).bind(doneBill.totalCents, t, t, source.id),
+                client_waiting_since = NULL, updated_at = ? ${autoSourceWhere}`,
+      ).bind(doneBill.totalCents, t, t, source.id, ticketId),
     );
     autoGuardIndex = statements.length - 1;
   } else if (autoDeliver === 'retry' && source) {
@@ -728,10 +763,12 @@ export async function finishRun(
         'Status changed to “Approved”.',
         t,
         source.id,
+        ticketId,
       ),
-      env.DB.prepare(`UPDATE tickets SET status = 'approved', updated_at = ? WHERE id = ? AND status = 'review' AND auto_deliver = 1`).bind(
+      env.DB.prepare(`UPDATE tickets SET status = 'approved', updated_at = ? ${autoSourceWhere}`).bind(
         t,
         source.id,
+        ticketId,
       ),
     );
     autoGuardIndex = statements.length - 1;
@@ -739,9 +776,10 @@ export async function finishRun(
     statements.push(
       env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) SELECT ?, 'system', ?, 1, ? ${autoGuard}`).bind(
         source.id,
-        `Review asked for a fix, but the ticket already used its ${maxAttempts} attempts; it stays in review for a person.`,
+        autoHoldReason,
         t,
         source.id,
+        ticketId,
       ),
     );
     autoGuardIndex = statements.length - 1;

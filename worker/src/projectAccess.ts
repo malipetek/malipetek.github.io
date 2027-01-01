@@ -124,6 +124,31 @@ export async function authorizeWorkbenchRoute(env: Env, user: Identity, method: 
   return allowed && canWorkProject(env,user,projectId);
 }
 
+/**
+ * Auto delivery is for PTech-owned work only. A project counts as a client's
+ * when it names a non-admin owner, a non-admin account is attached to it, or a
+ * non-admin created it — the same `users.role = 'admin'` set `isSuperAdmin`
+ * honours. Ownership that cannot be read fails closed the same way.
+ */
+export async function projectClientOwned(env: Env, projectId: string): Promise<boolean> {
+  const row = await env.DB.prepare(
+    `SELECT p.owner_user_id, p.created_by,
+            (SELECT u.role FROM users u WHERE u.id = p.owner_user_id) AS owner_role,
+            (SELECT u.role FROM users u WHERE u.id = p.created_by) AS creator_role,
+            EXISTS (SELECT 1 FROM user_projects up LEFT JOIN users u ON u.id = up.user_id
+                     WHERE up.project_id = p.id AND (u.id IS NULL OR u.role <> 'admin')) AS client_attached
+       FROM projects p WHERE p.id = ?`,
+  )
+    .bind(projectId)
+    .first<{ owner_user_id: string | null; created_by: string | null; owner_role: string | null; creator_role: string | null; client_attached: number }>();
+  if (!row) return true;
+  return (
+    row.client_attached === 1 ||
+    (row.owner_user_id !== null && row.owner_role !== 'admin') ||
+    (row.created_by !== null && row.creator_role !== 'admin')
+  );
+}
+
 export async function sealProjectSecret(env: Env, projectId: string, name: string, value: string) {
   return sealSecret(env, 'project-secret', projectId, name, value);
 }

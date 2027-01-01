@@ -237,17 +237,17 @@ test('POST /admin/work validates autoDeliver, originSessionId, the flag and owne
   assert.equal(res.status, 400, 'an origin session without autoDeliver is rejected');
   assert.equal(((await res.json()) as { error: string }).error, 'bad_auto_deliver');
 
-  res = await f.admin('POST', '/admin/work', { projectId: 'p1', title: 'T', brief: 'B', autoDeliver: true, originSessionId: 'sess-1' });
+  res = await f.admin('POST', '/admin/work', { projectId: 'p1', title: 'T', brief: 'B', botId: 'dev', autoDeliver: true, originSessionId: 'sess-1' });
   assert.equal(res.status, 409);
   assert.equal(((await res.json()) as { error: string }).error, 'auto_deliver_off');
 
   // A flagged client project (set past the API gate) is still refused here.
   f.sql.exec(`UPDATE projects SET auto_deliver = 1 WHERE id = 'p1'`);
-  res = await f.admin('POST', '/admin/work', { projectId: 'p1', title: 'T', brief: 'B', autoDeliver: true, originSessionId: 'sess-1' });
+  res = await f.admin('POST', '/admin/work', { projectId: 'p1', title: 'T', brief: 'B', botId: 'dev', autoDeliver: true, originSessionId: 'sess-1' });
   assert.equal(res.status, 409);
   assert.equal(((await res.json()) as { error: string }).error, 'client_project');
 
-  res = await f.admin('POST', '/admin/work', { ...base, autoDeliver: true, originSessionId: 'sess-origin' });
+  res = await f.admin('POST', '/admin/work', { ...base, botId: 'dev', autoDeliver: true, originSessionId: 'sess-origin' });
   assert.equal(res.status, 201);
   const created = (await res.json()) as { id: number; status: string; autoDeliver: boolean; originSessionId: string };
   assert.equal(created.status, 'approved');
@@ -263,6 +263,24 @@ test('POST /admin/work validates autoDeliver, originSessionId, the flag and owne
   const plain = (await res.json()) as { id: number };
   assert.equal(f.ticket(plain.id).auto_deliver, 0);
   assert.equal(f.ticket(plain.id).origin_session_id, null);
+});
+
+test('auto delivery requires a bot ticket that will actually run', async () => {
+  const f = await fixture();
+  await f.admin('PATCH', '/admin/projects/p2', { autoDeliver: true });
+  const base = { projectId: 'p2', title: 'Auto task', brief: 'Do it', autoDeliver: true, originSessionId: 'sess-1' };
+
+  let res = await f.admin('POST', '/admin/work', base);
+  assert.equal(res.status, 400, 'no bot means no review handoff means no delivery');
+  assert.equal(((await res.json()) as { error: string }).error, 'bot_required');
+
+  res = await f.admin('POST', '/admin/work', { ...base, botId: 'review' });
+  assert.equal(res.status, 400, 'a review bot ticket never reviews itself');
+  assert.equal(((await res.json()) as { error: string }).error, 'bot_required');
+
+  res = await f.admin('POST', '/admin/work', { ...base, botId: 'dev', approve: false });
+  assert.equal(res.status, 400, 'an unapproved ticket parks in new where nothing runs it');
+  assert.equal(((await res.json()) as { error: string }).error, 'approve_required');
 });
 
 /* ——————————————————————— the verdict flow ——————————————————————— */
@@ -368,6 +386,96 @@ test('a verdict on a non-auto review changes nothing', async () => {
   assert.equal(f.ticket(review.id).status, 'review');
 });
 
+test('a verdict on a review the owner declined ships nothing', async () => {
+  const f = await fixture();
+  await f.admin('PATCH', '/admin/projects/p2', { autoDeliver: true });
+  const { id, reviewId, reviewRunId } = await f.runToReview();
+
+  // The owner declined the review between its claim and the report.
+  f.sql.prepare(`UPDATE tickets SET status = 'declined' WHERE id = ?`).run(reviewId);
+  const res = await f.verdict(reviewId, reviewRunId, { verdict: 'ship' });
+  assert.equal(res.status, 200);
+  const source = f.ticket(id);
+  assert.equal(source.status, 'review', 'a declined review lands nothing');
+  assert.equal(source.land_requested_at, null);
+});
+
+test('a verdict that lands after the source moved on is skipped, not shipped', async () => {
+  const f = await fixture();
+  await f.admin('PATCH', '/admin/projects/p2', { autoDeliver: true });
+  const { id, reviewId, reviewRunId } = await f.runToReview();
+
+  // The owner closed the source before the verdict report arrived.
+  f.sql.prepare(`UPDATE tickets SET status = 'done' WHERE id = ?`).run(id);
+  const res = await f.verdict(reviewId, reviewRunId, { verdict: 'ship' });
+  assert.equal(res.status, 200);
+  assert.equal(((await res.json()) as { autoDeliver: string | null }).autoDeliver, 'hold');
+  const source = f.ticket(id);
+  assert.equal(source.status, 'done', "the owner's decision stands");
+  assert.equal(source.land_requested_at, null, 'no land was requested');
+  assert.ok(f.notes(id).find((m) => String(m.body).includes('moved on')), 'the skipped verdict leaves a note');
+  assert.equal(f.ticket(reviewId).status, 'done', 'the review itself still closes');
+});
+
+test('a ship verdict holds when the project flag was switched off after the run', async () => {
+  const f = await fixture();
+  await f.admin('PATCH', '/admin/projects/p2', { autoDeliver: true });
+  const { id, reviewId, reviewRunId } = await f.runToReview();
+  await f.admin('PATCH', '/admin/projects/p2', { autoDeliver: false });
+
+  const res = await f.verdict(reviewId, reviewRunId, { verdict: 'ship' });
+  assert.equal(res.status, 200);
+  assert.equal(((await res.json()) as { autoDeliver: string | null }).autoDeliver, 'hold');
+  assert.equal(f.ticket(id).status, 'review', 'it waits for the owner instead of shipping');
+  assert.equal(f.ticket(id).land_requested_at, null);
+  assert.equal(f.ticket(reviewId).status, 'done');
+});
+
+test('a ship verdict holds when the project became client-owned', async () => {
+  const f = await fixture();
+  await f.admin('PATCH', '/admin/projects/p2', { autoDeliver: true });
+  const { id, reviewId, reviewRunId } = await f.runToReview();
+  f.sql.exec(`INSERT INTO user_projects (user_id, project_id) VALUES ('client', 'p2')`);
+
+  const res = await f.verdict(reviewId, reviewRunId, { verdict: 'ship' });
+  assert.equal(res.status, 200);
+  assert.equal(((await res.json()) as { autoDeliver: string | null }).autoDeliver, 'hold');
+  assert.equal(f.ticket(id).status, 'review');
+  assert.equal(f.ticket(id).land_requested_at, null);
+});
+
+test('moving an auto ticket to a project without the flag clears its delivery', async () => {
+  const f = await fixture();
+  await f.admin('PATCH', '/admin/projects/p2', { autoDeliver: true });
+  const { id, reviewId, reviewRunId } = await f.runToReview();
+
+  const res = await f.admin('PATCH', `/admin/tickets/${id}`, { projectId: 'p1' });
+  assert.equal(res.status, 200);
+  assert.equal(f.ticket(id).project_id, 'p1');
+  assert.equal(f.ticket(id).auto_deliver, 0, 'the destination never opted in, so the flag clears');
+
+  const verdictRes = await f.verdict(reviewId, reviewRunId, { verdict: 'ship' });
+  assert.equal(verdictRes.status, 200);
+  assert.equal(((await verdictRes.json()) as { autoDeliver: string | null }).autoDeliver, null);
+  assert.equal(f.ticket(id).status, 'review', 'the moved ticket waits for the owner like any other');
+});
+
+test('a ship verdict on a stale review run holds the source', async () => {
+  const f = await fixture();
+  await f.admin('PATCH', '/admin/projects/p2', { autoDeliver: true });
+  const { id, reviewId, reviewRunId } = await f.runToReview();
+
+  // A newer run started before this review's verdict arrived.
+  f.sql.prepare(`INSERT INTO ticket_runs (ticket_id, executor, status, started_at) VALUES (?, 'dsh', 'running', unixepoch())`).run(id);
+
+  const res = await f.verdict(reviewId, reviewRunId, { verdict: 'ship' });
+  assert.equal(res.status, 200);
+  assert.equal(((await res.json()) as { autoDeliver: string | null }).autoDeliver, 'hold');
+  assert.equal(f.ticket(id).status, 'review', 'a verdict on an old run ships nothing');
+  assert.equal(f.ticket(id).land_requested_at, null);
+  assert.ok(f.notes(id).find((m) => String(m.body).includes('older run')), 'the hold says why');
+});
+
 /* ——————————————————————— verdict validation ——————————————————————— */
 
 test('verdict values are validated and refused on non-review tickets', async () => {
@@ -429,7 +537,15 @@ test('a failed land returns an auto ticket to review; a successful one stays don
   const failed = f.ticket(id);
   assert.equal(failed.status, 'review', 'the failed land does not stay silently done');
   assert.equal(failed.land_requested_at, null);
+  assert.equal(failed.price_cents, null, 'the frozen bill unfreezes like a send-back');
   assert.ok(f.notes(id).find((m) => String(m.body).includes('Could not land')));
+
+  // The request is consumed: a second result — a late or duplicate report —
+  // must not move the ticket again.
+  const dup = await f.nodeCall('POST', `/node/land/${id}/result`, { ok: false, error: 'late dup' });
+  assert.equal(dup.status, 409);
+  assert.equal(((await dup.json()) as { error: string }).error, 'no_land_request');
+  assert.equal(f.ticket(id).status, 'review');
 
   const second = await f.runToReview();
   await f.verdict(second.reviewId, second.reviewRunId, { verdict: 'ship' });
@@ -451,4 +567,18 @@ test('a failed land on an ordinary done ticket leaves it done', async () => {
   const res = await f.nodeCall('POST', `/node/land/${id}/result`, { ok: false, error: 'push rejected' });
   assert.equal(res.status, 200);
   assert.equal(f.ticket(id).status, 'done', 'non-auto tickets keep the old behavior');
+});
+
+test('a land result with no pending request is rejected and moves nothing', async () => {
+  const f = await fixture();
+  f.sql.prepare(
+    `INSERT INTO tickets (user_id, project_id, title, status, kind, auto_deliver, created_at, updated_at)
+     VALUES ('admin', 'p2', 'Auto', 'done', 'system', 1, 1, 1)`,
+  ).run();
+  const id = Number((f.sql.prepare('SELECT last_insert_rowid() AS id').get() as { id: number }).id);
+  const res = await f.nodeCall('POST', `/node/land/${id}/result`, { ok: false, error: 'forged' });
+  assert.equal(res.status, 409);
+  assert.equal(((await res.json()) as { error: string }).error, 'no_land_request');
+  assert.equal(f.ticket(id).status, 'done', 'a report nobody asked for reopens nothing');
+  assert.ok(!f.notes(id).some((m) => String(m.body).includes('Could not land')), 'not even the note lands');
 });
