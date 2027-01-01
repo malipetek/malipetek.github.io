@@ -126,6 +126,11 @@ no session id (the pre-`--json` behaviour).
 - `node.id` — the stable name the queue knows this machine by (`macbook`, `g500`).
 - `node.capabilities` — extra capabilities beyond `os:<os>`, which is automatic.
 - `node.executors` — which to offer; default is whichever binaries are on PATH.
+- `executors.<name>.models` — the selectable model ids for that executor
+  (strings or `{ "id": "…" }`), reported in health and the only closed catalog
+  an admin override is checked against. Unset: `opencode` probes its own
+  `models` command; the rest report their configured/known model as an open
+  list.
 - `projects.<slug>.verify` — a command run in the worktree after the agent
   finishes. A failure marks the run failed. It comes from this file, never from
   the brief.
@@ -209,6 +214,28 @@ and the services it watches — Tailscale by default, or a `node.watch` list in
 the config (`[{ "name": "…", "process" | "launchd" | "systemd": "…" }]`). Both
 admin views show it per node, so a stopped process on the G500 is visible
 without a shell on it.
+
+Each executor entry also reports its models: `model` (the effective one, after
+any admin override), `provider` for the dsh native executors, `models` (the
+selectable ids), `modelsSource` (`config` | `cli` | `known` | `none`) and
+`modelsOpen` when the list cannot enumerate — only defaults are known, so any
+well-formed id may be chosen and a wrong one fails loudly in the run. The list
+comes from the config's `executors.<name>.models` when declared, an
+`opencode models` probe for that CLI (cached for 10 minutes; a failed probe
+falls back to the configured model and the list stays open), or the
+configured/known default; nothing paid is ever called on a heartbeat. The
+serialized `models` lists share a ~6 KB budget across executors — small
+catalogs keep their lists, the largest give way, and `modelsTotal` keeps the
+true count so a view can say "N more".
+
+Admin picks **one** model per executor (`overrides.models`, executor id →
+model id; `provider/model` for `dsh-go`/`dsh`, a bare id elsewhere) — a
+pick-one choice, not a multi-model allowlist. The node applies it on the next
+heartbeat to the run's executor config — a pick the catalog does not offer
+keeps the configured model and shows up as `modelOverride: { requested,
+applied: false, reason }` in the health report. Clearing the map restores the
+config defaults. `overrides.executors` still decides which executors are
+offered; a model choice never re-enables one.
 
 A node whose main loop stops turning (a land, build or sync that never
 returns) would keep its process alive while its heartbeat stops, and launchd

@@ -8,10 +8,11 @@
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { cpus, freemem, homedir, loadavg, networkInterfaces, platform, totalmem, uptime } from 'node:os';
-import { run } from './executors.mjs';
+import { MODEL_ID_RE, applyModelOverride, cleanModelIds, cleanModelOverrides, knownModels, run } from './executors.mjs';
 
 const VERSION_TTL_MS = 10 * 60_000;
 const versionCache = new Map(); // bin → { at, value }
+const catalogCache = new Map(); // bin → { at, value: { models, total } | null }
 
 /** Services worth watching on every node unless the config says otherwise. */
 export function defaultWatch() {
@@ -91,6 +92,112 @@ async function executorVersion(bin) {
 }
 
 /**
+ * `opencode models` prints one `provider/model` id per line — a local listing,
+ * no model calls. Cached like the version probe; any failure reads as "no
+ * list" and the caller falls back to the configured model.
+ */
+async function cliModels(bin) {
+  const hit = catalogCache.get(bin);
+  if (hit && Date.now() - hit.at < VERSION_TTL_MS) return hit.value;
+  let value = null;
+  try {
+    const res = await run(bin, ['models'], { signal: AbortSignal.timeout(15_000) });
+    if (res.code === 0) {
+      const ids = res.stdout.split('\n').map((l) => l.trim()).filter((l) => MODEL_ID_RE.test(l));
+      if (ids.length) value = { models: [...new Set(ids)].slice(0, MAX_MODELS), total: new Set(ids).size };
+    }
+  } catch {
+    /* a probe that cannot run just means no CLI list */
+  }
+  catalogCache.set(bin, { at: Date.now(), value });
+  return value;
+}
+
+const MAX_MODELS = 256;
+/**
+ * Serialized `models` ids across all executors stay under this many chars, so
+ * a node with several chatty CLIs cannot push the report over the Worker's
+ * health cap. The Worker trims again on its side as a backstop.
+ */
+export const MODELS_BUDGET_CHARS = 6_000;
+
+/**
+ * The models an executor offers, for the health report and for checking an
+ * admin's override: the config's `models` list when declared, an
+ * `opencode models` probe for that CLI, else the configured/known model.
+ * `open` marks a catalog that cannot enumerate — only defaults are known, so
+ * any well-formed override id is accepted. Everything is local and cached —
+ * no paid model API is ever called.
+ */
+export async function executorCatalog(name, ex = {}) {
+  const declared = cleanModelIds(ex.models);
+  if (declared.length) return { models: declared, source: 'config', open: false };
+  if (name === 'opencode') {
+    const probed = await cliModels(ex.bin ?? 'opencode');
+    if (probed) return { models: probed.models, total: probed.total, source: 'cli', open: false };
+  }
+  return { ...knownModels(name, ex), open: true };
+}
+
+/** The model an executor config will use, in override syntax (`provider/model` for dsh native). */
+function effectiveModel(name, ex) {
+  if (name === 'dsh-go' || name === 'dsh') {
+    return ex.provider && ex.model ? `${ex.provider}/${ex.model}` : (ex.model ?? null);
+  }
+  return ex.model ?? null;
+}
+
+/**
+ * Keep the serialized `models` lists under MODELS_BUDGET_CHARS. Small catalogs
+ * keep their lists; the largest give way first — deterministic, and only
+ * `models`/`modelsTotal` ever change: the effective `model`, version and every
+ * other health field are untouched.
+ */
+function trimModelLists(executors) {
+  const entries = Object.values(executors).filter((e) => Array.isArray(e.models));
+  entries.sort((a, b) => a.models.length - b.models.length);
+  const size = (ids) => JSON.stringify(ids).length;
+  let used = 0;
+  for (const entry of entries) {
+    const ids = entry.models;
+    if (used + size(ids) <= MODELS_BUDGET_CHARS) {
+      used += size(ids);
+      continue;
+    }
+    let keep = 0;
+    while (keep < ids.length && used + size(ids.slice(0, keep + 1)) <= MODELS_BUDGET_CHARS) keep += 1;
+    if (keep < ids.length) {
+      entry.models = ids.slice(0, keep);
+      entry.modelsTotal = Math.max(entry.modelsTotal ?? 0, ids.length);
+    }
+    used += size(entry.models);
+  }
+}
+
+/** One executor's health entry: binary/version as before, plus its models. */
+async function executorHealth(name, ex, chosen) {
+  const [ver, catalog] = await Promise.all([executorVersion(ex.bin), executorCatalog(name, ex)]);
+  let eff = ex;
+  let modelOverride;
+  if (chosen) {
+    const applied = applyModelOverride(name, ex, chosen, catalog);
+    if (applied.applied) eff = applied.config;
+    else modelOverride = { requested: chosen, applied: false, reason: applied.reason };
+  }
+  return {
+    bin: ex.bin,
+    ...ver,
+    model: effectiveModel(name, eff),
+    ...(eff.provider ? { provider: eff.provider } : {}),
+    models: catalog.models,
+    modelsSource: catalog.source,
+    ...(catalog.open ? { modelsOpen: true } : {}),
+    ...(catalog.total > catalog.models.length ? { modelsTotal: catalog.total } : {}),
+    ...(modelOverride ? { modelOverride } : {}),
+  };
+}
+
+/**
  * Memory headroom as a percentage. On macOS `freemem()` leaves out the file
  * cache and reads near zero on a healthy machine, so ask the kernel's own
  * pressure level instead.
@@ -121,13 +228,16 @@ function supervisor() {
 /**
  * The full report.
  * @param config - the node config (executors, watch list, worktree root).
- * @param state - `{ startedAt, lastError, version }` from the running node.
+ * @param state - `{ startedAt, lastError, version, modelOverrides? }` from the
+ *   running node; `modelOverrides` is the admin's `overrides.models` map.
  */
 export async function health(config, state) {
+  const chosen = cleanModelOverrides(state.modelOverrides);
   const executors = {};
   for (const [name, ex] of Object.entries(config.executors)) {
-    executors[name] = { bin: ex.bin, ...(await executorVersion(ex.bin)) };
+    executors[name] = await executorHealth(name, ex, chosen[name]);
   }
+  trimModelLists(executors);
   const watch = config.watch ?? defaultWatch();
   const services = await Promise.all(watch.map(service));
   const tailscaleIp = Object.values(networkInterfaces())

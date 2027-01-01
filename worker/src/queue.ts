@@ -301,6 +301,46 @@ export interface NodeReport {
 
 const MAX_HEALTH_CHARS = 16_000;
 
+/**
+ * An oversized health report loses only its executor model catalogs, never the
+ * whole report: pop ids off the largest `models` arrays (keeping each
+ * executor's effective `model`, `ok`/`version`, and raising `modelsTotal` so
+ * the views can say "N more") until the JSON fits. Anything still too big —
+ * a pathological non-model payload — falls back to the error stub.
+ */
+function trimHealthModels(health: Record<string, unknown>): Record<string, unknown> {
+  const executors = health.executors;
+  if (!executors || typeof executors !== 'object' || Array.isArray(executors)) return health;
+  const out: Record<string, unknown> = { ...health };
+  const trimmed: Record<string, Record<string, unknown>> = {};
+  const shown = new Map<string, number>();
+  for (const [name, entry] of Object.entries(executors as Record<string, unknown>)) {
+    const e = entry && typeof entry === 'object' ? { ...(entry as Record<string, unknown>) } : entry;
+    trimmed[name] = e as Record<string, unknown>;
+    const models = (e as { models?: unknown })?.models;
+    if (Array.isArray(models)) {
+      (e as { models: unknown[] }).models = [...models];
+      shown.set(name, models.length);
+    }
+  }
+  out.executors = trimmed;
+  const fits = () => JSON.stringify(out).length <= MAX_HEALTH_CHARS;
+  while (!fits()) {
+    let biggest: { name: string; models: unknown[] } | null = null;
+    for (const [name, e] of Object.entries(trimmed)) {
+      const models = e.models as unknown[] | undefined;
+      if (Array.isArray(models) && models.length && (!biggest || models.length > biggest.models.length)) {
+        biggest = { name, models };
+      }
+    }
+    if (!biggest) break;
+    biggest.models.pop();
+    const e = trimmed[biggest.name];
+    e.modelsTotal = Math.max(Number(e.modelsTotal) || 0, shown.get(biggest.name) ?? 0);
+  }
+  return out;
+}
+
 /** Node settings Ali may set from an admin view. */
 export interface NodeOverrides {
   slots?: number;
@@ -308,6 +348,32 @@ export interface NodeOverrides {
   executors?: string[];
   /** Mail Ali when this node has been offline this many minutes. 0 or absent = never. */
   alertOfflineMinutes?: number;
+  /**
+   * Per-executor model choice for Fleet work: executor id → model id
+   * (`provider/model` for the dsh native executors, a bare id elsewhere). The
+   * node applies it on the next heartbeat; a model the node does not offer
+   * falls back to the configured one and says so in its health report.
+   */
+  models?: Record<string, string>;
+}
+
+/**
+ * A model id in override syntax — the same shape the fleet node accepts.
+ * Every `/`-separated segment must be non-empty, so `foo/`, `a//b` and `/a`
+ * never split into an empty model at run time.
+ */
+const MODEL_ID_RE = /^(?=.{1,120}$)[A-Za-z0-9][A-Za-z0-9._:@+-]*(\/[A-Za-z0-9][A-Za-z0-9._:@+-]*)*$/;
+
+/** An executor→model map, or null when any entry is malformed. */
+function cleanModelOverrides(value: unknown): Record<string, string> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const out: Record<string, string> = {};
+  for (const [name, id] of Object.entries(value)) {
+    if (!(EXECUTORS as readonly string[]).includes(name)) return null;
+    if (typeof id !== 'string' || !MODEL_ID_RE.test(id)) return null;
+    out[name] = id;
+  }
+  return out;
 }
 
 /** Validate an overrides patch. null values clear a setting. */
@@ -334,6 +400,14 @@ export function cleanOverrides(body: unknown, current: NodeOverrides): NodeOverr
     if (v === null || v === 0) delete out.alertOfflineMinutes;
     else if (typeof v === 'number' && Number.isInteger(v) && v > 0 && v <= 10080) out.alertOfflineMinutes = v;
     else return null;
+  }
+  if ('models' in raw) {
+    if (raw.models === null) delete out.models;
+    else {
+      const models = cleanModelOverrides(raw.models);
+      if (!models) return null;
+      out.models = models;
+    }
   }
   return out;
 }
@@ -366,7 +440,7 @@ export function cleanNodeReport(body: unknown): NodeReport | null {
     version: str(raw.version, 40),
     health: (() => {
       if (!raw.health || typeof raw.health !== 'object') return '{}';
-      const text = JSON.stringify(raw.health);
+      const text = JSON.stringify(trimHealthModels(raw.health as Record<string, unknown>));
       return text.length <= MAX_HEALTH_CHARS ? text : JSON.stringify({ error: 'health report too large' });
     })(),
   };

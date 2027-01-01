@@ -528,6 +528,104 @@ export const DSH_MODELS = {
   dsh: { provider: 'deepseek-official', model: 'deepseek-flash' },
 };
 
+/* ——————————————————————— models ——————————————————————— */
+
+/**
+ * A model id the node accepts, in override syntax: `provider/model` for the
+ * dsh native executors, a bare id everywhere else (`claude-opus-4-5`,
+ * `swe-2-high`, `opencode/deepseek-v4.1-flash-free`). Every `/`-separated
+ * segment must be non-empty, so `foo/`, `a//b` and `/a` never split into an
+ * empty model at run time. The Worker validates the same pattern.
+ */
+export const MODEL_ID_RE = /^(?=.{1,120}$)[A-Za-z0-9][A-Za-z0-9._:@+-]*(\/[A-Za-z0-9][A-Za-z0-9._:@+-]*)*$/;
+
+const MAX_MODELS = 256;
+
+/** Normalize a config `models` declaration (strings or `{id}`) to bounded ids. */
+export function cleanModelIds(value) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  for (const item of value) {
+    const id = typeof item === 'string' ? item.trim() : typeof item?.id === 'string' ? item.id.trim() : '';
+    if (MODEL_ID_RE.test(id) && !out.includes(id)) out.push(id);
+    if (out.length >= MAX_MODELS) break;
+  }
+  return out;
+}
+
+/** The dsh executors that pin a native provider+model through the overlay. */
+const DSH_NATIVE = new Set(['dsh-go', 'dsh']);
+
+/**
+ * The models an executor can be pointed at, from its config and the known
+ * defaults — no probing. `source` says where the list came from, so the health
+ * report can be honest about executors that cannot enumerate their models.
+ */
+export function knownModels(name, ex = {}) {
+  const declared = cleanModelIds(ex.models);
+  if (declared.length) return { models: declared, source: 'config' };
+  if (DSH_NATIVE.has(name)) {
+    const pair = ex.provider && ex.model ? `${ex.provider}/${ex.model}` : ex.model;
+    return pair ? { models: [pair], source: 'config' } : { models: [], source: 'none' };
+  }
+  if (name.startsWith('dsh-')) {
+    const model = ex.model ?? DSH_AGENTS[name.slice(4)]?.model;
+    return model ? { models: [model], source: 'known' } : { models: [], source: 'none' };
+  }
+  return ex.model ? { models: [ex.model], source: 'config' } : { models: [], source: 'none' };
+}
+
+/**
+ * Whether `modelId` may be selected for `name`. `catalog` is
+ * `{ models, open }`: `open` means the executor cannot enumerate its models
+ * (only the configured default is known), so any well-formed id is accepted
+ * and a wrong one fails loudly in the run. A closed catalog — a declared
+ * config list or a CLI probe — must contain the id; for the dsh native
+ * executors a bare model on the configured provider also passes.
+ */
+export function modelAllowed(name, ex, modelId, catalog = {}) {
+  const ids = catalog.models ?? [];
+  if (catalog.open || !ids.length) return true;
+  if (ids.includes(modelId)) return true;
+  return DSH_NATIVE.has(name) && ex.provider && !modelId.includes('/') && ids.includes(`${ex.provider}/${modelId}`);
+}
+
+/**
+ * The executor config with an admin-chosen model applied, or the base config
+ * when the choice is not allowed. Pure — the caller reports rejections.
+ * @returns `{{ config, applied: boolean, reason?: string }}`
+ */
+export function applyModelOverride(name, ex = {}, modelId, catalog = {}) {
+  if (typeof modelId !== 'string' || !MODEL_ID_RE.test(modelId)) return { config: ex, applied: false, reason: 'invalid' };
+  if (!modelAllowed(name, ex, modelId, catalog)) return { config: ex, applied: false, reason: 'not-offered' };
+  if (DSH_NATIVE.has(name)) {
+    const next = { ...ex };
+    const slash = modelId.indexOf('/');
+    if (slash > 0) {
+      next.provider = modelId.slice(0, slash);
+      next.model = modelId.slice(slash + 1);
+    } else {
+      next.model = modelId;
+    }
+    return { config: next, applied: true };
+  }
+  return { config: { ...ex, model: modelId }, applied: true };
+}
+
+/**
+ * The `overrides.models` map, sanitized: executor ids this node knows and
+ * model-id-shaped strings only. Anything else is dropped, never fatal — the
+ * Worker validates the same shape before it is stored.
+ */
+export function cleanModelOverrides(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const out = {};
+  for (const [name, id] of Object.entries(value)) {
+    if (EXECUTORS[name] && typeof id === 'string' && MODEL_ID_RE.test(id)) out[name] = id;
+  }
+  return out;
+}
+
 /* ——————————————————————— router ——————————————————————— */
 
 /** What the router is told. Flash is the default; Opus has to be earned. */
