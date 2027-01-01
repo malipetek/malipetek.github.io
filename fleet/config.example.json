@@ -34,6 +34,7 @@
   "everyapp": { "bin": "npx", "version": "0.4.3" },
 
   "claude": { "bin": "claude", "maxBudgetUsd": 5 },
+  "//executors.models": "Optional per executor: the selectable model ids, e.g. \"dsh\": { \"models\": [\"deepseek-official/deepseek-flash\", \"opencode-go/deepseek-v4.1-flash\"] }. Reported in health; a declared list is the closed catalog admin model overrides are checked against. Unset, opencode probes `opencode models` and the rest report their configured model as an open list.",
   "executors": {
     "opencode": { "bin": "opencode" },
     "dsh": { "bin": "dsh", "profile": "headless" },

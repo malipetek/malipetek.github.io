@@ -43,9 +43,9 @@ import { discardDir } from './discard.mjs';
 import { housekeep } from './upkeep.mjs';
 import { homedir, hostname, platform } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { ACCOUNT, DSH_FAMILY, DSH_MODELS, EXECUTORS, NEVER_PASS_ENV, agentProfileReady, fallbackChain, findSessionLog, isQuotaError, routeTask, run } from './executors.mjs';
+import { ACCOUNT, DSH_FAMILY, DSH_MODELS, EXECUTORS, NEVER_PASS_ENV, agentProfileReady, applyModelOverride, cleanModelOverrides, fallbackChain, findSessionLog, isQuotaError, routeTask, run } from './executors.mjs';
 import { landWork, mainBranch, pushTarget, shareWork } from './share.mjs';
-import { health } from './health.mjs';
+import { executorCatalog, health } from './health.mjs';
 import { FINISH_PROMPT, REVIEW_DIR, buildFollowUp, hasReport, buildPrompt, connectorProxySection, credentialSection, deploySection, factorySection, reviewSummary } from './prompt.mjs';
 import { connectorProxyEnv } from './connector-proxy.mjs';
 import { capture, simulatorShot } from './shot.mjs';
@@ -1752,6 +1752,29 @@ class Node {
     return [...new Set([`os:${OS}`, ...extra.filter((c) => !c.startsWith('os:'))])];
   }
 
+  /**
+   * The config a run uses: the file's config with the admin's per-executor
+   * model choices (`overrides.models`) applied. A choice the executor's
+   * catalog does not offer falls back to the configured model — the health
+   * report carries the rejection, so nothing runs a model nobody can see.
+   */
+  async runConfig() {
+    const chosen = cleanModelOverrides(this.overrides?.models);
+    if (!Object.keys(chosen).length) return this.config;
+    const executors = {};
+    for (const [name, ex] of Object.entries(this.config.executors)) {
+      if (!chosen[name]) {
+        executors[name] = ex;
+        continue;
+      }
+      const catalog = await executorCatalog(name, ex);
+      const applied = applyModelOverride(name, ex, chosen[name], catalog);
+      executors[name] = applied.applied ? applied.config : ex;
+      if (!applied.applied) log(`model override for ${name} (${chosen[name]}) is not offered (${applied.reason}); using the configured model`);
+    }
+    return { ...this.config, executors };
+  }
+
   describe() {
     return {
       id: this.config.nodeId,
@@ -1769,7 +1792,7 @@ class Node {
   async report() {
     // A step that hung within the hour is news; an older one is history.
     const stuck = loop.stuck && Date.now() - loop.stuck.at < 60 * 60_000 ? loop.stuck : null;
-    const state = { startedAt: this.startedAt, lastError: this.lastError, version: VERSION, signedOut: lastSignedOut, lastUpkeep: this.lastUpkeep, stuck };
+    const state = { startedAt: this.startedAt, lastError: this.lastError, version: VERSION, signedOut: lastSignedOut, lastUpkeep: this.lastUpkeep, stuck, modelOverrides: this.overrides.models };
     let report = null;
     try {
       report = await health(this.config, state);
@@ -2004,7 +2027,7 @@ class Node {
       try {
         report = controller.signal.aborted
           ? { ok: false, summary: `Stopped: ${controller.signal.reason ?? 'cancelled'}.`, executor }
-          : await work(this.config, claim, controller.signal, this.executors, checkpoints.steps);
+          : await work(await this.runConfig(), claim, controller.signal, this.executors, checkpoints.steps);
       } catch (error) {
         report = { ok: false, summary: `Node ${this.config.nodeId} error: ${error.message}`, executor };
         steps.push('error', `Node error: ${error.message}`);

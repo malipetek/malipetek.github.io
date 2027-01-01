@@ -35,7 +35,7 @@ import {
 } from '../src/device.ts';
 import { createSession, SESSION_TTL_SECONDS } from '../src/sessions.ts';
 import { portal } from '../src/portal.ts';
-import { budgetLeft, cleanExecutorPin, cleanNodeReport, CLIENT_EXECUTOR, EXECUTOR_CATALOG } from '../src/queue.ts';
+import { budgetLeft, cleanExecutorPin, cleanNodeReport, cleanOverrides, CLIENT_EXECUTOR, EXECUTOR_CATALOG } from '../src/queue.ts';
 import { firstPreviewDecision, limitCentsFor } from '../src/firstPreview.ts';
 import { PORTAL_INSTRUCTIONS, toolsFor } from '../src/kb.ts';
 import { billOf } from '../../src/lib/pricing.js';
@@ -491,6 +491,46 @@ test('executors: the Harness-hosted executors are known, client work stays on cl
   assert.equal(CLIENT_EXECUTOR, 'dsh-go');
   const node = cleanNodeReport({ id: 'g500', executors: ['claude', 'dsh-claude', 'dsh-opencode', 'made-up'] });
   assert.deepEqual(node?.executors, ['claude', 'dsh-claude', 'dsh-opencode']);
+});
+
+test('node overrides: models maps known executors to model ids', () => {
+  const current = { slots: 2, executors: ['dsh-go'] };
+  const merged = cleanOverrides(
+    { models: { 'dsh-claude': 'opus', claude: 'claude-opus-4-5', 'dsh-go': 'opencode-go/deepseek-v4.1-flash' } },
+    current,
+  );
+  assert.deepEqual(merged, {
+    slots: 2,
+    executors: ['dsh-go'],
+    models: { 'dsh-claude': 'opus', claude: 'claude-opus-4-5', 'dsh-go': 'opencode-go/deepseek-v4.1-flash' },
+  });
+  // models replaces the whole map, like executors replaces the list.
+  const replaced = cleanOverrides({ models: { devin: 'swe-2-high' } }, merged!);
+  assert.deepEqual(replaced?.models, { devin: 'swe-2-high' });
+  // null clears; an empty object clears every choice too.
+  assert.equal(cleanOverrides({ models: null }, merged!)?.models, undefined);
+  assert.deepEqual(cleanOverrides({ models: {} }, merged!)?.models, {});
+});
+
+test('node overrides: malformed models reject the patch, not the stored overrides', () => {
+  const current = { slots: 2, models: { claude: 'opus' } };
+  for (const bad of [
+    'opus',
+    ['claude'],
+    { madeup: 'x' },
+    { claude: '' },
+    { claude: 'has space' },
+    { claude: 'semi;colon' },
+    { claude: 42 },
+    { claude: null },
+    { claude: `m${'x'.repeat(121)}` },
+  ]) {
+    assert.equal(cleanOverrides({ models: bad }, current), null, JSON.stringify(bad));
+  }
+  // A bad models field does not corrupt the rest of the patch either: the
+  // whole patch is refused, so slots and stored models stay as they were.
+  assert.equal(cleanOverrides({ slots: 4, models: 'nope' }, current), null);
+  assert.deepEqual(current, { slots: 2, models: { claude: 'opus' } });
 });
 
 /* —— marketing: copy, lists and the clock —— */

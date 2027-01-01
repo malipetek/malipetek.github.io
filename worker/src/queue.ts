@@ -308,6 +308,28 @@ export interface NodeOverrides {
   executors?: string[];
   /** Mail Ali when this node has been offline this many minutes. 0 or absent = never. */
   alertOfflineMinutes?: number;
+  /**
+   * Per-executor model choice for Fleet work: executor id → model id
+   * (`provider/model` for the dsh native executors, a bare id elsewhere). The
+   * node applies it on the next heartbeat; a model the node does not offer
+   * falls back to the configured one and says so in its health report.
+   */
+  models?: Record<string, string>;
+}
+
+/** A model id in override syntax — the same shape the fleet node accepts. */
+const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,119}$/;
+
+/** An executor→model map, or null when any entry is malformed. */
+function cleanModelOverrides(value: unknown): Record<string, string> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const out: Record<string, string> = {};
+  for (const [name, id] of Object.entries(value)) {
+    if (!(EXECUTORS as readonly string[]).includes(name)) return null;
+    if (typeof id !== 'string' || !MODEL_ID_RE.test(id)) return null;
+    out[name] = id;
+  }
+  return out;
 }
 
 /** Validate an overrides patch. null values clear a setting. */
@@ -334,6 +356,14 @@ export function cleanOverrides(body: unknown, current: NodeOverrides): NodeOverr
     if (v === null || v === 0) delete out.alertOfflineMinutes;
     else if (typeof v === 'number' && Number.isInteger(v) && v > 0 && v <= 10080) out.alertOfflineMinutes = v;
     else return null;
+  }
+  if ('models' in raw) {
+    if (raw.models === null) delete out.models;
+    else {
+      const models = cleanModelOverrides(raw.models);
+      if (!models) return null;
+      out.models = models;
+    }
   }
   return out;
 }
