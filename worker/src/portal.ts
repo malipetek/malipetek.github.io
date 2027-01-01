@@ -152,7 +152,7 @@ import { listNativeOAuthProviders, startNativeOAuth } from './nativeOAuth.ts';
 import { accessRequestMail, agentLinks, googleIdentityEmail, inviteAgentPrompt, inviteFields, keyAgentPrompt } from './invite.ts';
 import { registerProjectCollaborationRoutes } from './projectCollaboration.ts';
 import { portalBotsFor, registerBotAdminRoutes, type PortalBotView } from './botsAdmin.ts';
-import { ensureRepo, useClientRepo, installationToken, verifyProjectGitHub } from './ghapp.ts';
+import { ensureRepo, normalizeGitHubRepo, useClientRepo, installationToken, verifyProjectGitHub } from './ghapp.ts';
 import { accessFor, authorizeWorkbenchRoute, canWorkProject, isSuperAdmin, ownsProject, projectClientOwned, projectScope, sealProjectSecret, openProjectSecret } from './projectAccess.ts';
 import { hasVaultKey } from './vault.ts';
 import { moveSite, moveTicket, promotePrimary } from './move.ts';
@@ -3505,6 +3505,36 @@ async function loadTicket(c: Ctx, admin: boolean) {
   return linked ? ticket : null;
 }
 
+/**
+ * A ticket a run is working on right now: in progress, or holding a run that
+ * has not finished. Its project must not move under it — the run's land step
+ * reads the ticket's project for the repo to push to.
+ */
+async function ticketRunActive(env: Env, ticket: { id: number; status: string }): Promise<boolean> {
+  if (ticket.status === 'in_progress') return true;
+  const run = await env.DB.prepare(
+    `SELECT 1 AS ok FROM ticket_runs WHERE ticket_id = ? AND status = 'running' AND finished_at IS NULL LIMIT 1`,
+  )
+    .bind(ticket.id)
+    .first<{ ok: number }>();
+  return Boolean(run);
+}
+
+/** The same guard for a whole project: any ticket mid-run freezes its repo. */
+async function projectRunActive(env: Env, projectId: string): Promise<boolean> {
+  const row = await env.DB.prepare(
+    `SELECT 1 AS ok FROM tickets t
+      WHERE t.project_id = ?
+        AND (t.status = 'in_progress'
+             OR EXISTS (SELECT 1 FROM ticket_runs r
+                         WHERE r.ticket_id = t.id AND r.status = 'running' AND r.finished_at IS NULL))
+      LIMIT 1`,
+  )
+    .bind(projectId)
+    .first<{ ok: number }>();
+  return Boolean(row);
+}
+
 portal.get('/portal/tickets/:id', async (c) => {
   const ticket = await loadTicket(c, false);
   if (!ticket) return reply(c, { error: 'not_found' }, 404);
@@ -4428,6 +4458,10 @@ portal.patch('/admin/tickets/:id', async (c) => {
   }
 
   if (projectId !== undefined && !isSuperAdmin(c.get('user')) && !await canWorkProject(env, c.get('user'), projectId)) return reply(c, { error: 'forbidden' }, 403);
+  // A project move mid-run would point the run's land step at another repo.
+  if (projectId !== undefined && projectId !== ticket.project_id && await ticketRunActive(env, ticket)) {
+    return reply(c, { error: 'run_active' }, 409);
+  }
   const effectiveProject = projectId !== undefined ? projectId : ticket.project_id;
   let siteId: string | null | undefined;
   if (body?.siteId !== undefined) {
@@ -6182,6 +6216,13 @@ portal.put('/admin/projects/:id/repo', async (c) => {
   const repo = cleanRepo(body?.repo);
   if (!repo || /^https:\/\/[^/]*@/i.test(repo)) return reply(c, { error: 'bad_repo' }, 400);
   const id = c.req.param('id');
+  const project = await c.env.DB.prepare('SELECT repo FROM projects WHERE id = ?').bind(id).first<{ repo: string | null }>();
+  if (!project) return reply(c, { error: 'not_found' }, 404);
+  // verifyProjectGitHub persists the normalized repo; a real change freezes
+  // while any of the project's tickets has a run in flight.
+  if ((normalizeGitHubRepo(repo) ?? repo) !== project.repo && await projectRunActive(c.env, id)) {
+    return reply(c, { error: 'run_active' }, 409);
+  }
   const checked = await verifyProjectGitHub(c.env, id, { repo, probeApi: true, persist: true });
   if (!checked) return reply(c, { error: 'not_found' }, 404);
   // An allocating site was waiting for exactly this.
