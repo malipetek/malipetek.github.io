@@ -524,6 +524,10 @@ test('node overrides: malformed models reject the patch, not the stored override
     { claude: 42 },
     { claude: null },
     { claude: `m${'x'.repeat(121)}` },
+    { claude: 'foo/' },
+    { claude: 'a//b' },
+    { claude: '/a' },
+    { claude: 'a/b/' },
   ]) {
     assert.equal(cleanOverrides({ models: bad }, current), null, JSON.stringify(bad));
   }
@@ -531,6 +535,35 @@ test('node overrides: malformed models reject the patch, not the stored override
   // whole patch is refused, so slots and stored models stay as they were.
   assert.equal(cleanOverrides({ slots: 4, models: 'nope' }, current), null);
   assert.deepEqual(current, { slots: 2, models: { claude: 'opus' } });
+});
+
+test('node report: an oversized health trims model catalogs, not the report', () => {
+  // Two chatty executors would push health past the 16 KB cap; the report
+  // keeps every field and only shortens `models`, raising `modelsTotal`.
+  const ids = (n: number, prefix: string) => Array.from({ length: n }, (_, i) => `${prefix}/model-${i}-${'x'.repeat(20)}`);
+  const node = cleanNodeReport({
+    id: 'g500',
+    health: {
+      executors: {
+        opencode: { ok: true, version: '1.0', model: 'prov/a', models: ids(500, 'prov'), modelsSource: 'cli' },
+        claude: { ok: true, version: '2.0', model: 'claude-y', models: ['claude-y'], modelsSource: 'config' },
+      },
+      system: { hostname: 'g500', load: [0.1, 0.2, 0.3] },
+    },
+  });
+  assert.ok(node);
+  assert.ok(node!.health.length <= 16_000, `health is ${node!.health.length} chars`);
+  const health = JSON.parse(node!.health);
+  assert.equal(health.system.hostname, 'g500');
+  assert.equal(health.executors.opencode.model, 'prov/a');
+  assert.equal(health.executors.opencode.ok, true);
+  assert.ok(health.executors.opencode.models.length < 500);
+  assert.equal(health.executors.opencode.modelsTotal, 500);
+  assert.deepEqual(health.executors.claude.models, ['claude-y']);
+
+  // A payload that is too big even without catalogs still gets the stub.
+  const huge = cleanNodeReport({ id: 'g500', health: { note: 'x'.repeat(20_000) } });
+  assert.equal(huge?.health, '{"error":"health report too large"}');
 });
 
 /* —— marketing: copy, lists and the clock —— */

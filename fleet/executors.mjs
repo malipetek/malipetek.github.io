@@ -533,9 +533,11 @@ export const DSH_MODELS = {
 /**
  * A model id the node accepts, in override syntax: `provider/model` for the
  * dsh native executors, a bare id everywhere else (`claude-opus-4-5`,
- * `swe-2-high`, `opencode/deepseek-v4.1-flash-free`).
+ * `swe-2-high`, `opencode/deepseek-v4.1-flash-free`). Every `/`-separated
+ * segment must be non-empty, so `foo/`, `a//b` and `/a` never split into an
+ * empty model at run time. The Worker validates the same pattern.
  */
-export const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,119}$/;
+export const MODEL_ID_RE = /^(?=.{1,120}$)[A-Za-z0-9][A-Za-z0-9._:@+-]*(\/[A-Za-z0-9][A-Za-z0-9._:@+-]*)*$/;
 
 const MAX_MODELS = 256;
 

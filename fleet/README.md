@@ -221,16 +221,21 @@ selectable ids), `modelsSource` (`config` | `cli` | `known` | `none`) and
 `modelsOpen` when the list cannot enumerate — only defaults are known, so any
 well-formed id may be chosen and a wrong one fails loudly in the run. The list
 comes from the config's `executors.<name>.models` when declared, an
-`opencode models` probe for that CLI (cached, local, no model calls), or the
-configured/known default; nothing paid is ever called on a heartbeat.
+`opencode models` probe for that CLI (cached for 10 minutes; a failed probe
+falls back to the configured model and the list stays open), or the
+configured/known default; nothing paid is ever called on a heartbeat. The
+serialized `models` lists share a ~6 KB budget across executors — small
+catalogs keep their lists, the largest give way, and `modelsTotal` keeps the
+true count so a view can say "N more".
 
-Admin can also pick a model per executor (`overrides.models`, executor id →
-model id; `provider/model` for `dsh-go`/`dsh`, a bare id elsewhere). The node
-applies it on the next heartbeat to the run's executor config — a pick the
-catalog does not offer keeps the configured model and shows up as
-`modelOverride: { requested, applied: false, reason }` in the health report.
-Clearing the map restores the config defaults. `overrides.executors` still
-decides which executors are offered; a model choice never re-enables one.
+Admin picks **one** model per executor (`overrides.models`, executor id →
+model id; `provider/model` for `dsh-go`/`dsh`, a bare id elsewhere) — a
+pick-one choice, not a multi-model allowlist. The node applies it on the next
+heartbeat to the run's executor config — a pick the catalog does not offer
+keeps the configured model and shows up as `modelOverride: { requested,
+applied: false, reason }` in the health report. Clearing the map restores the
+config defaults. `overrides.executors` still decides which executors are
+offered; a model choice never re-enables one.
 
 A node whose main loop stops turning (a land, build or sync that never
 returns) would keep its process alive while its heartbeat stops, and launchd

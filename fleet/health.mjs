@@ -114,6 +114,12 @@ async function cliModels(bin) {
 }
 
 const MAX_MODELS = 256;
+/**
+ * Serialized `models` ids across all executors stay under this many chars, so
+ * a node with several chatty CLIs cannot push the report over the Worker's
+ * health cap. The Worker trims again on its side as a backstop.
+ */
+export const MODELS_BUDGET_CHARS = 6_000;
 
 /**
  * The models an executor offers, for the health report and for checking an
@@ -139,6 +145,33 @@ function effectiveModel(name, ex) {
     return ex.provider && ex.model ? `${ex.provider}/${ex.model}` : (ex.model ?? null);
   }
   return ex.model ?? null;
+}
+
+/**
+ * Keep the serialized `models` lists under MODELS_BUDGET_CHARS. Small catalogs
+ * keep their lists; the largest give way first — deterministic, and only
+ * `models`/`modelsTotal` ever change: the effective `model`, version and every
+ * other health field are untouched.
+ */
+function trimModelLists(executors) {
+  const entries = Object.values(executors).filter((e) => Array.isArray(e.models));
+  entries.sort((a, b) => a.models.length - b.models.length);
+  const size = (ids) => JSON.stringify(ids).length;
+  let used = 0;
+  for (const entry of entries) {
+    const ids = entry.models;
+    if (used + size(ids) <= MODELS_BUDGET_CHARS) {
+      used += size(ids);
+      continue;
+    }
+    let keep = 0;
+    while (keep < ids.length && used + size(ids.slice(0, keep + 1)) <= MODELS_BUDGET_CHARS) keep += 1;
+    if (keep < ids.length) {
+      entry.models = ids.slice(0, keep);
+      entry.modelsTotal = Math.max(entry.modelsTotal ?? 0, ids.length);
+    }
+    used += size(entry.models);
+  }
 }
 
 /** One executor's health entry: binary/version as before, plus its models. */
@@ -204,6 +237,7 @@ export async function health(config, state) {
   for (const [name, ex] of Object.entries(config.executors)) {
     executors[name] = await executorHealth(name, ex, chosen[name]);
   }
+  trimModelLists(executors);
   const watch = config.watch ?? defaultWatch();
   const services = await Promise.all(watch.map(service));
   const tailscaleIp = Object.values(networkInterfaces())

@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { applyModelOverride, cleanModelOverrides, knownModels } from './executors.mjs';
-import { executorCatalog, health } from './health.mjs';
+import { executorCatalog, health, MODELS_BUDGET_CHARS } from './health.mjs';
 
 test('knownModels: config declaration wins, then known defaults', () => {
   assert.deepEqual(knownModels('dsh-go', { provider: 'opencode-go', model: 'deepseek-v4.1-flash' }), {
@@ -57,7 +57,7 @@ test('applyModelOverride: bad or unoffered choices keep the configured model', (
   assert.equal(other.reason, 'not-offered');
   assert.equal(other.config, ex);
   // Malformed ids never apply, open catalog or not.
-  for (const bad of ['', 'has space', 'semi;colon', 'x'.repeat(130), 42]) {
+  for (const bad of ['', 'has space', 'semi;colon', 'x'.repeat(130), 42, 'foo/', 'a//b', '/a', 'a/b/']) {
     const r = applyModelOverride('claude', {}, bad, { models: [], open: true });
     assert.equal(r.applied, false, JSON.stringify(bad));
     assert.equal(r.reason, 'invalid');
@@ -72,7 +72,7 @@ test('cleanModelOverrides: only known executors and model-shaped ids survive', (
   assert.deepEqual(cleanModelOverrides('x'), {});
   assert.deepEqual(cleanModelOverrides(['claude']), {});
   assert.deepEqual(
-    cleanModelOverrides({ claude: 'opus', madeup: 'x', 'dsh-go': 'opencode-go/x', devin: 'bad id' }),
+    cleanModelOverrides({ claude: 'opus', madeup: 'x', 'dsh-go': 'opencode-go/x', devin: 'bad id', opencode: 'a//b' }),
     { claude: 'opus', 'dsh-go': 'opencode-go/x' },
   );
 });
@@ -156,4 +156,31 @@ test('health: executors report model, models and the effective override', async 
   const plain = await health(config, { ...state, modelOverrides: undefined });
   assert.equal(plain.executors.claude.model, 'claude-opus-4-5');
   assert.equal(plain.executors.claude.modelOverride, undefined);
+});
+
+test('health: serialized model lists stay under the aggregate budget', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-budget-'));
+  // A chatty CLI catalog (~7 KB serialized) would push the report over the
+  // Worker's cap on its own; the node trims it before sending.
+  const many = Array.from({ length: 200 }, (_, i) => `prov/${'m'.repeat(28)}-${i}`);
+  const oc = fakeBin(dir, 'opencode', { models: many });
+  const claude = fakeBin(dir, 'claude');
+  const config = {
+    worktreeRoot: dir,
+    watch: [],
+    executors: {
+      claude: { bin: claude, model: 'claude-y' },
+      opencode: { bin: oc, model: many[0] },
+    },
+  };
+  const report = await health(config, { startedAt: Date.now(), lastError: null, version: 'test' });
+
+  const used = Object.values(report.executors).reduce((n, e) => n + JSON.stringify(e.models ?? []).length, 0);
+  assert.ok(used <= MODELS_BUDGET_CHARS, `models lists use ${used} chars`);
+  // The big list gave way; the small one is untouched, and nothing else moved.
+  assert.ok(report.executors.opencode.models.length < many.length);
+  assert.equal(report.executors.opencode.modelsTotal, many.length);
+  assert.equal(report.executors.opencode.model, many[0]);
+  assert.deepEqual(report.executors.claude.models, ['claude-y']);
+  assert.equal(report.executors.claude.modelsTotal, undefined);
 });
