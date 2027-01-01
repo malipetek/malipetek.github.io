@@ -307,3 +307,49 @@ test('ticket projectId filter is exact, scoped, and combined before LIMIT',async
   const response=await request('GET','/admin/tickets?projectId=a&status=new');assert.equal(response.status,200);assert.deepEqual((await response.json() as any).tickets.map((t:any)=>t.id),[1]);
   assert.equal((await request('GET','/admin/tickets?projectId=unknown')).status,403);
 });
+
+test('project moves and repo changes refuse with run_active while a run is in flight',async()=>{
+  const {sql,request}=await authenticatedFixture('admin');
+  const projectOf=(id:number)=>(sql.prepare('SELECT project_id FROM tickets WHERE id=?').get(id) as any)?.project_id;
+  // Ticket 1 is 'new' but holds a running ticket_runs row: a nested run still counts.
+  for(const body of [{projectId:'b'},{projectId:null}]){
+    const res=await request('PATCH','/admin/tickets/1',body);
+    assert.equal(res.status,409,JSON.stringify(body));assert.deepEqual(await res.json(),{error:'run_active'});
+  }
+  assert.equal(projectOf(1),'a');
+  // in_progress alone is enough, with no run row at all.
+  sql.exec("INSERT INTO tickets(id,user_id,project_id,title,status,created_at,updated_at) VALUES (4,'owner','a','Busy','in_progress',1,1)");
+  const busy=await request('PATCH','/admin/tickets/4',{projectId:'b'});
+  assert.equal(busy.status,409);assert.deepEqual(await busy.json(),{error:'run_active'});
+  // Other fields, and an unchanged projectId, stay editable mid-run.
+  assert.equal((await request('PATCH','/admin/tickets/1',{projectId:'a',humanSeconds:5})).status,200);
+  assert.equal((await request('PATCH','/admin/tickets/1',{humanSeconds:7})).status,200);
+  // An idle ticket moves freely, and a finished run does not block.
+  sql.exec("INSERT INTO tickets(id,user_id,project_id,title,status,created_at,updated_at) VALUES (5,'owner','a','Idle','new',1,1)");
+  assert.equal((await request('PATCH','/admin/tickets/5',{projectId:'b'})).status,200);
+  assert.equal(projectOf(5),'b');
+  sql.exec("UPDATE ticket_runs SET status='ok',finished_at=5 WHERE status='running'");
+  assert.equal((await request('PATCH','/admin/tickets/1',{projectId:'b'})).status,200);
+  assert.equal(projectOf(1),'b');
+});
+
+test('project repo changes refuse with run_active while any of its tickets has a run in flight',async()=>{
+  const {sql,request}=await authenticatedFixture('admin');
+  const repo=()=>(sql.prepare("SELECT repo FROM projects WHERE id='a'").get() as any)?.repo;
+  // Project a has ticket 1's running run; project b has ticket 2's.
+  for(const id of ['a','b']){
+    const res=await request('PUT',`/admin/projects/${id}/repo`,{repo:'https://github.com/acme/widgets'});
+    assert.equal(res.status,409,id);assert.deepEqual(await res.json(),{error:'run_active'});
+  }
+  assert.equal(repo(),null);
+  // Re-submitting the stored repo is a no-op and stays allowed mid-run.
+  sql.exec("UPDATE projects SET repo='https://github.com/acme/widgets' WHERE id='a'");
+  assert.equal((await request('PUT','/admin/projects/a/repo',{repo:'https://github.com/acme/widgets'})).status,200);
+  // A different repo is refused; once every run finishes it goes through.
+  assert.equal((await request('PUT','/admin/projects/a/repo',{repo:'https://github.com/acme/gadgets'})).status,409);
+  assert.equal(repo(),'https://github.com/acme/widgets');
+  sql.exec("UPDATE ticket_runs SET status='ok',finished_at=5 WHERE status='running'");
+  const done=await request('PUT','/admin/projects/a/repo',{repo:'https://github.com/acme/gadgets'});
+  assert.equal(done.status,200);
+  assert.equal(repo(),'https://github.com/acme/gadgets');
+});

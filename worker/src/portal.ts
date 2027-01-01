@@ -152,10 +152,11 @@ import { listNativeOAuthProviders, startNativeOAuth } from './nativeOAuth.ts';
 import { accessRequestMail, agentLinks, googleIdentityEmail, inviteAgentPrompt, inviteFields, keyAgentPrompt } from './invite.ts';
 import { registerProjectCollaborationRoutes } from './projectCollaboration.ts';
 import { portalBotsFor, registerBotAdminRoutes, type PortalBotView } from './botsAdmin.ts';
-import { ensureRepo, useClientRepo, installationToken, verifyProjectGitHub } from './ghapp.ts';
+import { ensureRepo, normalizeGitHubRepo, useClientRepo, installationToken, verifyProjectGitHub } from './ghapp.ts';
 import { accessFor, authorizeWorkbenchRoute, canWorkProject, isSuperAdmin, ownsProject, projectClientOwned, projectScope, sealProjectSecret, openProjectSecret } from './projectAccess.ts';
 import { hasVaultKey } from './vault.ts';
 import { moveSite, moveTicket, promotePrimary } from './move.ts';
+import { projectRunActive, ticketRunActive } from './runGuard.ts';
 import { runIntake } from './intake.ts';
 import { detectProviderBuild, listDomains, listPages, listWorkerBuilds, listWorkers, normalizeRepo, parseDeployTarget, pickConnection, readDeployTarget, type ConnectionSummary } from './hosting.ts';
 import { isAudioType, transcribe } from './transcribe.ts';
@@ -4428,6 +4429,10 @@ portal.patch('/admin/tickets/:id', async (c) => {
   }
 
   if (projectId !== undefined && !isSuperAdmin(c.get('user')) && !await canWorkProject(env, c.get('user'), projectId)) return reply(c, { error: 'forbidden' }, 403);
+  // A project move mid-run would point the run's land step at another repo.
+  if (projectId !== undefined && projectId !== ticket.project_id && await ticketRunActive(env, ticket)) {
+    return reply(c, { error: 'run_active' }, 409);
+  }
   const effectiveProject = projectId !== undefined ? projectId : ticket.project_id;
   let siteId: string | null | undefined;
   if (body?.siteId !== undefined) {
@@ -6182,6 +6187,13 @@ portal.put('/admin/projects/:id/repo', async (c) => {
   const repo = cleanRepo(body?.repo);
   if (!repo || /^https:\/\/[^/]*@/i.test(repo)) return reply(c, { error: 'bad_repo' }, 400);
   const id = c.req.param('id');
+  const project = await c.env.DB.prepare('SELECT repo FROM projects WHERE id = ?').bind(id).first<{ repo: string | null }>();
+  if (!project) return reply(c, { error: 'not_found' }, 404);
+  // verifyProjectGitHub persists the normalized repo; a real change freezes
+  // while any of the project's tickets has a run in flight.
+  if ((normalizeGitHubRepo(repo) ?? repo) !== project.repo && await projectRunActive(c.env, id)) {
+    return reply(c, { error: 'run_active' }, 409);
+  }
   const checked = await verifyProjectGitHub(c.env, id, { repo, probeApi: true, persist: true });
   if (!checked) return reply(c, { error: 'not_found' }, 404);
   // An allocating site was waiting for exactly this.
@@ -6229,9 +6241,9 @@ portal.post('/admin/projects/:id/repo/create', async (c) => {
 portal.post('/admin/projects/:id/repo/github', async (c) => {
   const id = c.req.param('id');
   const body = await readJson<{ installationId?: unknown }>(c);
-  const project = await c.env.DB.prepare('SELECT id, slug, name, github_installation_id FROM projects WHERE id = ?')
+  const project = await c.env.DB.prepare('SELECT id, slug, name, repo, github_installation_id FROM projects WHERE id = ?')
     .bind(id)
-    .first<{ id: string; slug: string; name: string; github_installation_id: number | null }>();
+    .first<{ id: string; slug: string; name: string; repo: string | null; github_installation_id: number | null }>();
   if (!project) return reply(c, { error: 'not_found' }, 404);
   const wanted = Number(body?.installationId);
   const installation =
@@ -6255,12 +6267,25 @@ portal.post('/admin/projects/:id/repo/github', async (c) => {
   if (!installation) return reply(c, { error: 'no_github' }, 400);
   const related = await c.env.DB.prepare(`SELECT 1 FROM github_installations i JOIN projects p ON p.id=? WHERE i.id=? AND (p.github_installation_id=i.id OR p.owner_user_id=i.user_id OR EXISTS (SELECT 1 FROM user_projects up WHERE up.project_id=p.id AND up.user_id=i.user_id))`).bind(id,installation.id).first();
   if (!related) return reply(c,{error:'no_github'},400);
+  // useClientRepo points the project at the installation's repo; a different
+  // repo mid-run would move the land step's target.
+  const nextRepo = `https://github.com/${installation.account_login}/${project.slug}`;
+  const runActive = nextRepo !== project.repo && await projectRunActive(c.env, id);
+  if (runActive) return reply(c, { error: 'run_active' }, 409);
   try {
     const out = await useClientRepo(c.env, project, installation);
     await refreshOnboarding(c.env, id);
     return reply(c, { ok: true, repo: out.repo, outcome: out.outcome, account: installation.account_login });
   } catch (error) {
     const message = (error as Error)?.message ?? 'Could not create the repo.';
+    if (await projectRunActive(c.env, id)) {
+      // A run in flight keeps the repo it is landing on; only the failure is kept.
+      await c.env.DB.prepare('UPDATE projects SET repo_error = ? WHERE id = ?')
+        .bind(message.slice(0, 300), id)
+        .run();
+      await refreshOnboarding(c.env, id);
+      return reply(c, { error: 'github', message }, 502);
+    }
     await c.env.DB.prepare(
       `UPDATE projects SET repo = NULL, repo_kind = 'none', repo_wanted = 1,
          github_installation_id = NULL, repo_error = NULL WHERE id = ?`,

@@ -557,6 +557,77 @@ test('verify_github tool updates corrected repo URL, diagnoses 404 repo_not_gran
   );
 });
 
+test('verify_github refuses a repo change while a run is in flight', async () => {
+  __resetOnboardingCacheForTests();
+  const { sql, env } = sqliteEnv();
+  sql.exec(`
+    INSERT INTO users (id, email, role, created_at, verified_at) VALUES
+      ('u-admin', 'malipetek@gmail.com', 'admin', 100, 100),
+      ('u-client', 'petekkoleji2023@gmail.com', 'client', 100, 100);
+    INSERT INTO projects (id, slug, name, kind, repo, repo_kind, solutions, owner_user_id, created_at) VALUES
+      ('p-run', 'shop', 'Shop', 'existing', 'https://github.com/acme/shop', 'repo', '["web"]', 'u-client', 100);
+    INSERT INTO github_installations (id, user_id, account_login, account_type, repository_selection, created_at, updated_at) VALUES
+      (9, 'u-client', 'acme', 'User', 'all', 100, 100);
+    INSERT INTO tickets (id, user_id, project_id, title, status, kind, created_at, updated_at) VALUES
+      (1, 'u-client', 'p-run', 'T', 'approved', 'client', 100, 100);
+    INSERT INTO ticket_runs (ticket_id, status, started_at) VALUES (1, 'running', 100);
+  `);
+  const actor = { userId: 'u-admin', email: 'malipetek@gmail.com', name: 'Ali', role: 'admin' };
+  const repo = () => (sql.prepare(`SELECT repo FROM projects WHERE id = 'p-run'`).get() as any).repo;
+  let turn = 0;
+  const verify = (target: string) => chatProjectOnboarding(
+    env,
+    'p-run',
+    actor,
+    'check the repo',
+    { stepId: 'github' },
+    {
+      chatImpl: async () => {
+        turn += 1;
+        if (turn % 2 === 1) {
+          return {
+            message: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [
+                { id: 'tc-gh', type: 'function', function: { name: 'verify_github', arguments: JSON.stringify({ repo: target }) } },
+              ],
+            },
+          };
+        }
+        return { message: { role: 'assistant', content: 'Done.' } };
+      },
+      getGitHubToken: async () => ({ token: 'ghs_test' }),
+      fetchImpl: (async (input: any) => {
+        const url = String(input);
+        const m = url.match(/github\.com\/repos\/([\w.-]+\/[\w.-]+)/);
+        return m ? json({ full_name: m[1], default_branch: 'main', private: true }) : json({ message: 'Not Found' }, 404);
+      }) as typeof fetch,
+    },
+  );
+
+  const blocked = await verify('https://github.com/acme/widgets');
+  assert.equal(blocked.ok, true);
+  if (blocked.ok) {
+    assert.equal(blocked.actions.length, 1);
+    assert.equal(blocked.actions[0].ok, false);
+    assert.match(blocked.actions[0].label, /run in flight/);
+  }
+  assert.equal(repo(), 'https://github.com/acme/shop');
+
+  // The stored repo is a no-op and still verifies mid-run.
+  const same = await verify('https://github.com/acme/shop');
+  assert.equal(same.ok, true);
+  if (same.ok) assert.equal(same.actions[0].ok, true);
+
+  // Once the run finishes a different repo goes through.
+  sql.exec(`UPDATE ticket_runs SET status = 'ok', finished_at = 200 WHERE ticket_id = 1`);
+  const free = await verify('https://github.com/acme/widgets');
+  assert.equal(free.ok, true);
+  if (free.ok) assert.equal(free.actions[0].ok, true);
+  assert.equal(repo(), 'https://github.com/acme/widgets');
+});
+
 /* ——————————————————————— Onboarding v2: the pure step graph ——————————————————————— */
 
 const ACCOUNT_ID = 'a'.repeat(32);

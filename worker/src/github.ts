@@ -19,6 +19,7 @@ import { now, sessionUser } from './portal.ts';
 import { corsHeaders, type Env, type HonoEnv } from './shared.ts';
 import type { Context } from 'hono';
 import { APP_SLUG, GH_API, appJwt, ensureRepo, ghHeaders, installationToken, projectInstallation, repoParts, useClientRepo } from './ghapp.ts';
+import { projectRunActive } from './runGuard.ts';
 
 /** Browser-facing replies need CORS headers, like portal.ts reply(). */
 const reply = (c: Context<HonoEnv>, body: unknown, status = 200) =>
@@ -335,13 +336,13 @@ github.post('/portal/projects/:id/github', async (c) => {
   const user = await bearerUser(c.env, c);
   if (!user) return reply(c, { error: 'unauthorized' }, 401);
   const project = user.role === 'admin'
-    ? await c.env.DB.prepare('SELECT id FROM projects WHERE id = ?').bind(c.req.param('id')).first<{ id: string }>()
+    ? await c.env.DB.prepare('SELECT id, repo FROM projects WHERE id = ?').bind(c.req.param('id')).first<{ id: string; repo: string | null }>()
     : await c.env.DB.prepare(
-        `SELECT p.id FROM projects p LEFT JOIN user_projects up ON up.project_id = p.id AND up.user_id = ?
+        `SELECT p.id, p.repo FROM projects p LEFT JOIN user_projects up ON up.project_id = p.id AND up.user_id = ?
           WHERE p.id = ? AND (up.user_id IS NOT NULL OR p.owner_user_id = ?)`,
       )
         .bind(user.id, c.req.param('id'), user.id)
-        .first<{ id: string }>();
+        .first<{ id: string; repo: string | null }>();
   if (!project) return reply(c, { error: 'not_found' }, 404);
   if (await isReporterOn(c.env, user, project.id)) return reply(c, { error: 'forbidden' }, 403);
   const body = (await c.req.json().catch(() => null)) as { repo?: unknown; installationId?: unknown } | null;
@@ -350,12 +351,16 @@ github.post('/portal/projects/:id/github', async (c) => {
   if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+?(\.git)?\/?$/i.test(repo) || /@/.test(repo.split('github.com/')[1].split('/')[0])) {
     return reply(c, { error: 'bad_repo' }, 400);
   }
+  const nextRepo = repo.replace(/\.git\/?$/, '');
+  if (nextRepo !== project.repo && await projectRunActive(c.env, project.id)) {
+    return reply(c, { error: 'run_active' }, 409);
+  }
   const installation = await c.env.DB.prepare('SELECT id FROM github_installations WHERE id = ? AND user_id = ?')
     .bind(installationId, user.id)
     .first<{ id: number }>();
   if (!installation) return reply(c, { error: 'bad_installation' }, 400);
   await c.env.DB.prepare(`UPDATE projects SET repo = ?, repo_kind = 'repo', github_installation_id = ? WHERE id = ?`)
-    .bind(repo.replace(/\.git\/?$/, ''), installationId, project.id)
+    .bind(nextRepo, installationId, project.id)
     .run();
   return reply(c, { ok: true });
 });
@@ -443,6 +448,10 @@ github.post('/portal/projects/:id/repo', async (c) => {
   const body = (await c.req.json().catch(() => null)) as { repo?: unknown; create?: unknown; installationId?: unknown } | null;
 
   if (body?.create === 'ours') {
+    // Clearing the repo mid-run would strand the land step; a blank repo is a no-op.
+    if (project.repo && await projectRunActive(c.env, project.id)) {
+      return reply(c, { error: 'run_active' }, 409);
+    }
     await c.env.DB.prepare(
       `UPDATE projects SET repo = NULL, repo_kind = 'none', repo_wanted = 1, repo_error = NULL,
          github_installation_id = NULL WHERE id = ?`,
@@ -462,11 +471,22 @@ github.post('/portal/projects/:id/repo', async (c) => {
           .bind(user.id)
           .first<{ id: number; account_login: string }>();
     if (!installation) return reply(c, { error: 'no_github' }, 400);
+    const nextRepo = `https://github.com/${installation.account_login}/${project.slug}`;
+    if (nextRepo !== project.repo && await projectRunActive(c.env, project.id)) {
+      return reply(c, { error: 'run_active' }, 409);
+    }
     try {
       const out = await useClientRepo(c.env, project, installation);
       return reply(c, { ok: true, repo: out.repo, outcome: out.outcome, installation: { id: installation.id, account_login: installation.account_login } });
     } catch (error) {
       const message = (error as Error)?.message ?? 'Could not create the repo.';
+      if (await projectRunActive(c.env, project.id)) {
+        // A run in flight keeps the repo it is landing on; only the failure is kept.
+        await c.env.DB.prepare('UPDATE projects SET repo_error = ? WHERE id = ?')
+          .bind(message.slice(0, 300), project.id)
+          .run();
+        return reply(c, { error: 'github', message }, 502);
+      }
       // Never leave a repo the app cannot reach: fall back to our account, and
       // keep GitHub's reason for the admin card.
       await c.env.DB.prepare(
@@ -481,6 +501,9 @@ github.post('/portal/projects/:id/repo', async (c) => {
 
   const repo = typeof body?.repo === 'string' ? body.repo.trim().replace(/\.git\/?$/, '') : '';
   if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/i.test(repo)) return reply(c, { error: 'bad_repo' }, 400);
+  if (repo !== project.repo && await projectRunActive(c.env, project.id)) {
+    return reply(c, { error: 'run_active' }, 409);
+  }
   const owner = repo.split('github.com/')[1]?.split('/')[0] ?? '';
   const installation = await c.env.DB.prepare(
     'SELECT id, account_login FROM github_installations WHERE user_id = ? AND lower(account_login) = lower(?)',

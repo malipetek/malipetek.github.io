@@ -4,6 +4,7 @@
  * and what it does to the thread, the approval and the site's primary flag.
  */
 import { projectRoleFor } from './frontline.ts';
+import { ticketRunActive } from './runGuard.ts';
 import { now, type Env } from './shared.ts';
 
 type Result<T> = T | { error: string };
@@ -41,7 +42,8 @@ export async function moveTicket(
     .bind(ticketId, userId)
     .first<{ id: number; project_id: string | null; site_id: string | null; status: string; kind: string; proposed: number }>();
   if (!ticket) return { error: 'not_found' };
-  if (ticket.status === 'in_progress') return { error: 'in_progress' };
+  // A live run row counts too: the ticket's status can lag the run it holds.
+  if (await ticketRunActive(env, ticket)) return { error: 'in_progress' };
 
   const target = await env.DB.prepare(
     `SELECT p.id, p.name FROM projects p JOIN user_projects up ON up.project_id = p.id
