@@ -25,6 +25,7 @@ import { verifyIntegration } from './integrations.ts';
 import { portalLinks } from './links.ts';
 import { createXcodeCloudWorkflow, inspectProjectPipelines, type ProjectPipelines } from './pipelines.ts';
 import { openProjectSecret } from './projectAccess.ts';
+import { projectRunActive } from './runGuard.ts';
 import { getSettings } from './queue.ts';
 import { now, type Env } from './shared.ts';
 import { runProjectWatchmen } from './watchmen.ts';
@@ -1691,6 +1692,18 @@ async function runTool(
           }
         }
         nextRepo = normalized;
+      }
+      if (nextRepo) {
+        const current = await env.DB.prepare('SELECT repo FROM projects WHERE id = ?')
+          .bind(projectId)
+          .first<{ repo: string | null }>();
+        if (current && nextRepo !== current.repo && await projectRunActive(env, projectId)) {
+          return {
+            result: { ok: false, error: 'run_active', detail: 'The project has a run in flight; its repository cannot change until the run finishes.' },
+            chip: { tool: name, label: 'Repo change blocked: run in flight', ok: false },
+            suggestedStep: 'github',
+          };
+        }
       }
       const checked = await verifyProjectGitHub(env, projectId, {
         ...(nextRepo ? { repo: nextRepo } : {}),

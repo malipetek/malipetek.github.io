@@ -18,6 +18,7 @@ import { deleteSite, getSiteById, getSites, setSiteHost, startSite, type SiteHos
 import { readDeployTarget } from './hosting.ts';
 import { grantedAccounts } from './cfaccess.ts';
 import { moveSite, moveTicket } from './move.ts';
+import { projectRunActive } from './runGuard.ts';
 import { DEFAULT_ATTENTION } from '../../src/lib/pricing.js';
 import { getSettings } from './queue.ts';
 import { limitCentsFor, mailAliFirstPreview, maybeFirstPreview } from './firstPreview.ts';
@@ -357,6 +358,12 @@ export async function tool(ctx: ToolContext, name: string, args: Record<string, 
       const project = await ownProject(env, userId, String(args.projectId ?? ''));
       if (!project) return { result: { error: 'not_found' } };
       const mode = args.mode;
+      // Every mode writes projects.repo; a different repo mid-run would move
+      // the land step's target, so the choice waits for the run to finish.
+      const repoBlocked = async (nextRepo: string | null) =>
+        nextRepo !== (project.repo ?? null) && await projectRunActive(env, project.id)
+          ? { result: { error: 'run_active' } }
+          : null;
       if (mode === 'github') {
         const installation = await env.DB.prepare(
           'SELECT id, account_login FROM github_installations WHERE user_id = ? ORDER BY account_login LIMIT 1',
@@ -369,6 +376,8 @@ export async function tool(ctx: ToolContext, name: string, args: Record<string, 
             note: 'Asked the client to connect GitHub.',
           };
         }
+        const blocked = await repoBlocked(`https://github.com/${installation.account_login}/${project.slug}`);
+        if (blocked) return blocked;
         try {
           const out = await useClientRepo(env, project, installation);
           return {
@@ -377,6 +386,16 @@ export async function tool(ctx: ToolContext, name: string, args: Record<string, 
           };
         } catch (error) {
           const message = (error as Error)?.message ?? 'Could not create the repo.';
+          if (await projectRunActive(env, project.id)) {
+            // A run in flight keeps the repo it is landing on; only the failure is kept.
+            await env.DB.prepare('UPDATE projects SET repo_error = ? WHERE id = ?')
+              .bind(message.slice(0, 300), project.id)
+              .run();
+            return {
+              result: { error: 'github', message },
+              note: `Could not create the repo in @${installation.account_login}: ${message}.`,
+            };
+          }
           // Do not leave the client with a repo that cannot exist. Fall back to
           // our account (a node creates it), and say what GitHub refused.
           await env.DB.prepare(
@@ -394,6 +413,8 @@ export async function tool(ctx: ToolContext, name: string, args: Record<string, 
       if (mode === 'existing') {
         const repo = cleanRepo(args.repo);
         if (!repo) return { result: { error: 'bad_repo' } };
+        const blocked = await repoBlocked(repo);
+        if (blocked) return blocked;
         const parts = repoParts(repo);
         const installation = parts
           ? await env.DB.prepare(
@@ -419,6 +440,8 @@ export async function tool(ctx: ToolContext, name: string, args: Record<string, 
         }
         return { result: { ok: true, repo }, note: `Using ${repo}.` };
       }
+      const blocked = await repoBlocked(null);
+      if (blocked) return blocked;
       await env.DB.prepare(
         `UPDATE projects SET repo = NULL, repo_kind = 'none', repo_wanted = 1, repo_error = NULL,
            github_installation_id = NULL WHERE id = ?`,

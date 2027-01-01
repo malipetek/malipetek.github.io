@@ -156,6 +156,7 @@ import { ensureRepo, normalizeGitHubRepo, useClientRepo, installationToken, veri
 import { accessFor, authorizeWorkbenchRoute, canWorkProject, isSuperAdmin, ownsProject, projectClientOwned, projectScope, sealProjectSecret, openProjectSecret } from './projectAccess.ts';
 import { hasVaultKey } from './vault.ts';
 import { moveSite, moveTicket, promotePrimary } from './move.ts';
+import { projectRunActive, ticketRunActive } from './runGuard.ts';
 import { runIntake } from './intake.ts';
 import { detectProviderBuild, listDomains, listPages, listWorkerBuilds, listWorkers, normalizeRepo, parseDeployTarget, pickConnection, readDeployTarget, type ConnectionSummary } from './hosting.ts';
 import { isAudioType, transcribe } from './transcribe.ts';
@@ -3505,36 +3506,6 @@ async function loadTicket(c: Ctx, admin: boolean) {
   return linked ? ticket : null;
 }
 
-/**
- * A ticket a run is working on right now: in progress, or holding a run that
- * has not finished. Its project must not move under it — the run's land step
- * reads the ticket's project for the repo to push to.
- */
-async function ticketRunActive(env: Env, ticket: { id: number; status: string }): Promise<boolean> {
-  if (ticket.status === 'in_progress') return true;
-  const run = await env.DB.prepare(
-    `SELECT 1 AS ok FROM ticket_runs WHERE ticket_id = ? AND status = 'running' AND finished_at IS NULL LIMIT 1`,
-  )
-    .bind(ticket.id)
-    .first<{ ok: number }>();
-  return Boolean(run);
-}
-
-/** The same guard for a whole project: any ticket mid-run freezes its repo. */
-async function projectRunActive(env: Env, projectId: string): Promise<boolean> {
-  const row = await env.DB.prepare(
-    `SELECT 1 AS ok FROM tickets t
-      WHERE t.project_id = ?
-        AND (t.status = 'in_progress'
-             OR EXISTS (SELECT 1 FROM ticket_runs r
-                         WHERE r.ticket_id = t.id AND r.status = 'running' AND r.finished_at IS NULL))
-      LIMIT 1`,
-  )
-    .bind(projectId)
-    .first<{ ok: number }>();
-  return Boolean(row);
-}
-
 portal.get('/portal/tickets/:id', async (c) => {
   const ticket = await loadTicket(c, false);
   if (!ticket) return reply(c, { error: 'not_found' }, 404);
@@ -6270,9 +6241,9 @@ portal.post('/admin/projects/:id/repo/create', async (c) => {
 portal.post('/admin/projects/:id/repo/github', async (c) => {
   const id = c.req.param('id');
   const body = await readJson<{ installationId?: unknown }>(c);
-  const project = await c.env.DB.prepare('SELECT id, slug, name, github_installation_id FROM projects WHERE id = ?')
+  const project = await c.env.DB.prepare('SELECT id, slug, name, repo, github_installation_id FROM projects WHERE id = ?')
     .bind(id)
-    .first<{ id: string; slug: string; name: string; github_installation_id: number | null }>();
+    .first<{ id: string; slug: string; name: string; repo: string | null; github_installation_id: number | null }>();
   if (!project) return reply(c, { error: 'not_found' }, 404);
   const wanted = Number(body?.installationId);
   const installation =
@@ -6296,12 +6267,25 @@ portal.post('/admin/projects/:id/repo/github', async (c) => {
   if (!installation) return reply(c, { error: 'no_github' }, 400);
   const related = await c.env.DB.prepare(`SELECT 1 FROM github_installations i JOIN projects p ON p.id=? WHERE i.id=? AND (p.github_installation_id=i.id OR p.owner_user_id=i.user_id OR EXISTS (SELECT 1 FROM user_projects up WHERE up.project_id=p.id AND up.user_id=i.user_id))`).bind(id,installation.id).first();
   if (!related) return reply(c,{error:'no_github'},400);
+  // useClientRepo points the project at the installation's repo; a different
+  // repo mid-run would move the land step's target.
+  const nextRepo = `https://github.com/${installation.account_login}/${project.slug}`;
+  const runActive = nextRepo !== project.repo && await projectRunActive(c.env, id);
+  if (runActive) return reply(c, { error: 'run_active' }, 409);
   try {
     const out = await useClientRepo(c.env, project, installation);
     await refreshOnboarding(c.env, id);
     return reply(c, { ok: true, repo: out.repo, outcome: out.outcome, account: installation.account_login });
   } catch (error) {
     const message = (error as Error)?.message ?? 'Could not create the repo.';
+    if (await projectRunActive(c.env, id)) {
+      // A run in flight keeps the repo it is landing on; only the failure is kept.
+      await c.env.DB.prepare('UPDATE projects SET repo_error = ? WHERE id = ?')
+        .bind(message.slice(0, 300), id)
+        .run();
+      await refreshOnboarding(c.env, id);
+      return reply(c, { error: 'github', message }, 502);
+    }
     await c.env.DB.prepare(
       `UPDATE projects SET repo = NULL, repo_kind = 'none', repo_wanted = 1,
          github_installation_id = NULL, repo_error = NULL WHERE id = ?`,
