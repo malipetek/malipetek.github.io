@@ -609,6 +609,17 @@ node.post('/node/land/:ticketId/result', async (c) => {
     c.env.DB.prepare(
       `INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, 'system', ?, 1, ?)`,
     ).bind(id, note, t),
+    /* An auto-deliver ticket was closed by its review's ship verdict, so a
+     * failed land must not leave it silently done: it goes back to review for
+     * a person. Guarded on still being done — if the owner moved it meanwhile,
+     * that decision stands. */
+    ...(ok
+      ? []
+      : [
+          c.env.DB.prepare(
+            `UPDATE tickets SET status = 'review', updated_at = ? WHERE id = ? AND status = 'done' AND auto_deliver = 1`,
+          ).bind(t, id),
+        ]),
   ]);
   return c.json({ ok: true });
 });
@@ -989,12 +1000,16 @@ node.post('/node/runs/:runId/result', async (c) => {
   if (run.project_id && !assertProjectAccess(c.get('nodeAuth'), run.project_id)) return c.json({ error: 'forbidden' }, 403);
 
   const report = normalizeReport(body, 'claude');
+  // A verdict is 'ship' or 'fix'; anything else is a malformed report.
+  if (body?.verdict !== undefined && body.verdict !== null && report.verdict === null) {
+    return c.json({ error: 'bad_verdict' }, 400);
+  }
   // A bundle the node says it left must really be there.
   if (report.sharedTo === 'bundle' && !(await c.env.FILES?.head(bundleKey(run.ticket_id, runId)))) report.sharedTo = null;
   // So must a session log.
   if (report.sessionLog && !(await c.env.FILES?.head(sessionKey(run.ticket_id, runId)))) report.sessionLog = false;
   const done = await finishRun(c.env, run.ticket_id, report, { runId, nodeId });
-  if (!done.ok) return c.json({ error: done.error }, done.error === 'not_found' ? 404 : 409);
+  if (!done.ok) return c.json({ error: done.error }, done.error === 'not_found' ? 404 : done.error === 'verdict_not_review' ? 400 : 409);
   await revokeRunTokens(c.env, runId);
 
   // A content cycle reads its outbox from the summary. A failure here is not
