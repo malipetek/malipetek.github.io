@@ -31,7 +31,7 @@
  *   POST  /admin/clients                  { email, name?, locale?, projectIds[], note? } → invite
  *   POST  /admin/clients/:userId/invite   send a fresh link, killing the unused ones
  *   DELETE /admin/clients/:userId/invite  revoke the unused links
- *   GET   /admin/projects   POST /admin/projects { name, slug, ownerUserId? }   PATCH /admin/projects/:id { name?, kind?, ownerUserId? }
+ *   GET   /admin/projects   POST /admin/projects { name, slug, ownerUserId? }   PATCH /admin/projects/:id { name?, kind?, ownerUserId?, autoDeliver? }
  *   PUT   /admin/clients/:userId/projects/:projectId { copy? }   (copy: mail them every request on it)
  *   DELETE /admin/clients/:userId/projects/:projectId
  *
@@ -153,7 +153,7 @@ import { accessRequestMail, agentLinks, googleIdentityEmail, inviteAgentPrompt, 
 import { registerProjectCollaborationRoutes } from './projectCollaboration.ts';
 import { portalBotsFor, registerBotAdminRoutes, type PortalBotView } from './botsAdmin.ts';
 import { ensureRepo, useClientRepo, installationToken, verifyProjectGitHub } from './ghapp.ts';
-import { accessFor, authorizeWorkbenchRoute, canWorkProject, isSuperAdmin, ownsProject, projectScope, sealProjectSecret, openProjectSecret } from './projectAccess.ts';
+import { accessFor, authorizeWorkbenchRoute, canWorkProject, isSuperAdmin, ownsProject, projectClientOwned, projectScope, sealProjectSecret, openProjectSecret } from './projectAccess.ts';
 import { hasVaultKey } from './vault.ts';
 import { moveSite, moveTicket, promotePrimary } from './move.ts';
 import { runIntake } from './intake.ts';
@@ -1054,6 +1054,7 @@ const TICKET_COLUMNS = `t.id, t.title, t.status, t.created_at, t.updated_at, t.c
   t.kind, t.source, t.priority, t.requires, t.executor, t.worked_by, t.title_en,
   t.first_preview, t.first_preview_done_at, t.assistant_app, t.work_packet,
   t.proposed, t.proposal_source, t.reporter_name, t.bot_id, t.review_of, t.review_run_id,
+  t.auto_deliver, t.origin_session_id,
   ${LATEST_RUN_STATUS_SQL}`;
 
 /**
@@ -4446,7 +4447,17 @@ portal.patch('/admin/tickets/:id', async (c) => {
   const t = now();
   const statements = [];
   if (projectId !== undefined) {
-    statements.push(env.DB.prepare('UPDATE tickets SET project_id = ?, updated_at = ? WHERE id = ?').bind(projectId, t, ticket.id));
+    // A ticket's auto delivery follows its project: moving it somewhere the
+    // flag is off, or onto a client's project, clears it so a verdict queued
+    // before the move cannot ship work the destination never opted into.
+    let autoDeliver = ticket.auto_deliver;
+    if (autoDeliver === 1 && projectId !== ticket.project_id) {
+      const destination = projectId === null
+        ? null
+        : await env.DB.prepare('SELECT auto_deliver FROM projects WHERE id = ?').bind(projectId).first<{ auto_deliver: number }>();
+      if (destination?.auto_deliver !== 1 || projectId === null || (await projectClientOwned(env, projectId))) autoDeliver = 0;
+    }
+    statements.push(env.DB.prepare('UPDATE tickets SET project_id = ?, auto_deliver = ?, updated_at = ? WHERE id = ?').bind(projectId, autoDeliver, t, ticket.id));
   }
   if (siteId !== undefined) {
     statements.push(env.DB.prepare('UPDATE tickets SET site_id = ?, updated_at = ? WHERE id = ?').bind(siteId, t, ticket.id));
@@ -4673,6 +4684,7 @@ portal.post('/admin/tickets/:id/review', async (c) => {
       sessionId: '',
       sessionDir: '',
       sessionLog: false,
+      verdict: null,
       verify: run.verify_command
         ? {
             command: run.verify_command,
@@ -4760,6 +4772,10 @@ portal.post('/admin/tickets/:id/run-result', async (c) => {
   // Only a node uploads session logs (PUT /node/runs/:id/session); the session
   // id and folder are kept, a claim of a stored log is not.
   report.sessionLog = false;
+  // A verdict is 'ship' or 'fix'; anything else is a malformed report.
+  if (body?.verdict !== undefined && body.verdict !== null && report.verdict === null) {
+    return reply(c, { error: 'bad_verdict' }, 400);
+  }
   let owner: { runId: number; sessionId: string } | undefined;
   if (ticketRow.bot_id) {
     const runId = Number(body?.runId);
@@ -4769,7 +4785,7 @@ portal.post('/admin/tickets/:id/run-result', async (c) => {
   }
   const done = await finishRun(c.env, id, report, owner);
   if (!done.ok) {
-    const status = done.error === 'not_found' ? 404 : ['run_owner_required', 'session_mismatch'].includes(done.error) ? 400 : 409;
+    const status = done.error === 'not_found' ? 404 : ['run_owner_required', 'session_mismatch', 'verdict_not_review'].includes(done.error) ? 400 : 409;
     return reply(c, { error: done.error }, status);
   }
 
@@ -4783,7 +4799,7 @@ portal.post('/admin/tickets/:id/run-result', async (c) => {
 
   if (!done.late) c.executionCtx.waitUntil(completeFirstPreview(c.env, id));
   c.executionCtx.waitUntil(notifyRunFinished(c.env, id, report, done));
-  return reply(c, { ok: true, costMicroUsd: done.costMicroUsd, review: 'pending', reviewTicketId: done.reviewTicketId });
+  return reply(c, { ok: true, costMicroUsd: done.costMicroUsd, review: 'pending', reviewTicketId: done.reviewTicketId, autoDeliver: done.autoDeliver });
 });
 
 /** The fleet: what is running now, and what ran recently. */
@@ -5083,6 +5099,8 @@ portal.post('/admin/work', async (c) => {
     approve?: unknown;
     source?: unknown;
     botId?: unknown;
+    autoDeliver?: unknown;
+    originSessionId?: unknown;
   }>(c);
   let botId: string | null = null;
   if (body?.botId !== undefined) {
@@ -5092,6 +5110,26 @@ portal.post('/admin/work', async (c) => {
       if (!botId) return reply(c, { error: 'bad_bot_id' }, 400);
     }
   }
+  /* Owner-chat auto delivery: only a super-admin may ask for it, and only for
+   * a system ticket (everything filed here is one) on a flagged PTech project.
+   * originSessionId names the conversation the work came from; auto delivery
+   * without it leaves no place to report the change, so it is required. */
+  let autoDeliver = false;
+  let originSessionId: string | null = null;
+  if (body?.autoDeliver !== undefined && body.autoDeliver !== true && body.autoDeliver !== false) {
+    return reply(c, { error: 'bad_auto_deliver' }, 400);
+  }
+  if (body?.autoDeliver === true || body?.originSessionId !== undefined) {
+    if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
+    if (body.autoDeliver !== true) return reply(c, { error: 'bad_auto_deliver' }, 400);
+    originSessionId = cleanSessionId(body.originSessionId);
+    if (!originSessionId) return reply(c, { error: 'bad_session_id' }, 400);
+    /* Only bot tickets get a review handoff, and only an approved one runs —
+     * without both, an auto ticket would park where no verdict can reach it. */
+    if (!botId || botId === 'review') return reply(c, { error: 'bot_required' }, 400);
+    if (body.approve === false) return reply(c, { error: 'approve_required' }, 400);
+    autoDeliver = true;
+  }
   const title = cleanText(body?.title, MAX_TITLE_CHARS);
   const brief = cleanText(body?.brief, MAX_BODY_CHARS);
   if (!title || !brief) return reply(c, { error: 'bad_message' }, 400);
@@ -5100,19 +5138,21 @@ portal.post('/admin/work', async (c) => {
 
   const project =
     typeof body?.projectId === 'string'
-      ? await env.DB.prepare('SELECT id, solutions FROM projects WHERE id = ?').bind(body.projectId).first<{ id: string; solutions: string }>()
+      ? await env.DB.prepare('SELECT id, solutions, auto_deliver FROM projects WHERE id = ?').bind(body.projectId).first<{ id: string; solutions: string; auto_deliver: number }>()
       : typeof body?.slug === 'string'
-        ? await env.DB.prepare('SELECT id, solutions FROM projects WHERE slug = ?').bind(body.slug.trim().toLowerCase()).first<{ id: string; solutions: string }>()
+        ? await env.DB.prepare('SELECT id, solutions, auto_deliver FROM projects WHERE slug = ?').bind(body.slug.trim().toLowerCase()).first<{ id: string; solutions: string; auto_deliver: number }>()
         : null;
   if (!project) return reply(c, { error: 'bad_project' }, 400);
   if (!await canWorkProject(env, c.get('user'), project.id)) return reply(c, { error: 'forbidden' }, 403);
+  if (autoDeliver && project.auto_deliver !== 1) return reply(c, { error: 'auto_deliver_off' }, 409);
+  if (autoDeliver && (await projectClientOwned(env, project.id))) return reply(c, { error: 'client_project' }, 409);
 
   const status = body?.approve === false ? 'new' : 'approved';
   const source = body?.source === 'schedule' ? 'schedule' : 'dsh';
   const t = now();
   const row = await env.DB.prepare(
-    `INSERT INTO tickets (user_id, project_id, title, status, kind, source, priority, requires, executor, attention, bot_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'system', ?, ?, ?, ?, 'auto', ?, ?, ?) RETURNING id`,
+    `INSERT INTO tickets (user_id, project_id, title, status, kind, source, priority, requires, executor, attention, bot_id, auto_deliver, origin_session_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'system', ?, ?, ?, ?, 'auto', ?, ?, ?, ?, ?) RETURNING id`,
   )
     .bind(
       c.get('user').id,
@@ -5124,6 +5164,8 @@ portal.post('/admin/work', async (c) => {
       JSON.stringify(routing.requires ?? requiresFor(parseSolutions(project.solutions))),
       routing.executor ?? null,
       botId,
+      autoDeliver ? 1 : 0,
+      originSessionId,
       t,
       t,
     )
@@ -5133,7 +5175,7 @@ portal.post('/admin/work', async (c) => {
   await env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, 'ali', ?, 1, ?)`)
     .bind(row.id, brief, t)
     .run();
-  return reply(c, { id: row.id, status }, 201);
+  return reply(c, { id: row.id, status, autoDeliver, originSessionId }, 201);
 });
 
 /* —— invites: add a client to existing projects before they sign up —— */
@@ -5399,10 +5441,10 @@ portal.get('/admin/projects', async (c) => {
       `SELECT p.id, p.slug, p.name, p.kind, p.brief, p.repo, p.repo_kind, p.repo_wanted, p.repo_error, p.repo_claim_node, p.repo_claim_at,
               p.github_installation_id, p.created_by, p.owner_user_id, p.onboarded_at, p.created_at, p.solutions,
               p.house_rules, p.protected_areas, p.monthly_budget_cents, p.slack_channel_id,
-              p.watchmen_config, p.digest_enabled, p.last_digest_week, p.deploy_target,
+              p.watchmen_config, p.digest_enabled, p.last_digest_week, p.deploy_target, p.auto_deliver,
               u.email AS owner_email
          FROM projects p LEFT JOIN users u ON u.id = p.owner_user_id WHERE ${scope.sql} ORDER BY p.name`,
-    ).bind(...scope.bindings).all<ProjectRow & { repo_wanted: number; repo_error: string | null; repo_claim_node: string | null; repo_claim_at: number | null; github_installation_id: number | null } & { owner_email: string | null }>(),
+    ).bind(...scope.bindings).all<ProjectRow & { repo_wanted: number; repo_error: string | null; repo_claim_node: string | null; repo_claim_at: number | null; github_installation_id: number | null; auto_deliver: number | null } & { owner_email: string | null }>(),
     onlineSlugs(c.env),
     c.env.DB.prepare(
       `SELECT project_id, count(*) AS n FROM tickets t WHERE project_id IS NOT NULL AND ${ticketScope.sql} GROUP BY project_id`,
@@ -5479,6 +5521,7 @@ portal.get('/admin/projects', async (c) => {
         watchmen: parseWatchmenConfig(project.watchmen_config),
         digestEnabled: Boolean(project.digest_enabled),
         lastDigestWeek: project.last_digest_week ?? null,
+        autoDeliver: Boolean(project.auto_deliver),
         kind,
         repoKind,
         site,
@@ -5670,7 +5713,7 @@ portal.post('/admin/projects', async (c) => {
  * The slug stays: nodes map it to a folder and the first site is named after it.
  */
 portal.get('/admin/projects/:id', async (c) => {
-  const project = await c.env.DB.prepare('SELECT p.id,p.slug,p.name,p.kind,p.brief,p.repo,p.owner_user_id,p.solutions,p.house_rules,p.protected_areas,p.monthly_budget_cents,p.slack_channel_id,p.watchmen_config,p.digest_enabled,p.last_digest_week,u.email AS owner_email FROM projects p LEFT JOIN users u ON u.id=p.owner_user_id WHERE p.id=?').bind(c.req.param('id')).first<{id:string;brief:string;solutions:string;owner_email:string|null;house_rules:string|null;protected_areas:string|null;monthly_budget_cents:number|null;slack_channel_id:string|null;watchmen_config:string|null;digest_enabled:number|null;last_digest_week:string|null}>();
+  const project = await c.env.DB.prepare('SELECT p.id,p.slug,p.name,p.kind,p.brief,p.repo,p.owner_user_id,p.solutions,p.house_rules,p.protected_areas,p.monthly_budget_cents,p.slack_channel_id,p.watchmen_config,p.digest_enabled,p.last_digest_week,p.auto_deliver,u.email AS owner_email FROM projects p LEFT JOIN users u ON u.id=p.owner_user_id WHERE p.id=?').bind(c.req.param('id')).first<{id:string;brief:string;solutions:string;owner_email:string|null;house_rules:string|null;protected_areas:string|null;monthly_budget_cents:number|null;slack_channel_id:string|null;watchmen_config:string|null;digest_enabled:number|null;last_digest_week:string|null;auto_deliver:number|null}>();
   if (!project) return reply(c,{error:'not_found'},404);
   const lastRun = await c.env.DB.prepare('SELECT * FROM watchman_runs WHERE project_id = ? ORDER BY rowid DESC LIMIT 1').bind(project.id).first();
   return reply(c,{project:{
@@ -5685,6 +5728,7 @@ portal.get('/admin/projects/:id', async (c) => {
     watchmen:parseWatchmenConfig(project.watchmen_config),
     digestEnabled:Boolean(project.digest_enabled),
     lastDigestWeek:project.last_digest_week ?? null,
+    autoDeliver:Boolean(project.auto_deliver),
     watchmanLastRun:lastRun ?? null,
   }});
 });
@@ -6016,7 +6060,7 @@ portal.post('/admin/projects/:id/git-token', async (c) => {
  * ownership decides whose are used.
  */
 portal.patch('/admin/projects/:id', async (c) => {
-  const body = await readJson<{ name?: unknown; kind?: unknown; brief?: unknown; solutions?: unknown; ownerUserId?: unknown; houseRules?: unknown; protectedAreas?: unknown; monthlyBudgetCents?: unknown; slackChannelId?: unknown; watchmen?: unknown; digestEnabled?: unknown }>(c);
+  const body = await readJson<{ name?: unknown; kind?: unknown; brief?: unknown; solutions?: unknown; ownerUserId?: unknown; houseRules?: unknown; protectedAreas?: unknown; monthlyBudgetCents?: unknown; slackChannelId?: unknown; watchmen?: unknown; digestEnabled?: unknown; autoDeliver?: unknown }>(c);
   const current = await c.env.DB.prepare('SELECT kind FROM projects WHERE id = ?').bind(c.req.param('id')).first<{kind:string}>();
   if (!current) return reply(c, { error: 'not_found' }, 404);
   const sets: [string, unknown][] = [];
@@ -6095,6 +6139,17 @@ portal.patch('/admin/projects/:id', async (c) => {
     if (typeof body.digestEnabled !== 'boolean') return reply(c, { error: 'bad_digest_enabled' }, 400);
     sets.push(['digest_enabled', body.digestEnabled ? 1 : 0]);
   }
+  if (body?.autoDeliver !== undefined) {
+    // Auto delivery is an administrator's switch on a PTech-owned project —
+    // like the ownership write above, a trusted developer never flips it, and
+    // a client's project can never take it.
+    if (!isSuperAdmin(c.get('user'))) return reply(c, { error: 'forbidden' }, 403);
+    if (typeof body.autoDeliver !== 'boolean') return reply(c, { error: 'bad_auto_deliver' }, 400);
+    if (body.autoDeliver && (await projectClientOwned(c.env, c.req.param('id')))) {
+      return reply(c, { error: 'client_project' }, 409);
+    }
+    sets.push(['auto_deliver', body.autoDeliver ? 1 : 0]);
+  }
   if (!sets.length) return reply(c, { error: 'nothing_to_change' }, 400);
   const res = await c.env.DB.prepare(`UPDATE projects SET ${sets.map(([k]) => `${k} = ?`).join(', ')} WHERE id = ?`)
     .bind(...sets.map(([, v]) => v), c.req.param('id'))
@@ -6105,8 +6160,8 @@ portal.patch('/admin/projects/:id', async (c) => {
   if (nextSolutions) await pruneOnboardingStateForSolutions(c.env, c.req.param('id'), nextSolutions);
   if (nextSolutions || body?.ownerUserId !== undefined) await refreshOnboarding(c.env, c.req.param('id'));
   const project = await c.env.DB.prepare(
-    'SELECT p.id, p.slug, p.name, p.kind, p.brief, p.owner_user_id AS ownerUserId, p.house_rules, p.protected_areas, p.monthly_budget_cents, p.slack_channel_id, p.watchmen_config, p.digest_enabled, p.last_digest_week, u.email AS ownerEmail FROM projects p LEFT JOIN users u ON u.id = p.owner_user_id WHERE p.id = ?',
-  ).bind(c.req.param('id')).first<{id:string;slug:string;name:string;kind:string;brief:string;ownerUserId:string|null;ownerEmail:string|null;house_rules:string|null;protected_areas:string|null;monthly_budget_cents:number|null;slack_channel_id:string|null;watchmen_config:string|null;digest_enabled:number|null;last_digest_week:string|null}>();
+    'SELECT p.id, p.slug, p.name, p.kind, p.brief, p.owner_user_id AS ownerUserId, p.house_rules, p.protected_areas, p.monthly_budget_cents, p.slack_channel_id, p.watchmen_config, p.digest_enabled, p.last_digest_week, p.auto_deliver, u.email AS ownerEmail FROM projects p LEFT JOIN users u ON u.id = p.owner_user_id WHERE p.id = ?',
+  ).bind(c.req.param('id')).first<{id:string;slug:string;name:string;kind:string;brief:string;ownerUserId:string|null;ownerEmail:string|null;house_rules:string|null;protected_areas:string|null;monthly_budget_cents:number|null;slack_channel_id:string|null;watchmen_config:string|null;digest_enabled:number|null;last_digest_week:string|null;auto_deliver:number|null}>();
   return reply(c, { ok: true, project: project ? {
     ...project,
     brief:parseBrief(project.brief),
@@ -6117,6 +6172,7 @@ portal.patch('/admin/projects/:id', async (c) => {
     watchmen:parseWatchmenConfig(project.watchmen_config),
     digestEnabled:Boolean(project.digest_enabled),
     lastDigestWeek:project.last_digest_week ?? null,
+    autoDeliver:Boolean(project.auto_deliver),
   } : null });
 });
 

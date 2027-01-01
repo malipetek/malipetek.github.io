@@ -10,10 +10,12 @@
  * keeps this module free of imports from portal.ts (portal.ts imports it).
  */
 import { now, type Env } from './shared.ts';
-import { ADMIN_LEASE_SECONDS } from './queue.ts';
+import { billOf } from '../../src/lib/pricing.js';
+import { ADMIN_LEASE_SECONDS, getSettings } from './queue.ts';
 import { consecutiveFailedRunsSinceHuman, LOOP_BREAKER_LIMIT } from './factory.ts';
 import { withFiles, type FileMeta } from './files.ts';
 import { ensureProjectTenant } from './grants.ts';
+import { projectClientOwned } from './projectAccess.ts';
 import { appendJournal } from './changePolicy.ts';
 import { recordMeterEvent } from './meter.ts';
 import { enqueueAgentEventSafely } from './agentEvents.ts';
@@ -115,6 +117,9 @@ export interface RunVerify {
   output: string;
 }
 
+/** The structured call a review run may make on the work it judged. */
+export type ReviewVerdict = 'ship' | 'fix';
+
 /** A normalized run report. */
 export interface RunReport {
   ok: boolean;
@@ -139,6 +144,8 @@ export interface RunReport {
   sessionLog: boolean;
   /** The project's build gate, so the pre-review can trust a pass. */
   verify: RunVerify | null;
+  /** A review ticket's verdict on the work it judged; null on every other run. */
+  verdict: ReviewVerdict | null;
 }
 
 /** Which running attempt the caller owns. Nodes name their node; bot sessions name the session. */
@@ -200,7 +207,13 @@ export function normalizeReport(body: unknown, fallbackExecutor = 'runner'): Run
     model: cleanModel(raw.model),
     ...session(raw),
     verify: cleanVerify(raw.verify),
+    verdict: cleanVerdict(raw.verdict),
   };
+}
+
+/** The review verdict, or null when the report did not carry a valid one. */
+export function cleanVerdict(value: unknown): ReviewVerdict | null {
+  return value === 'ship' || value === 'fix' ? value : null;
 }
 
 /** A bounded verify report; an absent one means the project had no gate. */
@@ -464,11 +477,15 @@ export async function finishRun(
   ticketId: number,
   report: RunReport,
   owner?: RunOwner,
-): Promise<{ ok: true; costMicroUsd: number; title: string; late: boolean; runId: number; loopBroken: boolean; reviewTicketId: number | null } | { ok: false; error: string }> {
+): Promise<{ ok: true; costMicroUsd: number; title: string; late: boolean; runId: number; loopBroken: boolean; reviewTicketId: number | null; autoDeliver: 'land' | 'retry' | 'hold' | null } | { ok: false; error: string }> {
   const ticket = await env.DB.prepare(`SELECT id, title, title_en, status, bot_id, review_of, review_run_id FROM tickets WHERE id = ?`)
     .bind(ticketId)
     .first<{ id: number; title: string; title_en: string | null; status: string; bot_id: string | null; review_of: number | null; review_run_id: number | null }>();
   if (!ticket) return { ok: false, error: 'not_found' };
+
+  // A verdict is the review ticket's call; on any other ticket it means nothing.
+  const verdict = report.verdict ?? null;
+  if (verdict !== null && ticket.review_of === null) return { ok: false, error: 'verdict_not_review' };
 
   const botTicket = typeof ticket.bot_id === 'string' && ticket.bot_id.length > 0;
   if (botTicket && (!Number.isInteger(owner?.runId) || (owner?.runId ?? 0) <= 0 || !owner?.sessionId)) {
@@ -604,13 +621,69 @@ export async function finishRun(
     );
     await env.DB.batch(statements);
     const runId = open?.id ?? (await newestRunId(env, ticketId));
-    return { ok: true, costMicroUsd: billable ? costMicroUsd : 0, title: ticket.title, late: true, runId, loopBroken: false, reviewTicketId: null };
+    return { ok: true, costMicroUsd: billable ? costMicroUsd : 0, title: ticket.title, late: true, runId, loopBroken: false, reviewTicketId: null, autoDeliver: null };
   }
   // The owner can move the ticket between the read above and this batch. Each
   // statement below checks the status itself, and the move to review goes last,
   // so a decision made meanwhile stands and nothing is handed off.
   const guarded = (query: string, ...values: unknown[]) =>
     env.DB.prepare(`${query} WHERE EXISTS (SELECT 1 FROM tickets WHERE id = ? AND status = 'in_progress')`).bind(...values, ticketId);
+  // A successful review of an auto-deliver ticket acts on its verdict instead
+  // of waiting for the owner: ship closes the source and asks the fleet to land
+  // it, fix sends it back to the queue inside the same attempt cap the reaper
+  // uses. Eligibility is checked again here, at verdict time: the project flag
+  // may have been switched off, the ticket may have been moved onto a client's
+  // project, or the run the review judged may no longer be the newest — any of
+  // those holds the source in review for a person instead of acting. Every
+  // source write is guarded on the source still being in review and this
+  // review ticket still being in progress, so a decision the owner made
+  // meanwhile is never overwritten.
+  let autoDeliver: 'land' | 'retry' | 'hold' | null = null;
+  let autoHoldReason: string | null = null;
+  let source: { id: number; human_seconds: number; ai_micro_usd: number; first_preview: number } | null = null;
+  if (report.ok && verdict !== null && ticket.review_of !== null) {
+    const row = await env.DB.prepare(
+      `SELECT t.id, t.kind, t.project_id, t.human_seconds, t.ai_micro_usd, t.first_preview,
+              (SELECT p.auto_deliver FROM projects p WHERE p.id = t.project_id) AS project_auto_deliver,
+              (SELECT r.id FROM ticket_runs r WHERE r.ticket_id = t.id ORDER BY r.started_at DESC, r.id DESC LIMIT 1) AS latest_run_id
+         FROM tickets t WHERE t.id = ? AND t.auto_deliver = 1`,
+    )
+      .bind(ticket.review_of)
+      .first<{
+        id: number;
+        kind: string;
+        project_id: string | null;
+        human_seconds: number;
+        ai_micro_usd: number;
+        first_preview: number;
+        project_auto_deliver: number | null;
+        latest_run_id: number | null;
+      }>();
+    if (row) {
+      source = { id: row.id, human_seconds: row.human_seconds, ai_micro_usd: row.ai_micro_usd, first_preview: row.first_preview };
+      if (row.kind !== 'system' || row.project_auto_deliver !== 1 || (await projectClientOwned(env, row.project_id ?? ''))) {
+        autoDeliver = 'hold';
+        autoHoldReason = 'Auto delivery no longer applies to this ticket or its project; it stays in review for a person.';
+      } else if (ticket.review_run_id !== null && row.latest_run_id !== ticket.review_run_id) {
+        autoDeliver = 'hold';
+        autoHoldReason = 'This review judged an older run; the ticket stays in review for a person.';
+      } else if (verdict === 'ship') {
+        autoDeliver = 'land';
+      } else {
+        const { maxAttempts } = await getSettings(env);
+        const sourceAttempts = Number(
+          (await env.DB.prepare('SELECT count(*) AS n FROM ticket_runs WHERE ticket_id = ? AND released = 0').bind(source.id).first<{ n: number }>())
+            ?.n ?? 0,
+        );
+        autoDeliver = sourceAttempts < maxAttempts ? 'retry' : 'hold';
+        autoHoldReason =
+          autoDeliver === 'hold'
+            ? `Review asked for a fix, but the ticket already used its ${maxAttempts} attempts; it stays in review for a person.`
+            : null;
+      }
+    }
+  }
+
   const costIndex = statements.length;
   if (costMicroUsd > 0) {
     // Re-runs add up: the client pays for every run it took.
@@ -618,11 +691,12 @@ export async function finishRun(
       env.DB.prepare(`UPDATE tickets SET ai_micro_usd = ai_micro_usd + ? WHERE id = ? AND status NOT IN ('done', 'declined')`).bind(costMicroUsd, ticketId),
     );
   }
+  const nextStatus = autoDeliver !== null ? 'done' : 'review';
   statements.push(
     guarded(
       `INSERT INTO ticket_messages (ticket_id, author, body, created_at) SELECT ?, 'system', ?, ?`,
       ticketId,
-      'Status changed to “In review”.',
+      nextStatus === 'done' ? 'Status changed to “Done”.' : 'Status changed to “In review”.',
       t,
     ),
   );
@@ -649,15 +723,89 @@ export async function finishRun(
   if (wantsHandoff) {
     statements.push(reviewHandoffStatement(env, ticketId, ticket.bot_id as string, open!.id, reviewTitle(ticket.title, ticket.title_en), t));
   }
+
+  /* The auto-delivery writes on the source ticket. Every one is guarded twice:
+   * the source must still be in review, and this review ticket must still be
+   * in progress — an owner who declined or moved either one between the read
+   * and the batch leaves every write unapplied. The note goes first and the
+   * status update second so the check runs before the flip it protects.
+   * `autoGuardIndex` is the statement whose change count says whether the
+   * verdict applied. */
+  const autoGuard = `WHERE EXISTS (SELECT 1 FROM tickets WHERE id = ? AND status = 'review' AND auto_deliver = 1)
+    AND EXISTS (SELECT 1 FROM tickets WHERE id = ? AND status = 'in_progress')`;
+  const autoSourceWhere = `WHERE id = ? AND status = 'review' AND auto_deliver = 1
+    AND EXISTS (SELECT 1 FROM tickets WHERE id = ? AND status = 'in_progress')`;
+  let autoGuardIndex = -1;
+  if (autoDeliver === 'land' && source) {
+    const doneBill = billOf({
+      humanSeconds: source.human_seconds,
+      aiMicroUsd: source.ai_micro_usd,
+      firstPreview: source.first_preview === 1,
+    });
+    statements.push(
+      env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, created_at) SELECT ?, 'system', ?, ? ${autoGuard}`).bind(
+        source.id,
+        'Status changed to “Done”.',
+        t,
+        source.id,
+        ticketId,
+      ),
+      env.DB.prepare(
+        `UPDATE tickets SET status = 'done', price_cents = ?, land_requested_at = ?, landed_ref = NULL, landed_sha = NULL,
+                client_waiting_since = NULL, updated_at = ? ${autoSourceWhere}`,
+      ).bind(doneBill.totalCents, t, t, source.id, ticketId),
+    );
+    autoGuardIndex = statements.length - 1;
+  } else if (autoDeliver === 'retry' && source) {
+    statements.push(
+      env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, created_at) SELECT ?, 'system', ?, ? ${autoGuard}`).bind(
+        source.id,
+        'Status changed to “Approved”.',
+        t,
+        source.id,
+        ticketId,
+      ),
+      env.DB.prepare(`UPDATE tickets SET status = 'approved', updated_at = ? ${autoSourceWhere}`).bind(
+        t,
+        source.id,
+        ticketId,
+      ),
+    );
+    autoGuardIndex = statements.length - 1;
+  } else if (autoDeliver === 'hold' && source) {
+    statements.push(
+      env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) SELECT ?, 'system', ?, 1, ? ${autoGuard}`).bind(
+        source.id,
+        autoHoldReason,
+        t,
+        source.id,
+        ticketId,
+      ),
+    );
+    autoGuardIndex = statements.length - 1;
+  }
+
   statements.push(
-    env.DB.prepare(`UPDATE tickets SET status = 'review', updated_at = ? WHERE id = ? AND status = 'in_progress'`).bind(t, ticketId),
+    env.DB.prepare(`UPDATE tickets SET status = ?, updated_at = ? WHERE id = ? AND status = 'in_progress'`).bind(nextStatus, t, ticketId),
   );
 
   const batch = await env.DB.batch(statements);
   const runId = open?.id ?? (await newestRunId(env, ticketId));
   if (!batch[statements.length - 1]?.meta?.changes) {
     const billed = costMicroUsd > 0 && Boolean(batch[costIndex]?.meta?.changes);
-    return { ok: true, costMicroUsd: billed ? costMicroUsd : 0, title: ticket.title, late: true, runId, loopBroken: false, reviewTicketId: null };
+    return { ok: true, costMicroUsd: billed ? costMicroUsd : 0, title: ticket.title, late: true, runId, loopBroken: false, reviewTicketId: null, autoDeliver: null };
+  }
+  // The source moved between the read and the batch: the verdict applied to
+  // nothing, so the review closes but no land or send-back was recorded.
+  if (autoDeliver !== null && source && !batch[autoGuardIndex]?.meta?.changes) {
+    autoDeliver = 'hold';
+    await env.DB.prepare(`INSERT INTO ticket_messages (ticket_id, author, body, internal, created_at) VALUES (?, 'system', ?, 1, ?)`)
+      .bind(
+        source.id,
+        'The review verdict arrived after this ticket moved on; auto delivery was skipped.',
+        t,
+      )
+      .run();
   }
   const handoffRow = wantsHandoff ? (batch[handoffIndex]?.results?.[0] as { id?: number } | undefined) : undefined;
   const reviewTicketId = typeof handoffRow?.id === 'number' ? handoffRow.id : null;
@@ -723,7 +871,7 @@ export async function finishRun(
         .run();
     }
   }
-  return { ok: true, costMicroUsd, title: ticket.title, late: false, runId, loopBroken, reviewTicketId };
+  return { ok: true, costMicroUsd, title: ticket.title, late: false, runId, loopBroken, reviewTicketId, autoDeliver };
 }
 
 /**

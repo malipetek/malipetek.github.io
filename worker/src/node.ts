@@ -589,10 +589,14 @@ async function mailAliOfAssistantChange(env: HonoEnv['Bindings'], ticketId: numb
 node.post('/node/land/:ticketId/result', async (c) => {
   const id = Number(c.req.param('ticketId'));
   if (!Number.isInteger(id) || id <= 0) return c.json({ error: 'not_found' }, 404);
-  const landTicket = await c.env.DB.prepare('SELECT project_id FROM tickets WHERE id = ?')
+  const landTicket = await c.env.DB.prepare('SELECT project_id, land_requested_at FROM tickets WHERE id = ?')
     .bind(id)
-    .first<{ project_id: string | null }>();
-  if (landTicket?.project_id && !assertProjectAccess(c.get('nodeAuth'), landTicket.project_id)) return c.json({ error: 'forbidden' }, 403);
+    .first<{ project_id: string | null; land_requested_at: number | null }>();
+  if (!landTicket) return c.json({ error: 'not_found' }, 404);
+  if (landTicket.project_id && !assertProjectAccess(c.get('nodeAuth'), landTicket.project_id)) return c.json({ error: 'forbidden' }, 403);
+  // A result is only meaningful while a land was asked for; without one a late,
+  // duplicate or forged report must not move anything.
+  if (landTicket.land_requested_at === null) return c.json({ error: 'no_land_request' }, 409);
   const body = (await c.req.json().catch(() => null)) as
     | { ok?: unknown; ref?: unknown; sha?: unknown; error?: unknown }
     | null;
@@ -603,6 +607,20 @@ node.post('/node/land/:ticketId/result', async (c) => {
   const note = ok ? `Landed on ${ref} (${sha.slice(0, 8)}).` : `Could not land: ${reason}`;
   const t = now();
   await c.env.DB.batch([
+    /* An auto-deliver ticket was closed by its review's ship verdict, so a
+     * failed land must not leave it silently done: it goes back to review for
+     * a person and its frozen bill unfreezes, as a send-back does. Guarded on
+     * still being done with the request pending — if the owner moved it
+     * meanwhile, that decision stands. This runs before the clear below so the
+     * pending-request check still sees it. */
+    ...(ok
+      ? []
+      : [
+          c.env.DB.prepare(
+            `UPDATE tickets SET status = 'review', price_cents = NULL, updated_at = ?
+              WHERE id = ? AND status = 'done' AND auto_deliver = 1 AND land_requested_at IS NOT NULL`,
+          ).bind(t, id),
+        ]),
     c.env.DB.prepare(
       `UPDATE tickets SET land_requested_at = NULL, landed_ref = ?, landed_sha = ?, updated_at = ? WHERE id = ?`,
     ).bind(ok ? ref : null, ok ? sha : null, t, id),
@@ -989,12 +1007,16 @@ node.post('/node/runs/:runId/result', async (c) => {
   if (run.project_id && !assertProjectAccess(c.get('nodeAuth'), run.project_id)) return c.json({ error: 'forbidden' }, 403);
 
   const report = normalizeReport(body, 'claude');
+  // A verdict is 'ship' or 'fix'; anything else is a malformed report.
+  if (body?.verdict !== undefined && body.verdict !== null && report.verdict === null) {
+    return c.json({ error: 'bad_verdict' }, 400);
+  }
   // A bundle the node says it left must really be there.
   if (report.sharedTo === 'bundle' && !(await c.env.FILES?.head(bundleKey(run.ticket_id, runId)))) report.sharedTo = null;
   // So must a session log.
   if (report.sessionLog && !(await c.env.FILES?.head(sessionKey(run.ticket_id, runId)))) report.sessionLog = false;
   const done = await finishRun(c.env, run.ticket_id, report, { runId, nodeId });
-  if (!done.ok) return c.json({ error: done.error }, done.error === 'not_found' ? 404 : 409);
+  if (!done.ok) return c.json({ error: done.error }, done.error === 'not_found' ? 404 : done.error === 'verdict_not_review' ? 400 : 409);
   await revokeRunTokens(c.env, runId);
 
   // A content cycle reads its outbox from the summary. A failure here is not
