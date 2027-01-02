@@ -2,7 +2,7 @@
 title: "A learned multigrid optimizer for granular digging"
 category: research
 date: 2027-01-02
-summary: "A width-32 multigrid optimizer made learned cohesive soil scale-invariant at rest, reproduced all 71 reference fractures, and ran a 3,456-grain digging yard live in WebAssembly."
+summary: "A width-32 multigrid optimizer reached scale-invariant rest in cohesive soil, reproduced all 71 reference fractures, and ran a 3,456-grain digging yard live in WebAssembly."
 cover: /multigrid-yard-final.png
 coverAlt: "The digging yard demo with a blade pushing through a bed of cohesive soil simulated by the multigrid optimizer"
 draft: false
@@ -10,7 +10,7 @@ draft: false
 
 We are building toward a hyper-realistic excavator digging game. The soil has to fracture like cohesive dirt when the blade cuts it. It also has to stop moving when the blade stops.
 
-An accurate classical granular simulation can do both, at a cost this game cannot pay. Granular contact is stiff, so classical discrete element method (DEM) solvers need 10,000 to 1,000,000 microsteps for one simulated second. Our learned optimizer uses 300 steps per simulated second. Each step runs eight learned updates.
+An accurate classical granular simulation can do both, but it is too expensive for this game. Granular contact is stiff, so classical discrete element method (DEM) solvers need 10,000 to 1,000,000 microsteps for one simulated second. Our learned optimizer uses 300 steps per simulated second. Each step runs eight learned updates.
 
 The learned solver follows the NeDO pattern: a neural network acts as the iterative optimizer inside the implicit step instead of a classical solver running to convergence.
 
